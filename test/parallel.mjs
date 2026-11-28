@@ -30,8 +30,14 @@ try {
 	const only = optVal('--only');
 	if (only !== null) onlyRe = new RegExp(only);
 	const skip = optVal('--skip');
-	// 没显式传 --skip 时默认排除真启 Chromium 的套件（名单在 chromium-suites.json）
-	skipRe = skip !== null ? new RegExp(skip) : (runAll ? null : new RegExp(chromiumSkipPattern()));
+	// 真启 Chromium 的套件默认排除（名单在 chromium-suites.json）。
+	// ⚠️ 排除必须与 --only **叠加**，不能二选一：`npm run test:douyin` 传的是
+	//    `--only douyin`，会把 douyin-browser / music / video-driver / wave12-fixes
+	//    全选进并行批 —— 那正是这批套件要避开的情形。
+	// 显式 --skip 与名单求并集（CI 就是这么传的，行为不变）；--all 整个关掉排除。
+	skipRe = runAll
+		? null
+		: new RegExp(skip !== null ? `(?:${skip})|(?:${chromiumSkipPattern()})` : chromiumSkipPattern());
 } catch (e) { console.error(`正则不合法：${e.message}`); process.exit(1); }
 if (onlyRe !== null) files = files.filter((f) => onlyRe.test(f));
 if (skipRe !== null) files = files.filter((f) => !skipRe.test(f));

@@ -66,7 +66,26 @@ for (const s of suites) {
 	);
 }
 
+// ⑤ 排除必须与 --only 叠加，不能二选一。
+//    真实故障：`npm run test:douyin` 是 `--only douyin`，会把 4 个 Chromium 套件
+//    全选进并行批 —— 那正是名单要避免的。判据是源码里那句 skipRe 赋值同时用到
+//    `skip` 与 `chromiumSkipPattern()`（求并集），而不是三选一的分支。
+// 抓「从 `skipRe =` 到下一个空行/收尾括号」的整段：赋值是多行的三元表达式，
+// 用 `;\n` 收尾会只抓到 `? null;` 那一小段（我第一版就这么写的，于是正确的代码报红）。
+const assignMatch = parallelSrc.match(/\bskipRe\s*=[\s\S]*?\n\t*\}/) ?? parallelSrc.match(/\bskipRe\s*=[\s\S]*?;\n/);
+assert.ok(assignMatch, 'parallel.mjs 里找不到 skipRe 的赋值');
+const assignSrc = assignMatch[0];
+assert.ok(
+	assignSrc.includes('chromiumSkipPattern()'),
+	'parallel.mjs 的 skipRe 赋值里没用到 chromiumSkipPattern() —— 默认排除失效'
+);
+assert.ok(
+	assignSrc.includes('skip !== null ?') && assignSrc.includes('|'),
+	'parallel.mjs 的 skipRe 赋值没有把「显式 --skip」与「Chromium 名单」求并集 —— ' +
+		'二选一的话 `--only douyin` 或任何显式 --skip 都会把这批放回并行批'
+);
+
 console.log(
 	`✓ Chromium 套件名单三处一致：${suites.length} 个（${suites.join(' / ')}），` +
-		`CI 跳过正则与单独步骤都对得上`
+		`CI 跳过正则与单独步骤都对得上；排除与 --only 叠加`
 );

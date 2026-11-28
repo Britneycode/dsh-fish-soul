@@ -11,21 +11,25 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 111 |
-| `test/` 磁盘 `.mjs` | 245 |
-| 真套件数 | **233**（全部登记在 test 链：233 条） |
+| `test/` 磁盘 `.mjs` | 248 |
+| 真套件数 | **236**（全部登记在 test 链：235 条） |
 | 非套件辅助脚本 | 12（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
-| 日常命令跑的套件数 | 229（= 真套件 − Chromium 批） |
-| HEAD | `4969c27` |
+| 日常命令跑的套件数 | 232（= 真套件 − Chromium 批） |
+| HEAD | `88691bb` |
 
 ## 机械约束闸
 
 这些是**已经由工具保证**的规则，文字文档只需引用、不必重复描述：
 
-- `node test/check-test-chain.mjs` —— 新增套件必须在 test 链里登记
-- `node test/check-route-guard.mjs` —— 写操作路由必须有 sameOrigin 校验
-- `node test/check-client-imports.mjs` —— client 分块不能 import 宿主侧模块
-- `node test/check-release-version.mjs` —— package.json / README / CHANGELOG 版本号一致
-- `node test/check-secrets.mjs` —— 真实群名 / 昵称 / uid 不进仓库
-- `node test/check-docs-freshness.mjs` —— docs/handoff.md 首标题跟得上当前版本
-- `node test/check-chromium-suites.mjs` —— Chromium 套件名单与 CI 一致
+- `node test/check-chromium-suites.mjs` —— Chromium 套件名单三处一致 —— test/chromium-suites.json 是唯一来源
+- `node test/check-client-imports.mjs` —— 静态检查：client 半边（client.js）不能 import 宿主侧模块
+- `node test/check-docs-freshness.mjs` —— 交接文档跟得上版本吗 —— docs/handoff.md 顶部那段必须提到当前版本号
+- `node test/check-no-stash-scripts.mjs` —— 静态检查：仓库里的脚本不能调用 git stash
+- `node test/check-package-json-format.mjs` —— package.json 的格式必须逐字节等于「JSON 解析后再序列化」的结果
+- `node test/check-release-version.mjs` —— 静态检查：发版三处版本号必须一致 —— package.json / CHANGELOG.md / README.md
+- `node test/check-rings.mjs` —— 发版四环校验（scripts/check-rings.mjs）
+- `node test/check-route-guard.mjs` —— 静态检查：写操作路由（POST/PUT/DELETE/PATCH）必须有 sameOrigin 校验
+- `node test/check-secrets-nickname.mjs` —— 昵称扫描器的切分/粘连回归测试
+- `node test/check-secrets.mjs` —— 静态检查：真实身份标识符（QQ 号 / 抖音 uid / B站 uid）不进仓库
+- `node test/check-test-chain.mjs` —— 自指检查：test/ 下的每个 .mjs 套件都必须在 package.json 的 test 脚本里

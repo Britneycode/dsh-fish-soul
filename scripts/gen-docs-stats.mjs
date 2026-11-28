@@ -48,16 +48,47 @@ const libCount = countJs('lib');
 // 真启 Chromium 的套件（并行批里要排除的那批）
 const chromium = JSON.parse(readFileSync(join(root, 'test', 'chromium-suites.json'), 'utf8')).suites;
 
-// 机械约束闸（都在 CI 快速闸里）
-const GATES = [
-	['test/check-test-chain.mjs', '新增套件必须在 test 链里登记'],
-	['test/check-route-guard.mjs', '写操作路由必须有 sameOrigin 校验'],
-	['test/check-client-imports.mjs', 'client 分块不能 import 宿主侧模块'],
-	['test/check-release-version.mjs', 'package.json / README / CHANGELOG 版本号一致'],
-	['test/check-secrets.mjs', '真实群名 / 昵称 / uid 不进仓库'],
-	['test/check-docs-freshness.mjs', 'docs/handoff.md 首标题跟得上当前版本'],
-	['test/check-chromium-suites.mjs', 'Chromium 套件名单与 CI 一致']
-].filter(([f]) => existsSync(join(root, f)));
+// 机械约束闸：**扫描 test/check-*.mjs 自动发现**，不手写清单 ——
+// 手写的清单必然漏（2026-11-28 加完 check-package-json-format 就漏了一次）。
+//
+// 说明文字：取文件头注释里第一句「完整的、以中文句号/冒号收尾」的句子。
+// 各种文件头的写法不统一（有的写「为什么要有这个检查（日期）：」，有的直接开头一句），
+// 所以按「去掉注释星号后，第一行能整除成完整句子的中文描述」来取；
+// 一行里句子被换行截断的，往后拼到出现句号为止（最多拼 3 行）。
+function gateDescription(src) {
+	const lines = src
+		.split('\n')
+		.slice(0, 40) // 只看文件头，别掉进正文的注释里
+		.map((l) => l.replace(/^\s*\/\*\*?/, '').replace(/^\s*\*\s?/, '').replace(/^\s*\/\/\s?/, '').trim())
+		.filter((l) => l !== '' && !/^\*\/$/.test(l));
+
+	for (const l of lines) {
+		// 跳过「为什么要有这个检查（…）」这种引导句，它本身不是描述
+		if (/^为什么要有这个检查/.test(l)) continue;
+		// 跳过「用法：」「边界：」这类小标题
+		if (/^(用法|边界|判据|注意)[:：]/.test(l)) continue;
+		// 至少要像一句中文说明（含中文、长度够）
+		if (!/[\u4e00-\u9fa5]/.test(l) || l.length < 8) continue;
+		let sentence = l;
+		// 一句还没收尾就往后拼（最多 3 行），拼到出现结束标点
+		if (!/[。：]$/.test(sentence)) {
+			const idx = lines.indexOf(l);
+			for (let k = 1; k <= 2 && idx + k < lines.length; k++) {
+				const next = lines[idx + k];
+				if (!next || /^(用法|边界|判据|注意|为什么)/.test(next)) break;
+				sentence = `${sentence}${next}`;
+				if (/[。]$/.test(next)) break;
+			}
+		}
+		return sentence.replace(/[*`]/g, '').replace(/[。：]$/, '').trim().slice(0, 120);
+	}
+	return '（见文件头注释）';
+}
+
+const gateFiles = readdirSync(join(root, 'test'))
+	.filter((f) => /^check-.*\.mjs$/.test(f))
+	.sort()
+	.map((f) => ({ file: `test/${f}`, desc: gateDescription(readFileSync(join(root, 'test', f), 'utf8')) }));
 
 let gitHead = 'unknown';
 try {
@@ -90,7 +121,7 @@ const body = `# 项目规模与闸门（自动生成，别手改）
 
 这些是**已经由工具保证**的规则，文字文档只需引用、不必重复描述：
 
-${GATES.map(([f, d]) => `- \`node ${f}\` —— ${d}`).join('\n')}
+${gateFiles.map((g) => `- \`node ${g.file}\` —— ${g.desc}`).join('\n')}
 `;
 
 if (CHECK) {

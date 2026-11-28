@@ -25,7 +25,9 @@ const SKIP = new Set([
 	'test/smoke-v05.mjs', 'test/smoke-v06.mjs', 'test/smoke-v07.mjs', 'test/smoke-v08.mjs', 'test/smoke-v09.mjs',
 	'test/smoke-persona.mjs', 'test/smoke-social.mjs',
 	// chromium-suites.mjs 是被 parallel.mjs 与 check-chromium-suites.mjs 共用的名单模块，不是套件
-	'test/chromium-suites.mjs'
+	'test/chromium-suites.mjs',
+	// _wire-limits-fixture.mjs 是 test/wire-limits.mjs 的夹具（证明「import 绑定剪不断」），不是套件
+	'test/_wire-limits-fixture.mjs'
 ]);
 const onDisk = readdirSync(dir)
 	.filter((f) => f.endsWith('.mjs'))

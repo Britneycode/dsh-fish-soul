@@ -605,10 +605,10 @@ try {
 		});
 		const ch = 'douyin:测试';
 		const row = { channel_id: ch, title: '抖音·测试' };
-		assert.equal(gw.shouldClearRecentSent(ch, '嗯', 1000), false, '1~2字敷衍语不清最近发过');
-		assert.equal(gw.shouldClearRecentSent(ch, '今天看什么视频啊', 1000), true, '新问题允许清空最近发过');
-		assert.equal(gw.shouldClearRecentSent(ch, '今天看什么视频啊', 60_000), false, '180s内同句话重推不清最近发过');
-		assert.equal(gw.shouldClearRecentSent(ch, '今天看什么视频啊', 200_000), true, '超过180s再问同一句允许清空');
+		assert.equal(gw.shouldClearRecentSent(ch, '嗯', 1000), false, '1~2字敷衍语不动守卫记录');
+		assert.equal(gw.shouldClearRecentSent(ch, '今天看什么视频啊', 1000), true, '新问题算换话题（记录标 stale，不是清空）');
+		assert.equal(gw.shouldClearRecentSent(ch, '今天看什么视频啊', 60_000), false, '180s内同句话重推不动守卫记录');
+		assert.equal(gw.shouldClearRecentSent(ch, '今天看什么视频啊', 200_000), true, '超过180s再问同一句算换话题');
 
 		gw.recentSent.set(ch, [{ at: Date.now() - 240_000, norm: normSentText(orig) }]);
 		const kept = gw.dropRepeats(row, [paraphrase]);

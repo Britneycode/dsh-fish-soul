@@ -1,0 +1,10 @@
+{
+	"//": "必须单独串行跑、不进并行批的套件：它们真启 Chromium，和长任务挤在同一并行批会报「CDP 端口没响应」。",
+	"//used": "test/parallel.mjs 读它决定默认排除谁；.github/workflows/test.yml 的并行步骤也从这里生成 --skip 参数；test/check-chromium-suites.mjs 保证三处一致。",
+	"suites": [
+		"douyin-browser",
+		"douyin-music",
+		"douyin-video-driver",
+		"douyin-wave12-fixes"
+	]
+}

@@ -46,6 +46,9 @@ jobs:
         run: |
           node test/check-secrets.mjs
           node test/check-release-version.mjs
+          # docs/_stats.md 是生成的：改了套件数／文件数却没重新生成，这里会红。
+          # 纯文档 PR 也查 —— 手改 _stats.md 正是这步要拦的。
+          node scripts/gen-docs-stats.mjs --check
 
       # 快速闸：语法 + client-lint + 测试链自指，30 秒内出结果。
       # client-lint 挂在 149 个套件中间太靠后了——面板空白这类错误应该第一时间知道。

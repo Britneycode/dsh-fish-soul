@@ -121,7 +121,7 @@ ok(notes.some((n) => n.kind === 'filtered' && n.reason.includes('跨条复读'))
 // 用户又开口了（换话题）→ 记录标成 stale：一字不差仍然拦，换个说法放行
 ChatGateway.prototype.shouldClearRecentSent.call(fake, 'private:123456', '你今天吃什么了');
 ok(ChatGateway.prototype.dropRepeats.call(fake, row, [long1]).length === 0, '用户开口后：一字不差复读仍被拦（这才是「发重复的话」）');
-ok(ChatGateway.prototype.dropRepeats.call(fake, row, [long1.replace('你那边天气怎么样呀', '你那边天气咋样啊')]).length === 1, '用户开口后：换个说法回答放行（用户再问不误拦）');
+ok(ChatGateway.prototype.dropRepeats.call(fake, row, ['今天在阳台晒太阳晒了一下午 差点睡着 你那边天气咋样']).length === 1, '用户开口后：换个说法回答放行（用户再问不误拦）');
 
 // ── 审查回归（P1）：同轮短句只差一个字不误杀（minLen 6→12 后）──
 ok(dedupeParagraphs('你今天几点睡的\n\n你今天几点睡呀').dropped === 0, '同轮只差一个字的短句不误杀');

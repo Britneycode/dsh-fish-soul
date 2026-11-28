@@ -23,7 +23,9 @@ const inChain = new Set([...script.matchAll(/node\s+(test\/[\w.-]+\.mjs)/g)].map
 const SKIP = new Set([
 	'test/_tmp.mjs', 'test/_wire.mjs', 'test/check-test-chain.mjs', 'test/parallel.mjs', 'test/bench-retrieval.mjs',
 	'test/smoke-v05.mjs', 'test/smoke-v06.mjs', 'test/smoke-v07.mjs', 'test/smoke-v08.mjs', 'test/smoke-v09.mjs',
-	'test/smoke-persona.mjs', 'test/smoke-social.mjs'
+	'test/smoke-persona.mjs', 'test/smoke-social.mjs',
+	// chromium-suites.mjs 是被 parallel.mjs 与 check-chromium-suites.mjs 共用的名单模块，不是套件
+	'test/chromium-suites.mjs'
 ]);
 const onDisk = readdirSync(dir)
 	.filter((f) => f.endsWith('.mjs'))

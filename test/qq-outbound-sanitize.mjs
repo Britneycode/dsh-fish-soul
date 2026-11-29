@@ -65,9 +65,14 @@ const multiline = '第一行 内容还挺长的 超过六十个字了没有呢 �
 }
 const voice = '[语音] ' + '哎呀这话得用说的才够味 文字发出去就没那个意思了 你凑合听吧 听完记得回我 我这边还有点事情没处理完 等下再跟你细说 反正语音听着亲切';
 ok(!splitLongParagraphs(voice).changed, '[语音] 段不动（哪怕超长）');
-const mixed = '收到\n\n' + blob1;
+// 多段时只有「极端长」（> maxLen*2 = 120 字）才拆 —— 稍微超标就拆会让段数膨胀，
+// 撞上 MAX_PARAGRAPHS 后把两段无关的话焊进同一条（独立审查实测）。
+const mixedShort = '收到\n\n' + blob1;
+ok(!splitLongParagraphs(mixedShort).changed, '多段里 69 字的段不拆（避免段数膨胀）');
+const wall = '这是一整堵墙的中文长段完全没有标点也没有空格只能靠字数硬切才能拆开'.repeat(4);
+const mixed = '收到\n\n' + wall;
 const p9 = splitLongParagraphs(mixed).text.split('\n\n');
-ok(splitLongParagraphs(mixed).changed && p9.length === 3 && p9[0] === '收到', '混合时只拆超长的那段');
+ok(splitLongParagraphs(mixed).changed && p9.length > 2 && p9[0] === '收到', '多段里真正的长墙（>120 字）仍要拆');
 
 const line = (n) => Array.from({ length: n }, () => '词语甲乙丙').join(' ');
 ok(!splitLongParagraphs(line(10)).changed, '59 字（≤60）不拆');

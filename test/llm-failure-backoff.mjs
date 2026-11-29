@@ -225,7 +225,8 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 	}
 	await sl.tick(); // 命中 group:1 失败
 	assert.deepEqual(callsByCh, ['group:1']);
-	assert.equal(llmOpts[0].maxTokens, 2000);
+	// #239：额度不再写死在调用点，交给 LlmRouter 按 models.slang.maxTokens / 默认兜底
+	assert.equal(llmOpts[0].maxTokens, undefined, 'SlangLearner 不传额度，由 LlmRouter 兜底');
 	assert.equal(llmOpts[0].thinkFallback, true);
 	assert.equal(prompts[0].includes('"drop"'), false, '提示词不再带无效 drop 字段');
 	assert.equal(prompts[0].includes('梗0='), false, '已有词表只带前 20 条');

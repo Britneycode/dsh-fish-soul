@@ -57,12 +57,16 @@ const db = openDatabase();
 	assert.equal(hits[0].content, '桌宠设定内容');
 }
 
-// ── 4. #58：maxTokens 默认值从 600 提到 1500 ──
+// ── 4. #58 → #239：maxTokens 默认值从 600 提到 1500，再提到 4000 ──
+//    #239 真机证据：1500 / 2000 不够推理模型思考，正文一个字都挤不出来 ⇒ 记忆整批丢。
 {
 	const { readFileSync } = await import('node:fs');
+	const { DEFAULT_MAX_TOKENS } = await import('../lib/llm.js');
 	const src = readFileSync(new URL('../lib/llm.js', import.meta.url), 'utf8');
-	assert.ok(src.includes('maxTokens = 1500'), 'llm.js 默认 maxTokens 要是 1500');
+	assert.equal(DEFAULT_MAX_TOKENS, 4000, 'llm.js 默认 maxTokens 要是 4000（#239：1500 不够推理模型思考）');
+	assert.ok(src.includes('DEFAULT_MAX_TOKENS'), '默认值要从常量来，别再散落魔数');
 	assert.ok(!src.includes('maxTokens = 600,'), '不能再有 600 默认值');
+	assert.ok(!src.includes('maxTokens = 1500'), '不能再有 1500 默认值（#239 已提到 4000）');
 }
 
 // ── 5. #95 / #78：在 DSH 界面里打开「我们的会话」打字时，说话人仍是主人 ──

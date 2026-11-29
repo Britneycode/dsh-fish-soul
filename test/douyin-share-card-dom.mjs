@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pageFindHelper } from '../lib/channels/vendor/douyin-bridge/selectors.mjs';
 import { pageMediaHelper } from '../lib/channels/vendor/douyin-bridge/media.mjs';
+import { isMetaLine, stripTimeLines, bodyLinesOf } from '../lib/channels/vendor/douyin-bridge/douyin-dm.mjs';
 
 // 作品 ID 是 19 位数字，拆开拼避免被当成敏感数字处理
 const CARD = ['7412', '3456', '7890', '1234', '567'].join('');
@@ -26,7 +27,14 @@ function readPageScript() {
 	const tailAt = src.indexOf('\n\n  const msgs = await browser.eval(MSGS_JS)', bodyStart);
 	assert.ok(tailAt > 0, '要能找到页面脚本的结尾');
 	const raw = src.slice(bodyStart, src.lastIndexOf('`', tailAt));
-	return raw.replace('${pageFindHelper()}', pageFindHelper()).replace('${pageMediaHelper()}', pageMediaHelper());
+	// 页面脚本里还有三处 `const f = ${String(f)}`（函数体注入为了「测的就是页面里那份」），
+	// 这里必须一并换成真实实现，否则 new Function 看到的是字面量 ${String(...)}。
+	return raw
+		.replace('${pageFindHelper()}', pageFindHelper())
+		.replace('${pageMediaHelper()}', pageMediaHelper())
+		.replace('${String(isMetaLine)}', String(isMetaLine))
+		.replace('${String(stripTimeLines)}', String(stripTimeLines))
+		.replace('${String(bodyLinesOf)}', String(bodyLinesOf));
 }
 
 /** 只支持脚本实际用到的那几种选择器：tag、[class*="X"]、[data-e2e="X"] 及其组合。 */

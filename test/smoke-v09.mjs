@@ -216,7 +216,13 @@ export async function run(t) {
 		cfg.behavior.outFilter = { enabled: true, maxChars: 220, split: false };
 		sent.length = 0;
 		await gw.sendReply(sid3, { text: longReply, images: [] });
-		assert.deepEqual(textSent(), longReply.split('\n\n').slice(0, 2), '旧配置仍截短');
+		// #244：分段兜底现在也会拆中文长段（原来只认空格）。这条契约的本意是
+		// 「超出 maxChars 的段落不再发」（旧配置截短），不是「段内容原样」。
+		{
+			const got = textSent();
+			assert.ok(!got.some((s) => s.includes('丙第三问')), '超出 maxChars 的第三段不该发');
+			assert.equal(got.join(''), longReply.split('\n\n').slice(0, 2).join(''), '前两段内容一个字都不丢');
+		}
 		cfg.behavior.outFilter.completeQq = true;
 		gw.recentSent.clear(); sent.length = 0;
 		await gw.sendReply(sid3, { text: longReply, images: [] });

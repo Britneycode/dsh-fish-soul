@@ -84,13 +84,24 @@ import { splitLongParagraphs } from '../lib/behavior.js';
 	console.log('ok 7 英文按空格拆（老路径不变）');
 }
 
-// ⑧ 审查 M2：句子多到超过 maxParts 时，不能把剩下的并成一截巨块
+// ⑧ 审查 M2：句子多到超过 maxParts 时，不能靠「合并」凑段数造巨块
+//    审查实测旧版：20 句 → [56,56,179]，40 句 → [56,56,479]，maxLen=60 的承诺落空
 {
-	const many = '第一句讲完了。第二句也讲完了。第三句继续讲。第四句还在讲。第五句还没完。第六句接着说。第七句快结束。第八句收尾了。第九句补充。第十句真的结束。';
+	const many = Array.from({ length: 20 }, (_, i) => `第${i + 1}句话讲完了`).join('。') + '。';
 	const r = splitLongParagraphs(many);
 	const segs = r.text.split(/\n\n/);
 	assert.ok(segs.every((s) => [...s].length <= 60), `每段都要 ≤60 字，实际：${segs.map((s) => [...s].length).join('/')}`);
-	console.log(`ok 8 超长多句：切成 ${segs.length} 段且每段 ≤60 字（不造巨块）`);
+	assert.equal(segs.join(''), many, '内容不丢');
+	console.log(`ok 8 20 句超长：切成 ${segs.length} 段，最长 ${Math.max(...segs.map((s) => [...s].length))} 字（不造巨块）`);
+}
+
+// ⑧b 审查 M1：多段回复（每段略超 60）不能被拆碎 —— 段数必须守恒
+{
+	const mk = (n) => '字'.repeat(n);
+	const input = [mk(67), mk(62), mk(51), mk(46)].join('\n\n');
+	const segs = splitLongParagraphs(input).text.split(/\n\n/);
+	assert.equal(segs.length, 4, `多段回复段数要守恒（拆碎会撞 MAX_PARAGRAPHS=5 把两段无关的话焊一起），实际 ${segs.length} 段`);
+	console.log('ok 8b 多段回复（67/62/51/46）：段数守恒');
 }
 
 // ⑨ 审查 M3：硬切不能把 [表情码] / ![图](url) 拦腰截断

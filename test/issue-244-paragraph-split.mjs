@@ -84,4 +84,42 @@ import { splitLongParagraphs } from '../lib/behavior.js';
 	console.log('ok 7 英文按空格拆（老路径不变）');
 }
 
+// ⑧ 审查 M2：句子多到超过 maxParts 时，不能把剩下的并成一截巨块
+{
+	const many = '第一句讲完了。第二句也讲完了。第三句继续讲。第四句还在讲。第五句还没完。第六句接着说。第七句快结束。第八句收尾了。第九句补充。第十句真的结束。';
+	const r = splitLongParagraphs(many);
+	const segs = r.text.split(/\n\n/);
+	assert.ok(segs.every((s) => [...s].length <= 60), `每段都要 ≤60 字，实际：${segs.map((s) => [...s].length).join('/')}`);
+	console.log(`ok 8 超长多句：切成 ${segs.length} 段且每段 ≤60 字（不造巨块）`);
+}
+
+// ⑨ 审查 M3：硬切不能把 [表情码] / ![图](url) 拦腰截断
+{
+	const t = '这'.repeat(58) + '[比心]' + '那'.repeat(30);
+	const r = splitLongParagraphs(t);
+	assert.ok(r.text.includes('[比心]'), '表情码要完整保留（切断了下游匹配不上，用户会看到方括号）');
+	assert.equal(r.text.split(/\n\n/).join(''), t, '内容不丢');
+	const withImg = '前'.repeat(50) + '![图](https://example.com/a.png)' + '后'.repeat(40);
+	const r2 = splitLongParagraphs(withImg);
+	assert.ok(r2.text.includes('![图](https://example.com/a.png)'), 'Markdown 图片不能切断');
+	console.log('ok 9 硬切避开表情码与图片链接');
+}
+
+// ⑩ 审查：CRLF 不该多切出空段
+{
+	const crlf = '第一段内容\r\n\r\n第二段内容';
+	const r = splitLongParagraphs(crlf);
+	assert.equal(r.changed, false, '正常的 CRLF 两段不该被当成需要处理');
+	assert.equal(r.text, crlf, '原样返回');
+	console.log('ok 10 CRLF 不多切空段');
+}
+
+// ⑪ 审查：多段 [语音] 不能被单换行归一拆成「语音 + 文字」
+{
+	const multiVoice = '[语音] 第一句要说的话，这后面还有第二行\n第二行也该念出来，别变成打字';
+	const r = splitLongParagraphs(multiVoice);
+	assert.equal(r.changed, false, '[语音] 段豁免单换行归一（否则后半句突然变打字）');
+	console.log('ok 11 多行 [语音] 段不归一');
+}
+
 console.log('\nissue-244-paragraph-split ok');

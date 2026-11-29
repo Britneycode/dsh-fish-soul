@@ -88,6 +88,10 @@ export async function run(t) {
 		const u = r.usage(1);
 		assert.equal(u.byFeature.schedule.calls - before, 3);
 		assert.ok(u.byFeature.schedule.failed >= 1 && u.byFeature.schedule.estimated >= 2);
+		// #239：每日聚合要带失败数，否则用量页看不出「失败是持续在坏还是某一天炸过一次」
+		assert.ok(Array.isArray(u.daily) && u.daily.length === 1, 'daily 按天给');
+		assert.ok(u.daily[0].failed >= 1, 'daily[].failed 要有值（这次至少 1 次失败）');
+		assert.equal(typeof u.daily[0].failed, 'number');
 		assert.ok(u.byModel['ds-chat'].in >= 100 && u.byModel['ds-chat'].out >= 20, '宿主报的真实用量');
 		assert.ok(u.byModel.qwen.in >= 8 && u.byModel.qwen.cost === null, '没 usage 块就按字数估；没填单价不算钱');
 		assert.ok(u.byModel['ds-chat'].cost >= (100 * 2 + 20 * 8) / 1e6);

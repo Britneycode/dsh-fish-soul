@@ -379,7 +379,8 @@ try {
 			const texts = collect(t1);
 			assert.ok(texts.some((x) => x.includes('每日后台上限')), '应渲染每日后台上限');
 			assert.ok(texts.some((x) => x.includes('今日已用')), '应渲染今日已用统计');
-			assert.ok(texts.some((x) => /（失败 \d+）/.test(x)), '应渲染失败次数');
+			// #239：失败次数后面多了占比（「（失败 3 · 75%）」）—— 断言对象跟着契约变，强度不变
+			assert.ok(texts.some((x) => /（失败 \d+( · \d+%)?）/.test(x)), '应渲染失败次数（可带占比）');
 			assert.ok(texts.some((x) => x.includes('[Tag:warning:冷却 ')), '应渲染冷却警告标签');
 
 			const nums1 = findNums(t1);

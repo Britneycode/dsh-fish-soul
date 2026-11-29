@@ -49,15 +49,30 @@ const short = '啧 又偷懒 说的就是你';
 ok(!splitLongParagraphs(short).changed && splitLongParagraphs(short).text === short, '短消息不动');
 const fine = '短段一 哈哈\n\n短段二 嘿嘿';
 ok(!splitLongParagraphs(fine).changed && splitLongParagraphs(fine).text === fine, '本来就分好段的不重组');
+// #244：以前「没有空格的长段不硬拆」「带换行的段不动」——真机反馈是中文长段
+// 整段发出去像一堵墙（发送端只认空行，单换行在 QQ 上等于没分段）。两处都改。
 const nospace = '这'.repeat(80);
-ok(!splitLongParagraphs(nospace).changed, '没有空格的长段不硬拆');
+{
+	const r = splitLongParagraphs(nospace);
+	ok(r.changed && r.text.split('\n\n').length >= 2, '没有空格的中文长段按字数硬拆（#244）');
+	assert.strictEqual(r.text.split('\n\n').join(''), nospace, '硬拆不丢字');
+}
 const multiline = '第一行 内容还挺长的 超过六十个字了没有呢 再来一点 再来一点 再来一点点呗\n第二行 也不短啊 加起来肯定超过阈值了 就是不该被拆开';
-ok(!splitLongParagraphs(multiline).changed, '带换行的段（有意排版）不动');
+{
+	const r = splitLongParagraphs(multiline);
+	ok(r.changed && r.text.split('\n\n').length === 2, '单换行的段归一成空行分段（#244：发送端只认空行）');
+	ok(r.text.startsWith('第一行') && r.text.includes('\n\n第二行'), '顺序不变，只在单换行处断');
+}
 const voice = '[语音] ' + '哎呀这话得用说的才够味 文字发出去就没那个意思了 你凑合听吧 听完记得回我 我这边还有点事情没处理完 等下再跟你细说 反正语音听着亲切';
 ok(!splitLongParagraphs(voice).changed, '[语音] 段不动（哪怕超长）');
-const mixed = '收到\n\n' + blob1;
+// 多段时只有「极端长」（> maxLen*2 = 120 字）才拆 —— 稍微超标就拆会让段数膨胀，
+// 撞上 MAX_PARAGRAPHS 后把两段无关的话焊进同一条（独立审查实测）。
+const mixedShort = '收到\n\n' + blob1;
+ok(!splitLongParagraphs(mixedShort).changed, '多段里 69 字的段不拆（避免段数膨胀）');
+const wall = '这是一整堵墙的中文长段完全没有标点也没有空格只能靠字数硬切才能拆开'.repeat(4);
+const mixed = '收到\n\n' + wall;
 const p9 = splitLongParagraphs(mixed).text.split('\n\n');
-ok(splitLongParagraphs(mixed).changed && p9.length === 3 && p9[0] === '收到', '混合时只拆超长的那段');
+ok(splitLongParagraphs(mixed).changed && p9.length > 2 && p9[0] === '收到', '多段里真正的长墙（>120 字）仍要拆');
 
 const line = (n) => Array.from({ length: n }, () => '词语甲乙丙').join(' ');
 ok(!splitLongParagraphs(line(10)).changed, '59 字（≤60）不拆');

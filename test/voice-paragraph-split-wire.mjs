@@ -21,9 +21,15 @@ assert.equal(paras.length, 2, 'cleanOut 出口处 [语音] 段必须已经独立
 assert.ok(paras[1].startsWith('[语音]'), '第二段是 [语音] 段');
 ok('cleanOut 内部完成了 [语音] 段提纯（接线生效）');
 
-// 没有 [语音] 的文本仍原样返回（接线不改变其它行为）
+// 没有 [语音] 的文本：内容不变，只把单换行归一成空行（#244）
+//   发送端只认空行（\n\n）拆条，单换行在 QQ 上等于没分段 —— 报告者截图里
+//   「再加浅蓝贝壳连衣裙…\n都塞进脏衣篓了」就是这么整段发出去的。
 const plain = '第一段。\n第二段。';
-assert.equal(gw.cleanOut(plain, row), plain, '没有 [语音] 的文本原样返回');
+{
+	const out = gw.cleanOut(plain, row);
+	assert.equal(out.replace(/\n+/g, ''), plain.replace(/\n+/g, ''), '内容一个字不变');
+	assert.ok(out.includes('\n\n'), '单换行归一成空行，发送端才拆得开');
+}
 ok('无 [语音] 文本不受影响');
 
 

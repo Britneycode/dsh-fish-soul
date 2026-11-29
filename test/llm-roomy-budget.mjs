@@ -51,16 +51,19 @@ function* emptyNoThink() {
 	yield { type: 'finish', reason: { kind: 'max-tokens' } };
 }
 
-// ① 思考吃光额度 → 不放大重试（那次注定还是空），也不把这个模型记进 roomy
+// ① 思考吃光额度 → 仍然放大试一次；8000 也空才认定这个模型出不来
+//    ⚠️ #239 起契约变更：#181 当年假设「思考吃满 ⇒ 放大到 8000 必空」，因此不重试。
+//    真机反证（#239 报告者）：「聊完记一下」在 2000 下失败 1005 次，把额度改成 8000
+//    后立刻恢复。⇒ 那次「注定是空」的判断被推翻，代价是丢整批记忆。
+//    现在：第一次仍放大一次；两次都空 ⇒ 记进 roomy（下次直接 8000，不再从小额度白烧）。
 {
 	const db = mkdb();
 	const { router, budgets } = makeRouter(db, thinkOnly);
 	const r = await router.call('随便问一句', { maxTokens: 1500 });
 	assert.equal(r, null, '没兜底模型就是 null');
-	assert.equal(budgets.length, 1, `额度被思考吃光就别再试一次，实际问了 ${budgets.length} 次（额度 ${budgets.join(' → ')}）`);
-	assert.deepEqual(budgets, [1500], '没放大到 roomy 额度');
-	assert.deepEqual(getKv(db, 'llm.roomy', []), [], `抬额度只会烧更多思考费，不该记进 roomy，实际：${JSON.stringify(getKv(db, 'llm.roomy', []))}`);
-	console.log('✓ #181 思考吃光额度：不再放大重试（注定是空的那一枪省掉了）');
+	assert.deepEqual(budgets, [1500, 8000], '思考吃满也放大试一次（#239：那次不一定是空）');
+	assert.deepEqual(getKv(db, 'llm.roomy', []), ['p1/m1'], '两次都空 ⇒ 记进 roomy，下次直接 8000');
+	console.log('✓ #239 思考吃光额度：先放大一次，仍空才记进 roomy');
 }
 
 // ② 真的额度不够（没有思考）→ 放大重试一次，并把模型记进 roomy + 落库
@@ -108,7 +111,8 @@ function* emptyNoThink() {
 	const { router, budgets } = makeRouter(db, thinkOnly);
 	const r = await router.call('随便问一句', { maxTokens: 1500 });
 	assert.equal(r, null, '脏名单不该让调用炸掉');
-	assert.deepEqual(budgets, [1500], '脏名单当成没名单，不放大');
+	// 脏名单 = 没名单 ⇒ 走「第一次」路径：先 1500，空则放大一次（#239）
+	assert.deepEqual(budgets, [1500, 8000], '脏名单当成没名单：照常放大一次');
 	console.log('✓ #181 名单是脏数据：当成没名单，不炸');
 }
 

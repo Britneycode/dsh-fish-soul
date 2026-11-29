@@ -34,7 +34,10 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 	return { router, calls, logs };
 };
 
-// 1. LlmRouter thinkAteBudget：EMPTY_RESPONSE + think / 隐藏思考吃满 / 清理已被污染的 roomy
+// 1. LlmRouter thinkAteBudget：思考吃满预算时的放大策略
+//    ⚠️ #239 起契约变更：#181 当年是「思考吃满 ⇒ 无条件跳过放大」（假设 8000 也空）。
+//    真机反证：推理模型 2000 全花在思考、正文空，放大到 8000 就能出正文。
+//    ⇒ 现在改成「第一次仍放大试一次，只有已放大到顶还空才放弃」。强度不变（仍然不无限重试、不污染 roomy）。
 {
 	const db = mkKvDb();
 	const { router, calls } = makeRouter(db, function* () {
@@ -42,8 +45,8 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 		yield { type: 'finish', reason: { kind: 'error', failure: { code: 'EMPTY_RESPONSE', message: 'empty' } } };
 	});
 	assert.equal(await router.call('测试', { maxTokens: 1200 }), null);
-	assert.deepEqual(calls.map((c) => c.maxTokens), [1200], 'EMPTY_RESPONSE + think 不该放大到 8000 重试');
-	assert.deepEqual(getKv(db, 'llm.roomy', []), [], 'EMPTY_RESPONSE + think 不该写进 roomy');
+	assert.deepEqual(calls.map((c) => c.maxTokens), [1200, 8000], 'EMPTY_RESPONSE + think：放大一次再判（#239）');
+	assert.deepEqual(getKv(db, 'llm.roomy', []), ['p1/m1'], '两次都空 ⇒ 记进 roomy：下次直接给 8000，别再从小额度白烧一枪');
 
 	const db2 = mkKvDb();
 	const r2 = makeRouter(db2, function* () {
@@ -51,8 +54,8 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 		yield { type: 'finish', reason: { kind: 'length' } };
 	});
 	assert.equal(await r2.router.call('测试', { maxTokens: 1200 }), null);
-	assert.deepEqual(r2.calls.map((c) => c.maxTokens), [1200], '隐藏思考吃满 length 预算也不该放大到 8000');
-	assert.deepEqual(getKv(db2, 'llm.roomy', []), [], '隐藏思考吃满不该写进 roomy');
+	assert.deepEqual(r2.calls.map((c) => c.maxTokens), [1200, 8000], '隐藏思考吃满 length 预算：同样放大一次再判');
+	assert.deepEqual(getKv(db2, 'llm.roomy', []), ['p1/m1'], '两次都空 ⇒ 同样记进 roomy');
 
 	const db3 = mkKvDb();
 	setKv(db3, 'llm.roomy', ['p1/m1']);
@@ -61,9 +64,9 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 		yield { type: 'finish', reason: { kind: 'max-tokens' } };
 	});
 	assert.equal(await r3.router.call('测试', { maxTokens: 1200 }), null);
-	assert.deepEqual(r3.calls.map((c) => c.maxTokens), [8000]);
-	assert.deepEqual(getKv(db3, 'llm.roomy', []), [], '8000 还被思考吃光时，应从 roomy 移出');
-	console.log('✓ LlmRouter thinkAteBudget：拦住 EMPTY_RESPONSE / 隐藏思考放大，并清理被污染的 roomy');
+	assert.deepEqual(r3.calls.map((c) => c.maxTokens), [8000], '已在 roomy：直接 8000，不重复 1200');
+	assert.deepEqual(getKv(db3, 'llm.roomy', []), ['p1/m1'], '8000 还空 ⇒ 保持在 roomy（下次仍直接 8000，靠冷却机制兜底不无限试）');
+	console.log('✓ LlmRouter thinkAteBudget：吃满预算先放大一次，8000 仍空才放弃');
 }
 
 // 2. LlmRouter thinkFallback：在 roomy 重试之前抢救思考里的 JSON，且不误记为 failed
@@ -222,7 +225,8 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 	}
 	await sl.tick(); // 命中 group:1 失败
 	assert.deepEqual(callsByCh, ['group:1']);
-	assert.equal(llmOpts[0].maxTokens, 2000);
+	// #239：额度不再写死在调用点，交给 LlmRouter 按 models.slang.maxTokens / 默认兜底
+	assert.equal(llmOpts[0].maxTokens, undefined, 'SlangLearner 不传额度，由 LlmRouter 兜底');
 	assert.equal(llmOpts[0].thinkFallback, true);
 	assert.equal(prompts[0].includes('"drop"'), false, '提示词不再带无效 drop 字段');
 	assert.equal(prompts[0].includes('梗0='), false, '已有词表只带前 20 条');
@@ -264,7 +268,8 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 
 		await engine.maybeDream();
 		assert.equal(dreamCalls.length, 1);
-		assert.equal(dreamCalls[0].o.maxTokens, 2000);
+		// #239：额度不再写死在调用点，交给 LlmRouter 按 models.dream.maxTokens / 默认兜底决定
+		assert.equal(dreamCalls[0].o.maxTokens, undefined, 'Dream 不传额度，由 LlmRouter 兜底（#239）');
 		assert.equal(dreamCalls[0].o.thinkFallback, true);
 		assert.ok((engine.dreamFailBackoff.get('user:bad')?.until ?? 0) >= nowReal + 30 * 60_000);
 
@@ -308,7 +313,8 @@ const makeRouter = (db, script, { cfg = {}, host = null, now } = {}) => {
 			related: () => [], findOwnerByName: () => null, personaName: () => '小鱼', titleOf: () => '阿明'
 			, callLlm: async (_p, o) => {
 				llmCalls++;
-				assert.equal(o.maxTokens, 2000);
+				// #239：额度不再写死在调用点，交给 LlmRouter 按 models.extract.maxTokens / 默认兜底
+				assert.equal(o.maxTokens, undefined, '不传额度，由 LlmRouter 兜底');
 				assert.equal(o.thinkFallback, true);
 				return returnVal;
 			}

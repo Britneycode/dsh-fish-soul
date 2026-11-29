@@ -107,4 +107,46 @@ const memDb = () => {
 	db.close();
 }
 
+// ⑤ 审查抓到的回归 A：退避只约束 idle 那一支，攒够 maxLines 必须照样整理（既有契约 smoke-v08:52）
+{
+	const j = new ChatJournal({ keepRecent: 10, maxPending: 80 });
+	j.add('ch5', { who: '主人', ownerId: 'user:master', self: false, text: '开头', at: t0 });
+	const cfg = digestConfig({});
+	const first = j.take('ch5');
+	j.putBack('ch5', first, 60 * MIN, t0 + 11 * MIN); // 退避 60 分钟
+	for (let i = 0; i < cfg.maxLines; i++) j.add('ch5', { who: '主人', ownerId: 'user:master', self: false, text: `攒${i}`, at: t0 + 12 * MIN + i });
+	assert.deepEqual(j.due(t0 + 13 * MIN, cfg.idleMinutes * MIN, cfg.maxLines), ['ch5'],
+		'退避期内攒够 maxLines 也要整理（不能把「攒够 40 句就整理」压掉）');
+	console.log('ok 5 退避不压 maxLines 契约');
+}
+
+// ⑥ 审查抓到的回归 B：丢弃毒批后 stale retryAt 不能压住新来的消息
+//    场景：模型挂了，用户在退避期内反复点「现在整理」（/memory/digest-now 直接调 digest()，绕过 due 的退避），
+//    前 4 次失败各设一个更长的 retryAt，第 5 次丢弃 —— 此时 retryAt 必须清掉，否则新消息被压最多 40 分钟。
+{
+	const db = memDb();
+	const j = new ChatJournal({ keepRecent: 10, maxPending: 80 });
+	j.add('ch6', { who: '主人', ownerId: 'user:master', self: false, text: '我明天要去杭州面试，有点紧张', at: t0 });
+	let now = t0 + 11 * MIN;
+	const dg = new ChatDigester({
+		db, clock: { now: () => now }, journal: j, worker: null, related: async () => [],
+		callLlm: async () => null,
+		getConfig: () => ({ enabled: true, idleMinutes: 10, maxLines: 40 }),
+		log: () => {}, note: () => {}, now: () => now,
+	});
+	// 第 1 次失败 → putBack 带 5 分钟退避
+	await dg.digest('ch6');
+	assert.equal(j.pendingCount(), 1, '第 1 次失败放回');
+	// 退避期内用户每次点「现在整理」都直接 digest（不看 retryAt），每次失败退避翻倍
+	for (let i = 0; i < 4; i++) { now += 30_000; await dg.digest('ch6'); }
+	assert.equal(j.pendingCount(), 0, '第 5 次失败丢弃毒批');
+	// 丢弃后立刻来新消息，11 分钟后必须能被整理
+	j.add('ch6', { who: '主人', ownerId: 'user:master', self: false, text: '新来的', at: now });
+	const cfg = digestConfig({});
+	assert.deepEqual(j.due(now + 11 * MIN, cfg.idleMinutes * MIN, cfg.maxLines), ['ch6'],
+		'丢弃后的新消息不能被 stale retryAt 压住（审查回归 B：以前最多压 40 分钟）');
+	console.log('ok 6 丢弃后 stale retryAt 不压新消息');
+	db.close();
+}
+
 console.log('\nmemory-digest-retry-239 ok');

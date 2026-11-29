@@ -1,5 +1,28 @@
 # dsh-fish-soul 变更记录
 
+- v0.19.10：把「会漂移的文档事实」和「反复踩的坑」固化成机械约束（三批：PR #233 / #234 / #235）。
+  - **为什么做**：2026-11-28 核查发现 AGENTS.md / PROJECT_INDEX.md / runbook.md 三处手写的套件数分别是 149 / 203 / 205，真值 232 —— **三个文档全错**；同一天 v0.19.9 发完，`docs/architecture.md` 还在描述已被推翻的「入站清 `recentSent`」行为。结论：缺的不是文档，是**会漂移的事实没人守**。
+  - **交接文档跟版本（`check-docs-freshness`）**：`docs/handoff.md` 第一条 `## ` 标题必须提到当前版本号。落后一个版本不痛不痒，落后到「描述的是已被推翻的行为」就开始误导人。文件在 .gitignore 里（CI 上没有）⇒ 缺失时跳过不是失败。
+  - **规模数字不再手写（`gen-docs-stats` → `docs/_stats.md`）**：套件数 / 文件数 / 闸门清单全部脚本生成，其余文档引用它。`--check` 模式接进 CI「安全与版本必跑闸」，纯文档 PR 也跑。闸门清单从手写常量改成**扫描 `test/check-*.mjs` 自动发现**（手写清单必然漏：加完 `check-package-json-format` 就漏了一次）。
+  - **Chromium 套件名单单一来源（`chromium-suites.json`）**：原来散在 CI 的 `--skip` 正则、CI 的四个单独 run 步骤、文档三处。`parallel.mjs` 默认读名单自动排除（`--all` 可关），`check-chromium-suites` 保证 json / CI 正则 / CI 单独步骤三面对得上。**自己审出来的真 bug**：第一版把「默认排除」写成与 `--only` 二选一，`npm run test:douyin`（`--only douyin`）会把 4 个 Chromium 套件选回并行批 —— 改成求并集后 `--only douyin` 从 79 个（含 4 个 Chromium）降到 75 个（0 个）。
+  - **仓库脚本不许调 `git stash`（`check-no-stash-scripts`）**：「别用 stash」机械化不了（人的操作习惯），但「脚本里写了 git stash」可以 —— 那是无人看管的版本。扫 scripts/ test/ lib/，剥掉注释后匹配。
+  - **package.json 格式闸（`check-package-json-format`）**：文件内容必须逐字节等于 `JSON.stringify(JSON.parse(内容), null, '\t') + '\n'`。用 `JSON.stringify(pkg, null, 2)` 写回就会对不上 —— 那正是「整文件 diff 炸开」的机械特征。
+  - **assertWire 边界自证（`wire-limits`）**：`_wire.mjs` 头部「import 的调用剪不断」一直只是注释。这个测试把边界跑出来：可注入依赖能剪断；ESM 命名空间赋值改不动（真去改，断言改不动 + 原值还在）。哪天模块语义变了它会红，提示注释该重写。
+  - **按改动选测试（`scripts/test-related.mjs`）**：全量并行 2 分半、串跑 10 分钟，改一行等十分钟的现实后果是「跳过测试」。给一组改动文件，列出该跑哪些套件并打印可直接粘贴的命令，`--run` 直接跑。**这个项目引用模块有四种写法**（静态 import / 动态 import / `new URL(...)` 源码级断言 / 纯字符串），只认第一种会漏一半 —— 实测改 `lib/gateway.js` 时漏掉 `repeat-guard-cross-turn.mjs`。故意偏向多报不漏报：漏一个才是真事故。
+  - **JSDoc 签名修复（PR #235）**：把 `checkJs` 临时打开逐条定性 612 个错误，16 条「参数个数不对」**全是 JSDoc 写漏，没有一处真 bug**：`browse.js` / `douyin-browse.js` 的 `callLlm(prompt, opts)`、`outbox.js` 的 `channel.send(channelId, segs, convId)`。另修一类隐蔽坑：**零参默认值**（`log = () => {}`）会让 TS 推断成「不接受任何参数」，`browser.mjs` 里 8 处 `this.log(msg)` 全报错。环境声明补全 6 个此前完全没声明的模块（`node:url` / `child_process` / `net` / `dns/promises` / `http` / `https`）和 `Buffer.from(buf, offset, length)` 零拷贝重载。效果：612 → 578，参数类 16 → 4，缺 Node API 13 → 2。
+  - **有依据地决定不开 checkJs**：578 仍是噪声墙。根因是这套 JSDoc 风格下的类型退化 —— 构造函数解构参数没注解（492 个 TS2339 的大头）、`(this.x ??= new Map())` 让泛型退化成 `Map<any,any>`（实测塞不存在的字段一个错都不报）。且 `checkJs: true` 会顺 import 链自动拉进 ~20 个文件，`include` 写 4 个也控制不住。量化数据和判断写进 `docs/risks.md`：**别把 typecheck 通过当成类型安全，测试 + 红验证才是真实防线**。
+  - **量化后放弃的两项**：① 脚本禁用 `/tmp` —— dry-run 17 处命中全是测试里当假路径用的字符串，做了就是 17 处误报；② 强行开 checkJs —— 补完环境声明才降 34 个，根因在别处。
+  - **测试**：新增 `check-docs-freshness` / `check-chromium-suites` / `check-no-stash-scripts` / `check-package-json-format` / `wire-limits` 五个套件，全部红绿验证（造红 → 红，恢复 → 绿）；全量 231 套件并行通过 + typecheck 过。
+
+- v0.19.9：修掉「鱼有时候会发重复的话」—— 跨条复读守卫原来被「换话题」整份清空，正常多轮聊天里基本没生效。
+  - **真根因是守卫被清空，不是阈值不准**：先用真机存档（20 天 / 472 条她自己的发言）扫过，5 / 30 / 120 分钟窗口内一字不差与近义（bigram ≥ 0.8）重复都是 0 条 ⇒ 同一段对话里的守卫是好的，问题出在边界。读代码发现 `shouldClearRecentSent()` 对任何 >2 字的实质入站都返回 true，调用方随即 `recentSent.delete(channelId)` **整份清空**。正常聊天里对方每轮都会说点新东西 ⇒ 每轮清 ⇒ 守卫永远只有空历史 ⇒ 「跨条复读」等于没做。
+  - **改成按话题新旧分档**：入站不再清空，改成把旧记录标 `stale`（说在旧话题里）。一字不差**始终拦**（规整后完全相同）；近义在同一段对话里按 dice ≥ **0.80** 拦，换了话题后阈值抬到 **0.95** —— 换个说法回答旧问题是自然的，几乎原样再发一遍仍拦。短句（< 12 字）照旧放行，防误杀「哈哈」「好呀」。
+  - **对方说「再说一遍」不能拦**：第一版把「一字不差」做成无条件拦，结果「你刚才说什么」「再说一遍」这类复述请求会把整段拦掉、`sendReply` 直接 return，**整轮静默**（这是本 PR 自己引入过的回归，独立审查抓到）。新增 `RESTATE_RE` 认复述请求，`lastInbound` 存一份入站原文，命中时放行原话。
+  - **队列重发成功的也算「说过了」**：`sendReply` 的注释早就写着「重发成功时 Outbox 的 `onSent` 回调再记」，但 `onSent` 里只有 `rememberOwn` + `note`，**从来没有 `noteSent`** ⇒ 重发的那段话不在守卫历史里，下一轮再复读同一段查不到。抽成 `noteOutboxSent()` 接上（`[语音]` 标记由 `normSentText` 剥掉，和前台路径落到同一个 norm，不会记重）。
+  - **B 站入口补上「换话题」判定**：QQ / 抖音私信 / 抖音群都接了 `shouldClearRecentSent`，B 站一处都没有 ⇒ B 站永远 `stale:false`，换话题问同一件事仍被近义拦。补上并加断言钉住四个入口。
+  - **契约变更（改断言对象，不是放宽）**：`test/qq-outbound-sanitize.mjs` 原本钉着「用户开口后同样的话再答一遍不被拦」—— 这正是本次要改的行为，换成新分寸的断言；`test/douyin-wave12-fixes.mjs` 四条断言的**值**仍成立但文案全写着「清空」，改成「标 stale」，避免后人照着文案把代码改回 `delete`。
+  - **测试**：新增 `test/repeat-guard-cross-turn.mjs`（11 组）：阈值分档 / 复述请求放行 / `noteOutboxSent` 真行为（含 `[语音]` 剥标记）/ 四入口接线 / 敷衍语不误标。红验证：回退三个 lib 文件 → **6 红 5 绿**（绿的都是旧代码下本来就该绿的用例）。全量 `npm test` 全绿 + `npm run typecheck` 通过，PR CI 与 main CI 均 success。
+
 - v0.19.8：修掉 DSH RC5 下每轮上下文永久追加与首轮工具 / 提示词膨胀，并把内置人格模板去 AI 味。
   - **每轮都追加 `<system-reminder>` 的真根因（RC5）**：静态规则（人格锚点、说话方式、QQ / B站 / 抖音回复规则、别被带跑、上网声明）以前拼在每轮的 runtime context 里，宿主一看到内容变化就往上下文追加 reminder ⇒ **每轮永久变长**。改成拆进可缓存的 `fish-soul-rules` section（`order 89100`，按人格版本 / 通道 / 配置生成 cache key），瞬态块里只在静态段没挂上时兜底；同时挂 `suppressRuntimeContext()` 屏蔽宿主默认瞬态段。**判据是「同一轮里多次组装出同一份文本」**，不是「提示词变短了」。
   - **虚拟时间按 30 分钟分桶**：`stateLine` 以前每轮给到分钟级虚拟时间，虚拟钟一跑就变 ⇒ 上下文每轮不同。现在常态对齐到 00 / 30，只有问到「几点 / 日期 / 星期」时才给精确分钟；**活跃对聊（< 1 小时）不报空闲时长**，避免每轮判定漂移。

@@ -50,6 +50,26 @@ jobs:
           # 纯文档 PR 也查 —— 手改 _stats.md 正是这步要拦的。
           node scripts/gen-docs-stats.mjs --check
 
+      # 🔴 fork PR 硬闸（2026-11-30）：改 lib/scripts 必须带测试。
+      #    为什么在 CI 里再放一道（本地 scripts/check-fork-pr-gate.mjs 已有同款）：
+      #    fork PR 的 workflow 要维护者批准才跑 —— 但一旦批准跑了，这道闸
+      #    就是「红/绿」的机器结论，不依赖任何人记得去跑本地脚本。
+      #    实例：#248 改核心轮询链路零测试、#250 起 B 站浏览器零测试，全靠
+      #    人工审查才发现 P0 —— 高危 diff 不该把第一道防线外包给人。
+      - name: fork PR 必须带测试（改代码无测试直接红）
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == true
+        run: |
+          git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
+          BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          CODE=$(git diff --name-only "$BASE" HEAD -- 'lib/**' 'scripts/**' | grep -E '\.(js|mjs)$' || true)
+          TEST=$(git diff --name-only "$BASE" HEAD -- 'test/**' | grep -E '\.mjs$' || true)
+          echo "代码文件：${CODE:-（无）}"
+          echo "测试文件：${TEST:-（无）}"
+          if [ -n "$CODE" ] && [ -z "$TEST" ]; then
+            echo "::error::fork PR 改了 lib/ 或 scripts/ 的代码，但没有任何测试改动。高危路径裸奔，先补测试再提 PR。"
+            exit 1
+          fi
+
       # 快速闸：语法 + client-lint + 测试链自指，30 秒内出结果。
       # client-lint 挂在 149 个套件中间太靠后了——面板空白这类错误应该第一时间知道。
       - name: 快速闸（语法 + client-lint + 测试链自指）

@@ -925,6 +925,18 @@ p = await call('POST', '/channels/bili-config', { enabled: true, autoReply: fals
 assert.equal(p.json.ok, true);
 cs = await call('GET', '/channels/state');
 assert.equal(cs.json.bili.pollSeconds, 10, '轮询间隔下限 10 秒'); assert.equal(cs.json.bili.browse.perDay, 12);
+// 真播留痕开关：客户端发 playback 键，服务端必须存住（v0.19.15 之前被丢掉 ⇒ 开关点了没用）
+p = await call('POST', '/channels/bili-config', { browse: { playback: { enabled: true, rate: 3, maxMinutes: 45 } } });
+assert.equal(p.json.ok, true);
+cs = await call('GET', '/channels/state');
+assert.equal(cs.json.bili.browse.playback?.enabled, true, 'playback.enabled 要存住');
+assert.equal(cs.json.bili.browse.playback?.rate, 3);
+assert.equal(cs.json.bili.browse.playback?.maxMinutes, 45);
+// 不带 playback 的保存不能把已开的留痕关掉
+p = await call('POST', '/channels/bili-config', { browse: { like: true } });
+assert.equal(p.json.ok, true);
+cs = await call('GET', '/channels/state');
+assert.equal(cs.json.bili.browse.playback?.enabled, true, '别的保存不能清掉 playback');
 ok('B站设置：UID / 对应关系 / 白名单只收数字，间隔与次数夹到范围内');
 
 // 24 只读阶段：一条都不回、不发已读，人和话都记下（主人 B站 = 主人 QQ 同一个人）

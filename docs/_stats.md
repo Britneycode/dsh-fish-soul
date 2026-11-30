@@ -11,12 +11,12 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 111 |
-| `test/` 磁盘 `.mjs` | 257 |
-| 真套件数 | **245**（全部登记在 test 链：244 条） |
+| `test/` 磁盘 `.mjs` | 258 |
+| 真套件数 | **246**（全部登记在 test 链：245 条） |
 | 非套件辅助脚本 | 12（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
-| 日常命令跑的套件数 | 241（= 真套件 − Chromium 批） |
-| HEAD | `94b2d4b` |
+| 日常命令跑的套件数 | 242（= 真套件 − Chromium 批） |
+| HEAD | `7f15e22` |
 
 ## 机械约束闸
 
@@ -25,6 +25,7 @@
 - `node test/check-chromium-suites.mjs` —— Chromium 套件名单三处一致 —— test/chromium-suites.json 是唯一来源
 - `node test/check-client-imports.mjs` —— 静态检查：client 半边（client.js）不能 import 宿主侧模块
 - `node test/check-docs-freshness.mjs` —— 交接文档跟得上版本吗 —— docs/handoff.md 顶部那段必须提到当前版本号
+- `node test/check-fork-pr-gate.mjs` —— fork PR 审查门槛（scripts/check-fork-pr-gate.mjs 的 gateDecision 纯函数）
 - `node test/check-no-stash-scripts.mjs` —— 静态检查：仓库里的脚本不能调用 git stash
 - `node test/check-package-json-format.mjs` —— package.json 的格式必须逐字节等于「JSON 解析后再序列化」的结果
 - `node test/check-release-version.mjs` —— 静态检查：发版三处版本号必须一致 —— package.json / CHANGELOG.md / README.md

@@ -134,3 +134,25 @@ const { wired, cut } = await assertWire({
 
 只要「知道它被调过几次、收到什么参数」、不需要剪断时用 `spyOn(obj, ['a','b'])`，
 返回 `{ calls, restore() }`。
+
+## fork PR 的审查前置门槛（2026-11-30，#248 / #250 引出）
+
+两个 fork PR 零测试零 CI 直闯人工审查：#248 改核心轮询链路、#250 起 B 站浏览器，
+高危 diff 的第一道防线全落在人身上 —— #248 的 P0（`readViaHttp` 里 `key` 未定义的
+ReferenceError）就是人工翻出来的。这不应该是常态。
+
+**硬门槛**：审 fork PR 前，先跑 `node scripts/check-fork-pr-gate.mjs <PR 编号>`：
+- ① 非 fork PR 放行（同仓分支 CI 自动跑）；
+- ② fork PR 必须已有 CI 结论（首次贡献者的 workflow 要维护者批准才触发 —— 没批准 = 裸审）；
+- ③ 改了 `lib/` / `scripts/` 必须带 `test/`（零测试的库代码直接红）；
+- ④ 新增测试必须登记进 package.json 的 test 链（CI 永不跑 = 等于没写）。
+
+CI 侧同款闸在 `test.yml`（`fork PR 必须带测试` 步骤）—— 批准 workflow 后这道闸
+是机器结论，不依赖人记得跑本地脚本。
+
+⚠️ 门槛本身也必须被测试钉住：`test/check-fork-pr-gate.mjs` 覆盖全部分支
+（放行 / 无 CI / CI 红 / 无测试 / 未登记 / 纯文档 / 只改 scripts）。
+⚠️ **可复用**：① 脚本导出纯函数 + 测试直接 import（check-rings 模式），
+别在 Windows 上用「假 shell 脚本」当 gh —— execFile 不认无扩展名 shell。
+② 判「直接跑本文件」要用 `import.meta.url` 比对 `process.argv[1]`，
+别比 basename（同名测试文件会误判）。

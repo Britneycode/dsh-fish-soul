@@ -219,7 +219,7 @@ try {
 	// B11：核实后按 kind 记账（视频记视频的额度）
 	const videoCountBefore = getKv(db, 'douyin.video.day', null)?.count ?? 0;
 	const postCountBefore = getKv(db, 'douyin.post.day', null)?.count ?? 0;
-	assert.equal(s.resolvePost(vid, 'published').ok, true);
+	assert.equal((await s.resolvePost(vid, 'published')).ok, true);
 	assert.equal(getKv(db, 'douyin.video.day', null)?.count, videoCountBefore + 1, '视频核实后记到视频额度');
 	assert.equal(getKv(db, 'douyin.post.day', null)?.count, postCountBefore, '图文额度不动');
 

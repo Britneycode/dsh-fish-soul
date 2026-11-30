@@ -228,7 +228,17 @@ export async function run(t) {
 			prepareNote: async (x) => { dyd.prepped.push({ ...x, png: existsSync(x.file) ? readFileSync(x.file).subarray(0, 4).toString('hex') : '' }); return dyd.prepareResult; },
 			listRecommendedMusic: async () => dyd.recommended.length ? { ok: true, songs: dyd.recommended } : { ok: false, error: '音乐面板没有加载出推荐歌曲' },
 			closeMusicPanel: async () => {},
-			publishNote: async (x) => { dyd.published.push(x); if (dyd.publishResult.ok) await x.beforeSubmit(); return dyd.publishResult; },
+			publishNote: async (x) => {
+				dyd.published.push(x);
+				if (dyd.publishResult.ok) {
+					await x.beforeSubmit();
+					// 真实平台：发布成功后「我的」列表第一条就是刚发的作品（标题 = 正文首行）。
+					// 2026-11-30 起 publish() 会把它的 id 写进 social_post.post_id，
+					// commentPoll 按这个 id 反查本地完整文案 —— 以前这条链路是死的。
+					dyd.works = [{ id: '7001', kind: 'note', title: '下雨天适合躺着' }];
+				}
+				return dyd.publishResult;
+			},
 			listWorks: async () => dyd.works,
 			openWork: async (w) => { dyd.opened++; return { ok: dyd.comments.has(w.id) }; },
 			listComments: async () => (dyd.comments.get('7001') ?? []).map((c, i) => ({ i, canReply: true, isAuthor: false, ...c })),
@@ -335,7 +345,15 @@ export async function run(t) {
 		assert.deepEqual(dyd.replies, [['主人抖音', '嗯嗯知道啦'], ['路人丙', '哈哈谢谢']]);
 		assert.match(prompts.findLast((p) => /早点睡/.test(p)), /身份未验证/);
 		assert.doesNotMatch(prompts.findLast((p) => /早点睡/.test(p)), /是你的主人/);
-		assert.match(prompts.findLast((p) => /早点睡/.test(p)), /在你的图文《晚饭吃了泡面》下面/);
+		// 作品标题取的是**完整文案**（不是列表页那种「标题 + 摘要」拼接）：
+		// 2026-11-30 起 post_id 真的回填了，commentPoll 会按它反查本地 social_post.content。
+		{
+			const last = db.prepare("SELECT content FROM social_post WHERE platform = 'douyin' ORDER BY id DESC LIMIT 1").get();
+			assert.ok(last && last.content, '前置：应有一条本地发布记录');
+			const head = String(last.content).split(String.fromCharCode(10))[0];
+			const prompt = prompts.findLast((p) => /早点睡/.test(p));
+			assert.ok(prompt.includes(`《${head.slice(0, 20)}`), `标题应来自完整文案（期望包含「${head}」）`);
+		}
 		assert.ok(!prompts.some((p) => /我自己说的/.test(p)), '作者自己的不回');
 		// 额度恢复后：页面被换掉了就重开再回；要验证就停下、不记，验证完再回
 		db.prepare("UPDATE social_reply SET created_real_at = created_real_at - 7200000 WHERE platform = 'douyin'").run();

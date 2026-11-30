@@ -12,7 +12,7 @@
 //   ③ formatOnlyHunks：纯格式 hunk 报出来，实质改动不报
 //   ④ 全仓基线：main 上现有 config-*.js 的键 **不查**（只查新增）
 import assert from 'node:assert/strict';
-import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks } from '../scripts/pr-diff-hygiene.mjs';
+import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, SCHEMA_UI_ALLOWLIST } from '../scripts/pr-diff-hygiene.mjs';
 
 // ① extractSchemaKeys：嵌套路径 + 叶子
 {
@@ -60,13 +60,13 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks } from '../scrip
 //     important 全命中 ⇒ 「新增 playback.port 但设置页没入口」被静默放过。
 {
 	const bad = schemaUiViolations({
-		addedKeys: [{ path: 'bili.browse.playback.port', file: 'lib/config-platforms.js' }],
+		addedKeys: [{ path: 'bili.browse.someNewOpt', file: 'lib/config-platforms.js' }],
 		clientSources: {
 			'client.js': 'var module = { exports: {} }; var exports2 = 1; /* important export report */',
 		},
 	});
 	assert.equal(bad.length, 1, '②c 叶子名只作为别的词的子串出现时，必须报无 UI（旧实现会漏）');
-	assert.ok(bad[0].includes('playback.port'), '②c 要点名 port');
+	assert.ok(bad[0].includes('someNewOpt'), '②c 要点名该键');
 	console.log('✓ ②c 假阴性回归：substring 命中不算 UI 入口');
 }
 // ②d 真的当键用了 ⇒ 过（三种写法都要能认）
@@ -88,14 +88,14 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks } from '../scrip
 // ②e 🔴 跨功能冒充：抖音的 browser.customPath 不能替 B站的 playback.customPath 作证
 {
 	const bad = schemaUiViolations({
-		addedKeys: [{ path: 'bili.browse.playback.customPath', file: 'lib/config-platforms.js' }],
+		addedKeys: [{ path: 'bili.browse.someDomain.customPath', file: 'lib/config-platforms.js' }],
 		clientSources: {
 			'client.douyin.js': 'browser: { kind: d.browserPref?.kind ?? "edge", customPath: form.custom ? form.customPath.trim() : "" },',
 			'client.js': '// 没有 playback 相关的 customPath',
 		},
 	});
 	assert.equal(bad.length, 1, '②e 跨功能同名键不能冒充入口');
-	assert.ok(bad[0].includes('playback.customPath'), '②e 要点名完整路径');
+	assert.ok(bad[0].includes('someDomain.customPath'), '②e 要点名完整路径');
 	console.log('✓ ②e 跨功能同名键冒充 → 报（旧实现会漏）');
 }
 
@@ -183,13 +183,29 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks } from '../scrip
 	assert.deepEqual(falsePos, [], `⑤ 这些键真实有 UI，不该被判无入口（假阳性）：${falsePos.join(', ')}`);
 	// 真实**没有**设置页入口的键（播放留痕的高级调参）：必须全部报出来
 	const noUi = [
-		'bili.browse.playback.port', 'bili.browse.playback.customPath',
-		'bili.browse.playback.userDataDir', 'bili.browse.playback.maxMinutes',
-		'bili.browse.playback.seconds',
+		// 这些是真实存在但没 UI 的键；并且在 allowlist 里**没有**登记
+		// （playback.* 的高级键已登记，所以不在这里当反例）
+		'bili.browse.notAtAll',
+		'douyin.top.notAtAll',
+		'bili.browse.deep.nested.notAtAll',
 	];
 	const falseNeg = noUi.filter((p) => schemaUiViolations({ addedKeys: [{ path: p, file: 'x' }], clientSources: srcs }).length === 0);
-	assert.deepEqual(falseNeg, [], `⑤ 这些键真实没有 UI，必须报（假阴性 = 闸门形同虚设）：${falseNeg.join(', ')}`);
+	assert.deepEqual(falseNeg, [], `⑤ 这些键没有 UI 且未登记 allowlist，必须报：${falseNeg.join(', ')}`);
 	console.log(`✓ ⑤ 真实代码双向零误差（${hasUi.length} 个有 UI 全认出 / ${noUi.length} 个无 UI 全报出）`);
+}
+
+
+// ⑥ allowlist 每一条都必须带**实质理由**（登记不是免死金牌）
+//    空理由 / 「TODO」「暂时」这种会让 allowlist 退化成「反正登记一下就不报了」。
+{
+	assert.ok(SCHEMA_UI_ALLOWLIST.size > 0, '⑥ allowlist 里应该已有 #250 的登记');
+	for (const [key, reason] of SCHEMA_UI_ALLOWLIST) {
+		assert.ok(/^[a-z]/.test(key) && key.includes('.'), `⑥ 键名要像 schema 路径：${key}`);
+		const r = String(reason ?? '').trim();
+		assert.ok(r.length >= 12, `⑥ 「${key}」的理由太短（${r.length} 字），要写清为什么不给 UI`);
+		assert.ok(!/^(TODO|todo|暂时|待定|因为)/.test(r), `⑥ 「${key}」的理由不能是占位词：${r}`);
+	}
+	console.log(`✓ ⑥ allowlist ${SCHEMA_UI_ALLOWLIST.size} 条，每条都写了实质理由`);
 }
 
 console.log('\npr-hygiene ok');

@@ -43,12 +43,26 @@ export const SCHEMA_UI_ALLOWLIST = new Map([
 	['bili.browse.playback.abortOnDislike', '判了「划走」是否提前关标签；默认行为已合理'],
 ]);
 
-/** 从 config-*.js 源码里抽 schema 键路径（逐行正则 + 对象深度跟踪）。 */
+/**
+ * 从 config-*.js 源码里抽 schema 键路径（逐行正则 + 对象深度跟踪）。
+ *
+ * 🔴 必须带上**域前缀**（2026-11-30 自查发现的第四个假阴性）：
+ *   `biliConfigSchema()` 里写的是 `browse: { playback: { port } }`，
+ *   但那个 schema 挂在 `bili` 下（见 config-schema.js 的 `bili: biliConfigSchema(z)`）。
+ *   不带前缀就得到 `browse.playback.port`，而 allowlist 登记的是
+ *   `bili.browse.playback.port` ⇒ **登记了等于没登记**，闸门照样报红。
+ *
+ * 域前缀从「这段源码在哪个 *ConfigSchema 函数里」推：`biliConfigSchema` → `bili`。
+ */
 export function extractSchemaKeys(src, file) {
 	const keys = [];
 	const stack = []; // 对象层级名
+	let domain = ''; // 当前所在的 *ConfigSchema 域（bili / douyin …）
 	for (const raw of String(src).split('\n')) {
 		const line = raw.replace(/\/\/.*$/, '');
+		// 进入一个 *ConfigSchema 函数 ⇒ 确定这一段属于哪个域
+		const fn = line.match(/^export function (\w+)ConfigSchema\s*\(/);
+		if (fn) { domain = fn[1]; stack.length = 0; continue; }
 		const indent = line.match(/^[\t ]*/)[0].replace(/\t/g, '  ').length;
 		// 对象开始：`foo: z.object({` 或 `foo: z.object({...}).default({})`
 		const objMatch = line.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*z\.object\s*\(\s*\{/);
@@ -63,7 +77,7 @@ export function extractSchemaKeys(src, file) {
 		// 叶子键：`foo: z.xxx(...)`
 		const leaf = line.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*z\.(string|number|boolean|array|enum|union|literal|record|any|unknown)/);
 		if (leaf) {
-			const path = [...stack.map((s) => s.name), leaf[1]].join('.');
+			const path = [domain, ...stack.map((s) => s.name), leaf[1]].filter((x) => x !== '').join('.');
 			keys.push({ path, file });
 		}
 	}

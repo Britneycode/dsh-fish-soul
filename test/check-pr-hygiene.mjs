@@ -17,7 +17,8 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, SCHEMA_UI_ALLOW
 // ① extractSchemaKeys：嵌套路径 + 叶子
 {
 	const src = [
-		'\tbili: biliConfigSchema(z),',
+		'export function biliConfigSchema(z) {',
+		'return z.object({',
 		'\tbrowse: z.object({',
 		'\t\tenabled: z.boolean().default(true),',
 		'\t\tplayback: z.object({',
@@ -27,10 +28,24 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, SCHEMA_UI_ALLOW
 		'\t}).default({}),',
 	].join('\n');
 	const keys = extractSchemaKeys(src, 'lib/config-platforms.js').map((k) => k.path);
-	assert.ok(keys.includes('browse.enabled'), `①要有 browse.enabled，实际：${keys.join(',')}`);
-	assert.ok(keys.includes('browse.playback.enabled'), '①要有嵌套 playback.enabled');
-	assert.ok(keys.includes('browse.playback.rate'), '①要有嵌套 playback.rate');
-	console.log('✓ ① schema 键提取（嵌套路径）');
+	// 🔴 必须带域前缀（2026-11-30 自查：不带前缀 ⇒ allowlist 登记了也匹配不上）
+	assert.ok(keys.includes('bili.browse.enabled'), `①要有 bili.browse.enabled，实际：${keys.join(',')}`);
+	assert.ok(keys.includes('bili.browse.playback.enabled'), '①要有嵌套 playback.enabled');
+	assert.ok(keys.includes('bili.browse.playback.rate'), '①要有嵌套 playback.rate');
+
+	// 域从 *ConfigSchema 函数名推：douyinConfigSchema → douyin
+	const src2 = [
+		'export function douyinConfigSchema(z) {',
+		'return z.object({',
+		'top: z.object({',
+		'perDay: z.number().default(1),',
+		'}).default({}),',
+		'});',
+		'}'
+	].join(String.fromCharCode(10));
+	const keys2 = extractSchemaKeys(src2, 'lib/config-platforms.js').map((k) => k.path);
+	assert.ok(keys2.includes('douyin.top.perDay'), `①域前缀要跟着函数名走，实际：${keys2.join(',')}`);
+	console.log('✓ ① schema 键提取（嵌套路径 + 域前缀）');
 }
 
 // ② 新增键无 UI → 报

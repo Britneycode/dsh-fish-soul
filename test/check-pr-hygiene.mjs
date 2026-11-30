@@ -49,9 +49,54 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks } from '../scrip
 	const bad = schemaUiViolations({
 		addedKeys: [{ path: 'bili.browse.playback.enabled', file: 'lib/config-platforms.js' }],
 		clientSources: { 'client.js': 'sw("播放留痕", br.playback?.enabled === true, ...)' },
+		// 父键 playback 与叶子 enabled 在同一行 ⇒ 强证据
 	});
 	assert.equal(bad.length, 0, '②b 有 UI 应过');
 	console.log('✓ ②b 新增键有 UI → 过');
+}
+
+// ②c 🔴 假阴性回归：叶子名只是别的词的子串时，不能算「有 UI 入口」
+//     2026-11-30 自查：旧实现用 src.includes('port')，client.js 里的 exports /
+//     important 全命中 ⇒ 「新增 playback.port 但设置页没入口」被静默放过。
+{
+	const bad = schemaUiViolations({
+		addedKeys: [{ path: 'bili.browse.playback.port', file: 'lib/config-platforms.js' }],
+		clientSources: {
+			'client.js': 'var module = { exports: {} }; var exports2 = 1; /* important export report */',
+		},
+	});
+	assert.equal(bad.length, 1, '②c 叶子名只作为别的词的子串出现时，必须报无 UI（旧实现会漏）');
+	assert.ok(bad[0].includes('playback.port'), '②c 要点名 port');
+	console.log('✓ ②c 假阴性回归：substring 命中不算 UI 入口');
+}
+// ②d 真的当键用了 ⇒ 过（三种写法都要能认）
+{
+	const cases = [
+		[`Num({ value: x.playback.port, onBlur: () => save() })`, 'port 当成员访问'],
+		[`const body = { playback: { port: 9222 } };`, 'port 当对象键'],
+		[`Input({ "aria-label": "playback port" })`, 'port 当字符串字面量'],
+	];
+	for (const [src, label] of cases) {
+		const bad = schemaUiViolations({
+			addedKeys: [{ path: 'x.playback.port', file: 'f.js' }],
+			clientSources: { 'client.js': src },
+		});
+		assert.equal(bad.length, 0, `②d 应认定有入口（${label}）：${src}`);
+	}
+	console.log('✓ ②d 真正的键用法（成员/对象键/字面量）都能认出');
+}
+// ②e 🔴 跨功能冒充：抖音的 browser.customPath 不能替 B站的 playback.customPath 作证
+{
+	const bad = schemaUiViolations({
+		addedKeys: [{ path: 'bili.browse.playback.customPath', file: 'lib/config-platforms.js' }],
+		clientSources: {
+			'client.douyin.js': 'browser: { kind: d.browserPref?.kind ?? "edge", customPath: form.custom ? form.customPath.trim() : "" },',
+			'client.js': '// 没有 playback 相关的 customPath',
+		},
+	});
+	assert.equal(bad.length, 1, '②e 跨功能同名键不能冒充入口');
+	assert.ok(bad[0].includes('playback.customPath'), '②e 要点名完整路径');
+	console.log('✓ ②e 跨功能同名键冒充 → 报（旧实现会漏）');
 }
 
 // ③ formatOnlyHunks：纯格式 hunk 报出来（两种级别）
@@ -114,6 +159,37 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks } from '../scrip
 	];
 	assert.ok(all.length > 100, `④全仓 schema 键应超过 100 个（实际 ${all.length}）—— 全量检查必然假红，所以只查新增`);
 	console.log(`✓ ④ 全仓存量 ${all.length} 个键（只查新增是必要条件，全量会假红）`);
+}
+
+// ⑤ 🔴 用**真实仓库代码**双向验证判据（不造假数据）
+//    这条是 2026-11-30 自查的收获：假数据能过、真代码会翻车。
+//    判据三次迭代都栽在真实数据上（子串命中 exports / 跨功能冒充 / 注释当入口）。
+{
+	const { readFileSync, readdirSync } = await import('node:fs');
+	const { join, dirname } = await import('node:path');
+	const { fileURLToPath } = await import('node:url');
+	const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+	const srcs = {};
+	for (const f of readdirSync(join(root, 'lib')).filter((x) => /^client(\..+)?\.js$/.test(x))) {
+		srcs[f] = readFileSync(join(root, 'lib', f), 'utf8');
+	}
+	// 真实**有**设置页入口的键：一个都不许报（假阳性会让闸门变成噪音）
+	const hasUi = [
+		'bili.browse.perDay', 'bili.browse.frames', 'bili.browse.favorite',
+		'bili.browse.maxLinks', 'bili.browse.subtitleChars',
+		'douyin.top.replyWindowMinutes', 'douyin.top.perDay',
+	];
+	const falsePos = hasUi.filter((p) => schemaUiViolations({ addedKeys: [{ path: p, file: 'x' }], clientSources: srcs }).length > 0);
+	assert.deepEqual(falsePos, [], `⑤ 这些键真实有 UI，不该被判无入口（假阳性）：${falsePos.join(', ')}`);
+	// 真实**没有**设置页入口的键（播放留痕的高级调参）：必须全部报出来
+	const noUi = [
+		'bili.browse.playback.port', 'bili.browse.playback.customPath',
+		'bili.browse.playback.userDataDir', 'bili.browse.playback.maxMinutes',
+		'bili.browse.playback.seconds',
+	];
+	const falseNeg = noUi.filter((p) => schemaUiViolations({ addedKeys: [{ path: p, file: 'x' }], clientSources: srcs }).length === 0);
+	assert.deepEqual(falseNeg, [], `⑤ 这些键真实没有 UI，必须报（假阴性 = 闸门形同虚设）：${falseNeg.join(', ')}`);
+	console.log(`✓ ⑤ 真实代码双向零误差（${hasUi.length} 个有 UI 全认出 / ${noUi.length} 个无 UI 全报出）`);
 }
 
 console.log('\npr-hygiene ok');

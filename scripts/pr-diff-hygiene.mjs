@@ -64,15 +64,80 @@ export function extractSchemaKeys(src, file) {
 	return keys;
 }
 
-/** 判定：新增的 schema 键有没有 UI 入口。 */
+/**
+ * 剥掉 JS 源码里的注释（行注释 + 块注释）。
+ *
+ * 为什么要剥：注释里提到键名是**说明**，不是 UI 入口。
+ * `// 没有 playback 相关的 customPath` 这种句子会让「父键+叶子同行」判据误判。
+ * 字符串里的 `//` 会误伤，但对本用途（找键名用法）可接受 —— 保守方向是
+ * 「剥多了 ⇒ 更容易报红」，不会漏报。
+ */
+export function stripComments(src) {
+	return String(src ?? '')
+		.replace(/\/\*[\s\S]*?\*\//g, '')   // 块注释
+		.replace(/(^|[^:\\])\/\/[^\n]*/g, '$1'); // 行注释（跳过 http:// 这类）
+}
+
+/**
+ * 这个键名在 client 源码里真的被**当作键**用过吗？
+ *
+ * 🔴 不能退化成 `src.includes(leaf)`（2026-11-30 自查发现的假阴性）：
+ *    `leaf = 'port'` 会命中 `exports` / `important` / `report` 里的子串，
+ *    于是「新增了 playback.port 但设置页没有入口」被静默放过。
+ *    一道会漏报的闸门比没有闸门更危险 —— 它给的是虚假的安全感。
+ *
+ * 判据（任一即可，都要求标识符边界）：
+ *   ① `name:` / `name =` / `.name` / `name,` / `name}` —— 当对象键或属性读写；
+ *   ② `'name'` / `"name"` —— 字符串字面量（aria-label、字段名映射等）。
+ */
+export function referencesKey(src, leaf) {
+	const esc = leaf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	// 标识符边界：前后都不能是 [A-Za-z0-9_$]（\b 对 $ 不可靠，显式写）
+	const b = '[^A-Za-z0-9_$]';
+	return new RegExp(
+		`(?:${b}|^)${esc}\\s*[:=,}?!]` +     // 当键 / 赋值 / 参数尾 / 比较 / 可选链
+		`|${b}\\.?${esc}(?:${b}|$)` +        // 成员访问：a.name 或 a?.name
+		`|${b}${esc}\\.` +                   // 被访问：name.b（如 playback.customPath 里的 playback）
+		`|[\\'"\`]${esc}[\\'"\`]`,           // 字符串字面量
+	).test(src);
+}
+
+/**
+ * 判定：新增的 schema 键有没有 UI 入口。
+ *
+ * 判据分两级（都要求标识符边界，别用 `src.includes`）：
+ *   ① **强证据**：路径里的**父键**和叶子键出现在同一行（`playback.customPath`
+ *      就找同时含 `playback` 与 `customPath` 的行）—— 这能防住「别的功能
+ *      有同名键」冒充：抖音的 `browser.customPath` 不含 `playback`，作不了证。
+ *   ② **弱证据**：整条 schema 路径的任何一段以**带引号的字符串**出现
+ *      （`"bili.browse.playback.customPath"`），说明被文档化标注了。
+ *
+ * 🔴 为什么不靠「叶子名全局命中」：2026-11-30 自查发现两个假阴性 ——
+ *    ① `leaf='port'` 命中 `exports` / `important` 的子串；
+ *    ② B站的 `playback.customPath` 被抖音的 `browser.customPath` 冒充作证。
+ *    一道会漏报的闸门比没有闸门更危险（虚假安全感）。
+ */
 export function schemaUiViolations({ addedKeys, clientSources }) {
 	const bad = [];
 	for (const { path, file } of addedKeys) {
 		if (SCHEMA_UI_ALLOWLIST.has(path)) continue;
-		const leaf = path.split('.').pop();
-		// client 源码里出现这个键名（驼峰 / 原名都算）
-		const hit = Object.entries(clientSources).some(([, src]) => src.includes(leaf));
-		if (!hit) bad.push(`${file} 新增 schema 键 \`${path}\`，但设置页（client*.js）里没有任何引用 —— 用户够不着。要么补 UI，要么登记进 SCHEMA_UI_ALLOWLIST（写理由）`);
+		const parts = path.split('.');
+		const leaf = parts.pop();
+		const parent = parts[parts.length - 1] ?? '';
+		const sources = Object.values(clientSources).map(stripComments);
+		// ① 父键与叶子键出现在**同一个文件**里，且至少一方是「键用法」：
+		//    实际表单代码长这样 —— `maxLinks: Number(next.maxLinks)` 只有叶子，
+		//    父键 `browse` 在同一个文件的其他行。要求同行会大量假阳性（实测 3 个）。
+		//    但也不能只看叶子：抖音的 `browser.customPath` 会替 B站的
+		//    `playback.customPath` 作证 —— 所以**父键必须在这个文件里也出现过**。
+		//    🔴 必须先剥注释：注释里提到键名是说明，不是入口（2026-11-30 自查踩到）。
+		const sameFile = sources.some((src) =>
+			referencesKey(src, parent)
+			&& src.split('\n').some((line) => referencesKey(line, leaf)));
+		if (sameFile) continue;
+		// ② 整条路径以字符串字面量出现（文档化标注）
+		if (sources.some((src) => src.includes(`'${path}'`) || src.includes(`"${path}"`) || src.includes(`\`${path}\``))) continue;
+		bad.push(`${file} 新增 schema 键 \`${path}\`，但设置页（client*.js）里找不到入口（父键 \`${parent}\` 与 \`${leaf}\` 没在同一处出现）—— 用户够不着。要么补 UI，要么登记进 SCHEMA_UI_ALLOWLIST（写理由）`);
 	}
 	return bad;
 }

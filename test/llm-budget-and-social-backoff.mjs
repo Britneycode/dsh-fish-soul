@@ -257,12 +257,13 @@ try {
 		ok('DouyinSocial：空回复退避与 /\\[不回\\]/ 正则修复有效');
 	}
 
-	// 7. 拆出契约与行数守卫（< 1500 行 & 导出完整）
+	// 7. 拆出契约（导出完整）
+	//
+	// 🔴 行数守卫已搬到 `test/check-file-size-budget.mjs`（2026-11-30）：
+	//    原来这里硬编码三个文件名，于是 `lib/douyin-social.js`（1760 行）超了 1500
+	//    却完全没人发现 —— 约束写死在测试里只保护它恰好提到的文件。
+	//    现在预算是 `test/file-size-budget.json` 里的一张表，新文件自动纳入。
 	{
-		for (const file of ['lib/channels/douyin.js', 'lib/gateway.js', 'lib/index.js']) {
-			const lines = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').split(/\r?\n/).length;
-			assert.ok(lines < 1500, `${file} 拆完必须严格 < 1500 行（当前 ${lines}）`);
-		}
 		const dy = await import('../lib/channels/douyin.js');
 		assert.equal(typeof dy.DouyinHost, 'function');
 		assert.equal(typeof dy.convTimeMs, 'function');
@@ -272,7 +273,7 @@ try {
 		assert.equal(typeof gw.ChatGateway.prototype.onSessionEvent, 'function');
 		const toolsMod = await import('../lib/index-tools.js');
 		assert.equal(typeof toolsMod.registerExtraTools, 'function');
-		ok('拆分文件行数 (<1500) 与对外导出契约完整');
+		ok('拆分文件的对外导出契约完整（行数预算见 check-file-size-budget）');
 	}
 
 	// 8. client.models.js 端到端渲染与预算输入框状态同步

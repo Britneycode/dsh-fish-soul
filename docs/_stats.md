@@ -10,13 +10,13 @@
 | Node engines | >=22.5.0 |
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
-| `lib/` 文件数 | 115 |
-| `test/` 磁盘 `.mjs` | 261 |
-| 真套件数 | **249**（全部登记在 test 链：248 条） |
+| `lib/` 文件数 | 116 |
+| `test/` 磁盘 `.mjs` | 266 |
+| 真套件数 | **254**（全部登记在 test 链：253 条） |
 | 非套件辅助脚本 | 12（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
-| 日常命令跑的套件数 | 245（= 真套件 − Chromium 批） |
-| HEAD | `3951726` |
+| 日常命令跑的套件数 | 250（= 真套件 − Chromium 批） |
+| HEAD | `cc6e5c6` |
 
 ## 机械约束闸
 
@@ -25,7 +25,10 @@
 - `node test/check-chromium-suites.mjs` —— Chromium 套件名单三处一致 —— test/chromium-suites.json 是唯一来源
 - `node test/check-client-imports.mjs` —— 静态检查：client 半边（client.js）不能 import 宿主侧模块
 - `node test/check-docs-freshness.mjs` —— 交接文档跟得上版本吗 —— docs/handoff.md 顶部那段必须提到当前版本号
+- `node test/check-file-size-budget-rule.mjs` —— 行数预算检查器（test/check-file-size-budget.mjs）的测试
+- `node test/check-file-size-budget.mjs` —— 文件行数预算 —— 「一个文件不要长到没人能一眼看懂」的机械版本
 - `node test/check-fork-pr-gate.mjs` —— fork PR 审查门槛（scripts/check-fork-pr-gate.mjs 的 gateDecision 纯函数）
+- `node test/check-import-cycles.mjs` —— 循环依赖检查 —— lib 内部模块的 import 图不能有环
 - `node test/check-no-stash-scripts.mjs` —— 静态检查：仓库里的脚本不能调用 git stash
 - `node test/check-package-json-format.mjs` —— package.json 的格式必须逐字节等于「JSON 解析后再序列化」的结果
 - `node test/check-pr-hygiene.mjs` —— PR 增量卫生（scripts/pr-diff-hygiene.mjs）
@@ -34,4 +37,6 @@
 - `node test/check-route-guard.mjs` —— 静态检查：写操作路由（POST/PUT/DELETE/PATCH）必须有 sameOrigin 校验
 - `node test/check-secrets-nickname.mjs` —— 昵称扫描器的切分/粘连回归测试
 - `node test/check-secrets.mjs` —— 静态检查：真实身份标识符（QQ 号 / 抖音 uid / B站 uid）不进仓库
+- `node test/check-silent-catch-rule.mjs` —— 静默吞异常检查器（test/check-silent-catch.mjs）的测试
+- `node test/check-silent-catch.mjs` —— 静默吞异常检查 —— 空 catch 必须写明「为什么可以忽略」
 - `node test/check-test-chain.mjs` —— 自指检查：test/ 下的每个 .mjs 套件都必须在 package.json 的 test 脚本里

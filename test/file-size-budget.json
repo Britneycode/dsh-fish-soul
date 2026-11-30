@@ -1,0 +1,24 @@
+{
+  "_说明": "lib/ 各文件的行数预算。由 test/check-file-size-budget.mjs 读取并校验。",
+  "_为什么": "2026-11-30 盘点发现：行数上限守卫只在 test/llm-budget-and-social-backoff.mjs 里硬编码了 3 个文件，而 douyin-social.js(1760) / douyin-dm.mjs(1762) 早就超了 1500 却没人管。约束写死在测试里 ⇒ 只保护它『恰好提到』的那几个文件。现在改成『预算是一张表』，新文件自动纳入通用上限，超标的存量显式登记为待拆。",
+  "_怎么加文件": "新文件不需要动这个 json —— 通用上限 limit 自动覆盖 lib/ 下所有 .js/.mjs。只有确实需要更高上限、或正在拆分中的存量文件，才在 overrides 里登记（必须写 reason 和 debt）。",
+  "limit": 1500,
+  "applyTo": ["lib/**/*.js", "lib/**/*.mjs"],
+  "exclude": [
+    "lib/channels/vendor/**",
+    "lib/client*.js"
+  ],
+  "_exclude为什么": "vendor 是第三方原样搬进来的（不该由我们重构）；client*.js 是浏览器侧分块，按面板页分文件，长度由 UI 结构决定。",
+  "overrides": {
+    "lib/douyin-social.js": {
+      "limit": 1800,
+      "reason": "抖音社交（评论/点赞/收藏/回复）各端点挤在一个文件里，拆分需要先抽出 http 客户端层",
+      "debt": "待拆：>1500，目标是拆出 douyin-social-http.js。已登记为已知债，不允许继续增长。"
+    },
+    "lib/channels/vendor/douyin-bridge/douyin-dm.mjs": {
+      "limit": 1800,
+      "reason": "vendor 桥，第三方协议实现",
+      "debt": "不属于本仓库重构范围"
+    }
+  }
+}

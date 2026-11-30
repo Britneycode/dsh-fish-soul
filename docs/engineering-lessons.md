@@ -134,3 +134,21 @@ const { wired, cut } = await assertWire({
 
 只要「知道它被调过几次、收到什么参数」、不需要剪断时用 `spyOn(obj, ['a','b'])`，
 返回 `{ calls, restore() }`。
+
+## PR 增量卫生：schema 入口 + 纯格式 hunk（2026-11-30，#250 引出）
+
+#250 一次踩中两条：给 `bili.browse.playback` 加了完整 schema 但设置页零入口
+（用户开了也关不掉，只能改 JSON）；`lib/life.js` 的 import 区被 Prettier 风格
+整段重排（混在功能 PR 里，与 main 在途改动必然撞车）。
+
+**硬约束**：`scripts/pr-diff-hygiene.mjs`，CI 在 `test.yml` 有同名步骤，对所有 PR 生效。
+- **新增 schema 键必须有设置页入口**（client*.js 里出现该键名），否则红。
+  存量不查（全仓 193 个存量键，全量必假红）；刻意内部键登记进
+  `SCHEMA_UI_ALLOWLIST`（写理由）。
+- **diff 不许夹带纯格式 hunk**：判据比 `git diff -w` 强 —— `-w` 只忽略空白
+  **字符**，不忽略「换行插入/删除」和「标识符重排序」（import 重排正好两者都是）。
+  现在逐 hunk 去**所有空白（含换行）**比对：完全相等 = 纯格式；字符多重集
+  相等 = 疑似格式噪音（重排/重排缩进）。#250 的 life.js 就是被这条抓到的。
+
+⚠️ **判据选型教训**：`git diff -w` 不等于「纯格式 diff」—— 换行重排、
+标识符排序它都消不掉。要抓「格式化噪音」必须自己比 hunk 两侧去空白后的内容。

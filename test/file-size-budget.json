@@ -10,11 +10,6 @@
   ],
   "_exclude为什么": "vendor 是第三方原样搬进来的（不该由我们重构）；client*.js 是浏览器侧分块，按面板页分文件，长度由 UI 结构决定。",
   "overrides": {
-    "lib/douyin-social.js": {
-      "limit": 1800,
-      "reason": "抖音社交（评论/点赞/收藏/回复）各端点挤在一个文件里，拆分需要先抽出 http 客户端层",
-      "debt": "待拆：>1500，目标是拆出 douyin-social-http.js。已登记为已知债，不允许继续增长。"
-    },
     "lib/channels/vendor/douyin-bridge/douyin-dm.mjs": {
       "limit": 1800,
       "reason": "vendor 桥，第三方协议实现",

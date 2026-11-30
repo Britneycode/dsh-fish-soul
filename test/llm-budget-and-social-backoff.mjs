@@ -276,6 +276,34 @@ try {
 		ok('拆分文件的对外导出契约完整（行数预算见 check-file-size-budget）');
 	}
 
+	// 7b. 🔴 模块边界守卫：`douyin-social-dom.js` 必须是**纯数据**（页面注入脚本 + 选择器）。
+	//
+	//     为什么要有这条（2026-11-30 真机踩到）：拆 douyin-social.js 时按**行号区间**
+	//     搬运，把夹在两个注入脚本之间的 `cardJs()`（Node 侧函数，拼页面脚本用）
+	//     一起扫进了 dom 模块，而 dom 模块没导出它 ⇒ `douyin-social.js` 里
+	//     「发图文」那条路径运行到 `b.js.eval(cardJs(...))` 时
+	//     `ReferenceError: cardJs is not defined`。
+	//
+	//     这个 bug 骗过了所有既有检查：全量 249 套件全绿、行数预算达标、
+	//     10 个注入脚本逐字一致 —— 因为**发图文的真实路径没有单测覆盖**（要真浏览器）。
+	//     只有真机点「现在发一条」才暴露。
+	//
+	//     所以把「这个文件该装什么」变成断言：dom 模块里不许出现函数声明。
+	{
+		const domSrc = readFileSync(new URL('../lib/douyin-social-dom.js', import.meta.url), 'utf8');
+		const fnDecls = [...domSrc.matchAll(/^(?:export )?(?:async )?function\s+(\w+)/gm)].map((m) => m[1]);
+		assert.deepEqual(fnDecls, [],
+			`lib/douyin-social-dom.js 只该装「页面注入脚本 + 选择器」这类纯数据，不该有函数声明。`
+			+ `\n  发现：${fnDecls.join(', ')}`
+			+ '\n  Node 侧的helper（如 cardJs）要留在 douyin-social.js —— 搬到这里却不导出，'
+			+ '\n  调用方会在运行时 ReferenceError，而且单测抓不到（要真浏览器）。');
+
+		// 反向：douyin-social.js 里必须真的有 cardJs（它是发图文的必经函数）
+		const socSrc = readFileSync(new URL('../lib/douyin-social.js', import.meta.url), 'utf8');
+		assert.match(socSrc, /^function cardJs\(/m, 'douyin-social.js 里必须定义 cardJs（发图文要用它生成卡片脚本）');
+		ok('模块边界：dom 模块纯数据、cardJs 留在 host 模块');
+	}
+
 	// 8. client.models.js 端到端渲染与预算输入框状态同步
 	{
 		let cfg = { models: { dream: { provider: 'p1', model: 'm1' } }, llmBudget: { dailyCalls: 25, dailyTokens: 50000 } };

@@ -1,5 +1,16 @@
 # dsh-fish-soul 变更记录
 
+- v0.19.15：抖音私信纯 HTTP 快路径（#248）+ B站播放留痕（#250）+ 两条 CI 硬闸（#253 / #254）。
+  - **#248 抖音私信纯 HTTP 快路径**：私信读取原来每个会话都要「进 DOM → 等渲染 → 抓气泡」，一轮 1–4 分钟，实测入库 p50 21s / p90 1017s。现在先走 `imapi.douyin.com/v1/message/get_message_by_init`（只认 Cookie，不用 a_bogus、不启浏览器）：一次请求拿回全部已建立会话 + 每会话最近 20 条，每条带真实毫秒时间戳和发送者 uid，实测 878–1120ms 读完全部会话。失败一律降级回原 DOM 路径。快的代价是「看不见陌生人」——`get_message_by_init` 只返回已建立会话，所以每 3 分钟补扫一次 DOM 会话列表捞陌生人（这是快路径引入的回归，同版一起修）。表情/图片的直链本来就在 `content.json` 里（aweType 501 的 `url.url_list[]` / 2702 的 `resource_url.large_url_list[]`），解析出来就不再需要退 DOM 补媒体。
+  - **#248 的 P0（审查发现）**：`readViaHttp({name, expectConvId, st})` 里调 `failRead(key)` / `markReadFailed(key)`，但 `key` 不在该函数作用域 ⇒ 每次触发「死会话连续 3 次对不上」的熔断都抛 `ReferenceError`，整段熔断是死代码（还每轮多一次异常）。修法：签名与调用点都带上 `key`。原 PR 零测试，补了 `douyin-fastpath`（5 组）。
+  - **#248 模块化**：快路径 375 行塞回 `lib/channels/douyin.js` 会把它顶到 1825 行，超过既有的 `< 1500` 行硬约束（2026-11-18 五轮模块化的成果）。拆出 `douyin-fastpath.js`（readViaHttp / douyinCookieText / resolveConversationList / tryHttpRead）和 `douyin-push-consume.js`（consumePushFrames / learnPushNames / parkPushFrame / flushParkedPush），都用「注入 ctx + 同名薄转发」，既有打桩点不变。`douyin.js` 落到 1355 行。
+  - **#250 B站播放留痕**：B站按 heartbeat 记播放进度，只读接口的话账号那边一条记录都没有、首页推荐永远白板。新增 `lib/bili-playback.js`：用专用 profile 起一个 Edge/Chrome，注 cookie，navigate 到视频页真播一遍（目标秒数 = 视频时长 ÷ 倍速，默认 2 倍速）。判了「划走」就提前关标签，让平台看到的是「看一半退出」而不是「看完还不喜欢」。设置页「刷视频」里给了开关、倍速、一条最多占多久。浏览器相关键（端口 / profile 目录 / 可执行路径 / 兜底秒数）是本机环境细节，不进设置页。默认关闭。
+  - **#253 fork PR 硬闸**：fork PR 的 CI 要维护者批准才跑，于是「改核心轮询链路 / 起真实浏览器」这类高危 diff 可以零测试零 CI 直闯人工审查（#248 和 #250 就是）。CI 加一步：fork PR 改 `lib/` 或 `scripts/` 但没动 `test/` ⇒ 直接红。另有本地前置脚本 `check-fork-pr-gate.mjs`（非 fork 放行 / 无 CI 结论拦 / 无测试拦 / 新测试未登记拦）。
+  - **#254 PR 增量卫生**：① 新增 schema 键必须在设置页有入口，否则红——只查增量（全仓 193 个存量键，全量必假红），刻意不给 UI 的高级键登记进 `SCHEMA_UI_ALLOWLIST` 并写理由（测试⑧要求理由 ≥12 字、不能是 TODO/暂时）。② diff 不许夹带纯格式 hunk：#250 的 `life.js` import 区被 Prettier 风格整段重排，与 main 在途改动必然冲突、`git blame` 也变噪音。判据比 `git diff -w` 强——`-w` 只忽略空白字符，不忽略「换行插入/删除」和「标识符重排序」（import 重排正好两者都是），所以逐 hunk 去所有空白后比对。
+  - **闸门自身的四个假阴性（自查）**：① `src.includes('port')` 会命中 `exports` / `important` ⇒ 「新增 playback.port 但没 UI」被静默放过；② B站的 `playback.customPath` 被抖音的 `browser.customPath` 替它作证；③ 注释里提到键名被当成有入口；④ `extractSchemaKeys` 抽 `config-platforms.js` 时丢了域前缀（`browse.playback.port` 应为 `bili.browse.playback.port`）⇒ allowlist 登记了等于没登记，闸门照样报红。四个都修了，测试改用真实仓库代码双向验证（7 个真有 UI 全认出 / 无 UI 全报出）。
+  - **测试**：新增 `douyin-fastpath`(5 组) / `bili-playback`(5 组) / `check-fork-pr-gate`(8 分支) / `check-pr-hygiene`(9 组)；全量 244 套件通过。
+  - **`[未验证]`**：没在真机上跑过新的快路径浏览器链路（只在宿主进程外做过接口冒烟）；#250 的播放留痕没在真实 B站账号上验证过「历史里真的留下记录」。
+
 - v0.19.14：抖音私信两个真 bug 修复（#247 纯表情/图片消息静默丢失 / 轮询节拍拖慢入库）。
   - **#247 纯表情/图片消息静默丢失**：`decodeMessageNode` 对 aweType 501（表情）/ 2702（图片）的 content JSON 只读 text/content_title，不解 `url.url_list[]` / `resource_url.large_url_list[]` ⇒ text 和 images 都空 ⇒ `normalizeDouyinMessage` 的 `text==='' && images.length===0` 命中 ⇒ 整条消息入库前 return null。修法：501 提取 `url.url_list[0]`、2702 提取 `resource_url.large_url_list[0]` 挂 mediaHint；`formatDouyinMedia` 见到 URL 转 images（sticker/image），是名字时保留原文字表情行为。
   - **#247 轮询节拍**：「跑完一轮再等 30~60s」→「从本轮开始算间隔」。一轮本身 1~4 分钟时，有效周期从 2~5 分钟降到设定间隔。下限 `Math.min(1000, lo)` 随间隔缩放，测试用小间隔时不被固定地板卡住。

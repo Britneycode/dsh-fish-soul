@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { DouyinChannel } from '../lib/channels/douyin.js';
+import { resolveConversationList } from '../lib/channels/douyin-fastpath.js';
 
 const mkDb = () => {
 	const db = new DatabaseSync(':memory:');
@@ -146,6 +147,116 @@ const mkChannel = ({ db, cookie = 'sessionid=abc', httpRes = null } = {}) => {
 	const r = await ch.readViaHttp({ name: '某人', expectConvId: 'x', st: {}, key: 'k' });
 	assert.equal(r, null, '⑤没 Cookie 应返回 null');
 	console.log('✓ ⑤ 无 Cookie 直接退 DOM');
+	db.close();
+}
+
+
+// ── ⑥~⑧ resolveConversationList 回归（#256：缺标识符静默降级 DOM）──
+// ⑥ resolveConversationList：成功路径 ⇒ readAllConversations 被调用、返回 via: 'http'
+{
+	const db = mkDb();
+	// 塞一个游标（convId → name），快路径才能反查出名字
+	const { setKv } = await import('../lib/db.js');
+	const { sha1 } = await import('../lib/channels/douyin-pure.js');
+	setKv(db, `douyin.conv.${sha1('测试用户').slice(0, 16)}`, { convId: '0:1:1111:2222', name: '测试用户', readAt: 0 });
+
+	const called = { count: 0, limit: 0 };
+	const ctx = {
+		douyinCookieText: () => 'sessionid=abc',
+		host: { loggedIn: true },
+		notify: () => {},
+		drainInbox: async () => {},
+		driver: {
+			checkLogin: async () => true,
+			list: async () => ({ ok: true, conversations: [] }),
+		},
+		db,
+		log: () => {},
+		_httpBatch: null,
+		_lastDomListAt: Date.now(), // 未过期 ⇒ 不触发 DOM 补扫
+	};
+	const readAllConversations = async ({ cookie, limit }) => {
+		called.count++;
+		called.limit = limit;
+		return {
+			ok: true, myUid: '1111',
+			conversations: [{ convId: '0:1:1111:2222', type: 1, peerUid: '2222', preview: '你好', messages: [{ senderId: '2222', timeMs: 1, text: '你好', convId: '0:1:1111:2222', fromMe: false, type: 'text', seq: '' }] }],
+		};
+	};
+	const r = await resolveConversationList({ ctx, readAllConversations, readLimit: 20, domListEveryMs: 180_000 });
+	assert.ok(r?.ok, '⑥ 快路径成功应返回 ok');
+	assert.equal(r.via, 'http', '⑥ via 标记 http');
+	assert.equal(called.count, 1, '⑥ readAllConversations 被调用过（READ_LIMIT bug 的判据）');
+	assert.equal(called.limit, 20, '⑥ limit 传的是参数 readLimit 不是全局变量');
+	console.log('✓ ⑥ resolveConversationList 成功路径：readAllConversations 被调用、limit 用参数');
+	db.close();
+}
+
+// ⑦ resolveConversationList：DOM_LIST_EVERY_MS 过期 ⇒ 触发 DOM 补扫；未过期 ⇒ 不补
+{
+	const db = mkDb();
+	const { setKv } = await import('../lib/db.js');
+	const { sha1 } = await import('../lib/channels/douyin-pure.js');
+	setKv(db, `douyin.conv.${sha1('测试用户').slice(0, 16)}`, { convId: '0:1:1111:2222', name: '测试用户', readAt: 0 });
+
+	const domCalls = { count: 0 };
+	const ctx = {
+		douyinCookieText: () => 'sessionid=abc',
+		host: { loggedIn: true },
+		notify: () => {},
+		drainInbox: async () => {},
+		driver: {
+			checkLogin: async () => true,
+			list: async () => { domCalls.count++; return { ok: true, conversations: [{ name: '陌生人', preview: 'hi', unread: false, time: '' }] }; },
+		},
+		db,
+		log: () => {},
+		_httpBatch: null,
+		_lastDomListAt: 0, // 过期 ⇒ 触发补扫
+	};
+	const readAllConversations = async () => ({
+		ok: true, myUid: '1111',
+		conversations: [{ convId: '0:1:1111:2222', type: 1, peerUid: '2222', preview: '你好', messages: [{ senderId: '2222', timeMs: 1, text: '你好', convId: '0:1:1111:2222', fromMe: false, type: 'text', seq: '' }] }],
+	});
+	const r = await resolveConversationList({ ctx, readAllConversations, readLimit: 20, domListEveryMs: 180_000 });
+	assert.ok(r?.ok, '⑦ 过期时仍返回 ok');
+	assert.equal(r.via, 'http+dom', '⑦ 过期触发补扫后 via 是 http+dom');
+	assert.equal(domCalls.count, 1, '⑦ _lastDomListAt 过期时 driver.list 被调用一次（DOM_LIST_EVERY_MS bug 的判据）');
+	console.log('✓ ⑦ DOM_LIST_EVERY_MS 过期：driver.list 被调用、via=http+dom');
+	db.close();
+}
+
+// ⑧ resolveConversationList：未过期 ⇒ 不触发 DOM 补扫
+{
+	const db = mkDb();
+	const { setKv } = await import('../lib/db.js');
+	const { sha1 } = await import('../lib/channels/douyin-pure.js');
+	setKv(db, `douyin.conv.${sha1('测试用户').slice(0, 16)}`, { convId: '0:1:1111:2222', name: '测试用户', readAt: 0 });
+
+	const domCalls = { count: 0 };
+	const ctx = {
+		douyinCookieText: () => 'sessionid=abc',
+		host: { loggedIn: true },
+		notify: () => {},
+		drainInbox: async () => {},
+		driver: {
+			checkLogin: async () => true,
+			list: async () => { domCalls.count++; return { ok: true, conversations: [] }; },
+		},
+		db,
+		log: () => {},
+		_httpBatch: null,
+		_lastDomListAt: Date.now(), // 未过期 ⇒ 不触发补扫
+	};
+	const readAllConversations = async () => ({
+		ok: true, myUid: '1111',
+		conversations: [{ convId: '0:1:1111:2222', type: 1, peerUid: '2222', preview: '你好', messages: [{ senderId: '2222', timeMs: 1, text: '你好', convId: '0:1:1111:2222', fromMe: false, type: 'text', seq: '' }] }],
+	});
+	const r = await resolveConversationList({ ctx, readAllConversations, readLimit: 20, domListEveryMs: 180_000 });
+	assert.ok(r?.ok, '⑧ 未过期时返回 ok');
+	assert.equal(r.via, 'http', '⑧ 未过期 via 仍是 http');
+	assert.equal(domCalls.count, 0, '⑧ _lastDomListAt 未过期时 driver.list 不被调用');
+	console.log('✓ ⑧ DOM_LIST_EVERY_MS 未过期：driver.list 不被调用');
 	db.close();
 }
 

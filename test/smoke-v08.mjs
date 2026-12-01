@@ -15,9 +15,13 @@ export async function run(t) {
 	{
 		const now = Date.UTC(2026, 4, 20, 6, 0); // 北京时间 14:00
 		assert.equal(sm.relTime(now - 60_000, now), '刚才');
-		assert.equal(sm.relTime(now - 3 * 3600_000, now), '今天');
-		assert.equal(sm.relTime(now - DAY, now), '昨天');
-		assert.equal(sm.relTime(now - 2 * DAY, now), '前天');
+		// 同一天里要分得清上午下午（用户反馈：她不知道记的事是早中晚还是今天）。
+		// now = 北京时间 14:00，3 小时前是 11:00 ⇒ 上午。
+		assert.equal(sm.relTime(now - 3 * 3600_000, now), '今天上午');
+		assert.equal(sm.relTime(now - 90 * 60_000, now), '今天中午', '12:30 属中午');
+		assert.equal(sm.daySlot(now), '下午', '14:00 属下午');
+		assert.equal(sm.relTime(now - DAY, now), '昨天下午');
+		assert.equal(sm.relTime(now - 2 * DAY, now), '前天下午');
 		assert.equal(sm.relTime(now - 4 * DAY, now), '4 天前');
 		assert.match(sm.relTime(now - 15 * DAY, now), /^2 周前$/);
 		assert.match(sm.relTime(now - 400 * DAY, now), /^2025年/);
@@ -86,7 +90,7 @@ export async function run(t) {
 	inbox('60006', '我下个月出差的事');
 	inbox('60006', '后来怎么样了');
 	block = context.text(at('p60006'));
-	assert.match(block, /\[相关记忆\][\s\S]*（事件 · 昨天）阿六下个月要去成都出差/, '含糊的话带上前几句一起查');
+	assert.match(block, /\[相关记忆\][\s\S]*（事件 · 昨天(凌晨|早上|上午|中午|下午|傍晚|晚上|深夜)）阿六下个月要去成都出差/, '含糊的话带上前几句一起查');
 	ok('记忆考试 · 上下文：陌生人客气、人设锚点、试探提醒、记忆带"几天前"、含糊的话带上下文也能想起来');
 
 	// 82 聊完自动记：一次调用记事实（语义合并 / 替换 / 过时）、她自己说的话、小结、好感、情绪、私密

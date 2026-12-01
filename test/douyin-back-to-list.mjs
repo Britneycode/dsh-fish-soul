@@ -17,6 +17,17 @@ import { DatabaseSync } from 'node:sqlite';
 const { backToList } = await import('../lib/channels/vendor/douyin-bridge/douyin-panel.mjs');
 const { DouyinChannel } = await import('../lib/channels/douyin.js');
 
+// 🔴 CI 真机（2026-12-02）：本套件本地 263 全绿，CI 上 4 条 `backToList` 用例报
+//    `Promise resolution is still pending but the event loop has already resolved`
+//    （`duration_ms: 0` + `cancelledByParent` ⇒ 测试体还没开始就被取消），
+//    说明文件级有 await 悬着、事件循环先结束了。
+//    通道里的 sleep 是 unref 的（不拖住宿主退出），CI 的 4 vCPU 被抢满时它不算
+//    「还有事要做」。挂一个**非 unref** 的 interval 把事件循环钉住。
+//    同一个坑本仓踩过，`test/douyin-send-target.mjs:25` 也是这么钉的。
+//    ⚠️ 光让 timer 非零不够（`typingMs: [1,1]`）—— 那种仍然算 unref。
+const keepAlive = setInterval(() => {}, 1000);
+test.after(() => { clearInterval(keepAlive); });
+
 // ⚠️ 明显假的 uid：仓库公开，真实 uid 提交后不可撤回
 const SELF = '1234567890123456789';
 const PEER = '9876543210987654321';

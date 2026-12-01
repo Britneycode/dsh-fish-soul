@@ -36,7 +36,14 @@ export async function run(t) {
 			const examples = String(tpl.card.data.mes_example).split('<START>').filter((b) => b.trim());
 			assert.ok(examples.length >= 3 && examples.every((b) => /\{\{user\}\}: /.test(b) && /\{\{char\}\}: /.test(b)), `${tpl.id}：说话示例格式`);
 			assert.ok(!/作为|AI|助手|综上/.test(JSON.stringify(tpl.card)), `${tpl.id}：模板自己别带 AI 味`);
+			assert.ok(tpl.card.data.post_history_instructions.length <= 300, `${tpl.id}：每轮提醒控制在 300 字内`);
+			const { post_history_instructions: _phi, ...cardBody } = tpl.card.data;
+			assert.ok(!/心里有数|我听着|这事不对|记仇本/.test(JSON.stringify(cardBody)), `${tpl.id}：别带剧场腔触发词`);
 		}
+		const builtin = pm.loadPersona(tmpHome('fish-persona-'));
+		assert.equal(builtin.source, 'builtin');
+		assert.ok(builtin.staticText.includes(pm.LIVED), 'builtin 兜底也带活人感规则');
+		assert.match(pm.LIVED, /别端着装稳重/);
 		const yu = pm.loadPersona((() => { const d = tmpHome('fish-persona-'); writeFileSync(join(d, 'persona.json'), JSON.stringify(personaTemplate('zhi'))); return d; })());
 		assert.match(pm.matchLore(yu.lore, '你家周一最近还啃水草吗').map((e) => e.content).join(), /金鱼/);
 		assert.equal(pm.matchLore(yu.lore, '今天天气不错').length, 0, '没聊到就不带');

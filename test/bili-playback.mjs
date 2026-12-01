@@ -125,4 +125,61 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	console.log('✓ ⑦ CDP close/error/超时都会拒绝并清理 pending');
 }
 
+// ⑧ 启动参数：窗口必须丢在屏幕外（否则每次真播都在主人屏幕上弹一个没登录的 Edge）
+{
+	// 用 ensureBrowser 真正拿去 spawn 的那份参数，不是测试自己拼的副本
+	const { playbackBrowserArgs } = await import('../lib/bili-playback.js');
+	const args = playbackBrowserArgs(9333, 'C:/fake-home/fish-soul/bili-playback');
+
+	const pos = args.find((a) => a.startsWith('--window-position='));
+	assert.ok(pos, '⑧必须显式指定窗口位置');
+	const [x, y] = pos.slice('--window-position='.length).split(',').map(Number);
+	assert.ok(x < -10000 || y < -10000, `⑧窗口要丢到屏幕外，实际：${pos}`);
+	assert.ok(args.includes('--remote-debugging-port=9333'), '⑧端口要跟着传进去');
+	assert.ok(args.includes('--user-data-dir=C:/fake-home/fish-soul/bili-playback'), '⑧profile 目录要跟着传进去');
+	assert.ok(!args.includes('--headless'), '⑧不能开 headless：B站按 heartbeat 记进度，假播放不算');
+	// 屏幕外 = Windows 判 occluded ⇒ 必须带这三条，否则页面被节流、heartbeat 打不出去
+	assert.ok(args.includes('--disable-backgrounding-occluded-windows'), '⑧要有 occluded 不降级');
+	assert.ok(args.includes('--disable-renderer-backgrounding'), '⑧要有渲染进程不降级');
+	assert.ok(args.includes('--disable-background-timer-throttling'), '⑧要有定时器不被节流（B站靠它打 heartbeat）');
+	console.log('✓ ⑧ 启动参数把窗口丢在屏幕外，端口 / profile / 三件套齐全');
+}
+
+// ⑨ 接线：ensureBrowser 起进程时用的必须是 ⑧ 那份参数
+//    （只测 playbackBrowserArgs 的返回值，把这行改回内联数组也照样绿 —— 本项目的老坑）
+{
+	const { mkdtempSync, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const home = mkdtempSync(join(tmpdir(), 'bili-pb-spawn-'));
+	const calls = [];
+	try {
+		const p = new BiliPlayback({
+			getConfig: () => ({ bili: { browse: { playback: { enabled: true, port: 9555 } } } }),
+			client: { cookieHeader: () => '' },
+			homedirOverride: home,
+			spawnImpl: (exe, args) => { calls.push({ exe, args }); return { unref() {} }; },
+		});
+		p.browserPath = 'C:/fake/browser.exe'; // 不打真磁盘探测
+		// 第一次探端口失败（= 还没起来，走 launch 分支），起完再成功
+		let probed = 0;
+		p.cdpVersion = async () => {
+			probed += 1;
+			if (probed === 1) throw new Error('还没起来');
+			return { webSocketDebuggerUrl: 'ws://127.0.0.1:9555/devtools/browser/x' };
+		};
+
+		const wsUrl = await p.ensureBrowser(9555);
+		assert.equal(wsUrl, 'ws://127.0.0.1:9555/devtools/browser/x');
+		assert.equal(calls.length, 1, '⑨应该只起一个进程');
+		assert.equal(calls[0].exe, 'C:/fake/browser.exe', '⑨用 resolveBrowser 挑出来的 exe');
+		const expected = (await import('../lib/bili-playback.js')).playbackBrowserArgs(9555, p.userDataDir());
+		assert.deepEqual(calls[0].args, expected, '⑨起的进程参数必须就是 playbackBrowserArgs 那一份');
+		assert.ok(calls[0].args.some((a) => a.startsWith('--window-position=')), '⑨接线后窗口确实在屏幕外');
+		console.log('✓ ⑨ 接线：ensureBrowser 起进程用的就是 playbackBrowserArgs');
+	} finally {
+		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放，留给下一轮 */ }
+	}
+}
+
 console.log('\nbili-playback ok');

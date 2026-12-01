@@ -14,6 +14,7 @@ export async function run(t) {
 			[true, true, true, true, true, false, false, true, false], '默认：每轮判断心情 / 表情回应 / QQ 空间关，其余开');
 		assert.equal(bh.behaviorConfig({ outFilter: { maxChars: 5 }, diary: { hour: 3 } }).outFilter.maxChars, 60, '夹到下限');
 		assert.equal(c.outFilter.completeQq, false, '老配置默认保留截短');
+		assert.deepEqual([c.outFilter.rewrite, c.outFilter.softPunct], [true, true], '改写和标点柔化默认开');
 		assert.equal(bh.behaviorConfig({ diary: { hour: 3 } }).diary.hour, 18);
 		const angry = bh.moodProfile({ tone: '慵懒', mood: { label: '生气', level: 2 } });
 		assert.ok(angry.delay > 2 && angry.interject < 0.3 && angry.sticker < 0.3, '懒 + 生气：回得慢、不想插话、不发表情包');
@@ -104,6 +105,30 @@ export async function run(t) {
 	// 吐槽 / 反问里的「我是AI」不算自称
 	for (const x of ['你怀疑我是AI 我还怀疑你是来查户口的呢', '谁说我是AI啊', '我是AI吗？你猜']) assert.deepEqual(bh.deAi(x).changes, [], x);
 	assert.ok(bh.deAi('我是一个AI助手，很高兴为你服务。今天想聊点啥').changes.includes('AI 自称'));
+	assert.ok(bh.SPEECH_STYLE_LINE.startsWith('[说话方式]') && bh.SPEECH_STYLE_LINE.includes('别端着') && bh.SPEECH_STYLE_LINE.includes('我守着'));
+	assert.ok(bh.behaviorLines({
+		db, getConfig: () => ({ behavior: { moodAffects: false, outFilter: { enabled: true } } }),
+		session: { channel: 'qq-private', channelId: 'private:1' }, known: [], tone: '', now: Date.now(), diary: null, moods: null
+	}).includes(bh.SPEECH_STYLE_LINE));
+	assert.deepEqual(bh.detectRewriteReasons('睡吧，我守着'), ['剧场腔']);
+	assert.deepEqual(bh.detectRewriteReasons('这事我心里有数'), ['剧场腔']);
+	assert.deepEqual(bh.detectRewriteReasons('想骂就骂出来，我听着。'), ['剧场腔']);
+	assert.deepEqual(bh.detectRewriteReasons('不是不想去，而是太累了'), ['书面腔']);
+	assert.deepEqual(bh.detectRewriteReasons('- 一\n- 二'), ['结构化列表']);
+	assert.deepEqual(bh.detectRewriteReasons('晚安 明天见'), []);
+	assert.deepEqual(bh.detectRewriteReasons('我是一个AI语言模型。', bh.deAi('我是一个AI语言模型。')), []);
+	assert.equal(bh.softenPunctuation('今天好累；想早点睡——不过还得加班，晚上也没吃饭，真是服了「好的，知道了」 https://x.cn/a,b', { random: () => 0.1 }).text, '今天好累 想早点睡 不过还得加班 晚上也没吃饭 真是服了「好的，知道了」 https://x.cn/a,b');
+	assert.equal(bh.softenPunctuation('我刚吃完，你呢', { random: () => 0.0 }).changed, false, '单逗号短句保留原标点');
+	assert.equal(bh.softenPunctuation('[语音] 晚安，好梦\n\n第一行，\n第二行', { random: () => 0.1 }).changed, false, '语音段和多行段不动');
+	{
+		let seenOpts = null;
+		const rwTimed = await bh.rewriteAiText('睡吧，我守着。', {
+			reasons: ['剧场腔'], timeoutMs: 30,
+			callLlm: (_p, opts) => { seenOpts = opts; return new Promise(() => {}); }
+		});
+		assert.equal(rwTimed, null);
+		assert.ok((seenOpts?.maxTokens ?? 0) >= 1500 && seenOpts?.signal?.aborted === true, '改写超时需带足思考额度并中止请求');
+	}
 	// 自己的名字前缀去掉（别人的不动、不吞空行）；检索词补单字（「考试」对上「考高数」）
 	assert.equal(bh.stripSelfName('鱼：啊？咋了\n\n 小鱼 ： 我也不知道\n阿二：在吗\n鱼丸：好', ['鱼', '小鱼']), '啊？咋了\n\n 我也不知道\n阿二：在吗\n鱼丸：好');
 	{
@@ -287,6 +312,27 @@ export async function run(t) {
 		await g(9905, 20001, '大家周末干嘛');
 		await waitFor(() => fupsOf('group:9905').length === 1);
 		assert.match(gw.decisions.find((d) => d.kind === 'interject').reason, /自己想插一句（\d+%） · 群里正热闹/);
+
+		// 触发式口语改写 + 下一轮防自污染纠偏 + 超时/报错 fail-open
+		const rwPrompts = [];
+		gw.rewriteLlm = async (prompt) => { rwPrompts.push(prompt); return '睡吧 明天见'; };
+		gw.recentSent.clear(); sent.length = 0;
+		await gw.sendReply(sid3, { text: '刚吃完饭 好撑', images: [] });
+		assert.equal(rwPrompts.length, 0, '普通口语不触发改写');
+		sent.length = 0;
+		await gw.sendReply(sid3, { text: '睡吧，我守着', images: [] });
+		assert.equal(rwPrompts.length, 1, '命中剧场腔才调改写');
+		assert.deepEqual(textSent(), ['睡吧 明天见']);
+		assert.ok(gw.decisions.some((d) => d.kind === 'filtered' && /去 AI 味改写（剧场腔）/.test(d.reason)));
+		assert.equal(gw.consumeRewriteNudge('group:9903'), '剧场腔');
+		assert.equal(gw.consumeRewriteNudge('group:9903'), '', '防自污染纠偏只消费一次');
+		assert.ok(bh.behaviorLines({ db, getConfig: () => cfg, session: { channel: 'qq-group', channelId: 'group:9903', rewriteNudge: '剧场腔' }, known: [], tone: '', now: Date.now(), diary: null, moods: null }).includes(bh.REWRITE_NUDGE_LINE));
+		assert.ok(!bh.behaviorLines({ db, getConfig: () => cfg, session: { channel: 'qq-group', channelId: 'group:9903', rewriteNudge: '' }, known: [], tone: '', now: Date.now(), diary: null, moods: null }).includes(bh.REWRITE_NUDGE_LINE));
+		gw.rewriteLlm = async () => { throw new Error('boom'); };
+		gw.recentSent.clear(); sent.length = 0;
+		await gw.sendReply(sid3, { text: '这事我心里有数', images: [] });
+		assert.deepEqual(textSent(), ['这事我心里有数'], '改写失败时 fail-open 退回原结果');
+		gw.rewriteLlm = null;
 		gw.stop?.();
 	}
 	ok('习惯 · 网关：合并转发展开、表情回应、按聊天选模型（新会话 / 开着的会话切换）、去 AI 味（整段套话不发）、生气时慢回不发表情包、戳回去（不支持的接口记住）、正在输入、每轮判断心情、群里热闹 / 冷却');
@@ -305,6 +351,9 @@ export async function run(t) {
 		assert.equal(p.json.config.outFilter.maxChars, 2000, '只改传了的');
 		assert.equal(p.json.config.outFilter.completeQq, true, '更新其他设置不丢选项');
 		await call('POST', '/behavior/config', { outFilter: { maxChars: 300, completeQq: false } });
+		p = await call('POST', '/behavior/config', { outFilter: { rewrite: false, softPunct: false } });
+		assert.deepEqual([p.json.config.outFilter.rewrite, p.json.config.outFilter.softPunct], [false, false], '改写和标点柔化开关可保存');
+		await call('POST', '/behavior/config', { outFilter: { rewrite: true, softPunct: true } });
 
 		// 群设定：只进那个群的上下文
 		assert.equal((await call('POST', '/groups/note', { groupId: 'abc', note: 'x' })).json.ok, false);

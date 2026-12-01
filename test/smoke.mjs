@@ -937,6 +937,13 @@ p = await call('POST', '/channels/bili-config', { browse: { like: true } });
 assert.equal(p.json.ok, true);
 cs = await call('GET', '/channels/state');
 assert.equal(cs.json.bili.browse.playback?.enabled, true, '别的保存不能清掉 playback');
+// 验完必须关回去：上面这组只是在验「保存会不会把留痕弄丢」。开着它继续往下跑，
+// 「现在刷一下」那一节会真的拉起一个 Edge 窗口（临时 profile，永远是没登录的首页）
+// —— 测试不该在主人屏幕上弹窗。
+p = await call('POST', '/channels/bili-config', { browse: { playback: { enabled: false } } });
+assert.equal(p.json.ok, true);
+cs = await call('GET', '/channels/state');
+assert.equal(cs.json.bili.browse.playback?.enabled, false, '验完要把留痕关回去，别让后面的刷视频起真浏览器');
 ok('B站设置：UID / 对应关系 / 白名单只收数字，间隔与次数夹到范围内');
 
 // 24 只读阶段：一条都不回、不发已读，人和话都记下（主人 B站 = 主人 QQ 同一个人）

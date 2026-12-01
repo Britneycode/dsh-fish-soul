@@ -125,4 +125,20 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	console.log('✓ ⑦ CDP close/error/超时都会拒绝并清理 pending');
 }
 
+// ⑧ 启动参数：窗口必须丢在屏幕外（否则每次真播都在主人屏幕上弹一个没登录的 Edge）
+{
+	// 用 ensureBrowser 真正拿去 spawn 的那份参数，不是测试自己拼的副本
+	const { playbackBrowserArgs } = await import('../lib/bili-playback.js');
+	const args = playbackBrowserArgs(9333, 'C:/fake-home/fish-soul/bili-playback');
+
+	const pos = args.find((a) => a.startsWith('--window-position='));
+	assert.ok(pos, '⑧必须显式指定窗口位置');
+	const [x, y] = pos.slice('--window-position='.length).split(',').map(Number);
+	assert.ok(x < -10000 || y < -10000, `⑧窗口要丢到屏幕外，实际：${pos}`);
+	assert.ok(args.includes('--remote-debugging-port=9333'), '⑧端口要跟着传进去');
+	assert.ok(args.includes('--user-data-dir=C:/fake-home/fish-soul/bili-playback'), '⑧profile 目录要跟着传进去');
+	assert.ok(!args.includes('--headless'), '⑧不能开 headless：B站按 heartbeat 记进度，假播放不算');
+	console.log('✓ ⑧ 启动参数把窗口丢在屏幕外，端口 / profile 照传');
+}
+
 console.log('\nbili-playback ok');

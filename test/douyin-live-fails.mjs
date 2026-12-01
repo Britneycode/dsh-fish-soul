@@ -5,14 +5,19 @@ import { tmpHome } from './_tmp.mjs';
 // 面板「N 个会话上次读取失败」的误报回归测试。
 //
 // 真机症状（2026-11-27）：抖音私信列表里有一个读不出来的会话（昵称是一串
-// 数字短号，页面拿不到接口消息），从没读成功过 ⇒ 永远没有游标。
-// needsVerify 在 fails 顶到 FAIL_HARD_AFTER 后就不再重试它（重试已停），
-// 但 liveReadFailures 只按「没游标 + 一小时没碰」算孤儿 —— 它一小时内有
-// 被碰过，于是面板一直显示「1 个会话上次读取失败，等待重试」，
-// 而它根本不会再被重试了。假阳性。
+// 数字短号，页面拿不到接口消息），从没读成功过 ⇒ 永远没有游标，
+// 面板一直显示「1 个会话上次读取失败，等待重试」。
 //
-// 修法：fails 已顶到 FAIL_HARD_AFTER 且仍无游标的会话，不计入面板
-// （kv 保留，排查仍查得到）；重试上限的语义不变。
+// 判定标准在 2026-12-02 被复核推翻过一次，这里记下来免得再走回去：
+//
+//   ❌ 按「fails 顶到 FAIL_HARD_AFTER」判死会话 —— 站不住。
+//      那个上限只挡 `needsVerify` 一条路；会话**后来真来了新消息**（unread）时
+//      `bypass` 分支照样再读它、照样可能再失败。拿它当「我们不再试了」的判据，
+//      会把**真在重试**的会话从面板上藏掉（用户以为没事，其实一直读失败）。
+//
+//   ✅ 按时间判 —— 唯一的真判据。一小时没被碰过（retry / readAt 都没动）=
+//      我们确实不再碰它了，清掉 kv 且不计入面板。
+//      一小时内有动静 = 还在重试，照常计入。
 
 process.env.DSH_HOME = tmpHome('douyin-live-fails-');
 const { openDatabase, getKv, setKv } = await import('../lib/db.js');
@@ -39,21 +44,36 @@ function reset() {
 	}
 }
 
-test('死会话（fails 顶到上限且无游标）不计入面板', () => {
+test('🔴 fails 顶到上限但一小时内有动静 ⇒ 仍计入（它可能还被 unread 绕过熔断重试）', () => {
 	reset();
 	const ch = makeChannel();
 	const now = Date.now();
-	// 死会话：失败 3 次（已到硬熔断上限）、仍无游标、最近刚失败过
-	setKv(db, 'douyin.fails.douyin.conv.deaddeaddeaddead', FAIL_HARD_AFTER);
-	setKv(db, 'douyin.retry.douyin.conv.deaddeaddeaddead', now - 60_000);
-	setKv(db, 'douyin.readAt.douyin.conv.deaddeaddeaddead', now - 60_000);
-	// 游标不存在 —— 从没读成功过
-	assert.equal(getKv(db, 'douyin.conv.deaddeaddeaddead', null), null);
+	// 失败 3 次（已到 needsVerify 的上限）、仍无游标、但**刚刚**还被碰过
+	setKv(db, 'douyin.fails.douyin.conv.hardfailstillalive', FAIL_HARD_AFTER);
+	setKv(db, 'douyin.retry.douyin.conv.hardfailstillalive', now - 60_000);
+	setKv(db, 'douyin.readAt.douyin.conv.hardfailstillalive', now - 60_000);
+	assert.equal(getKv(db, 'douyin.conv.hardfailstillalive', null), null, '夹具前提：从没读成功过');
 
-	assert.equal(ch.liveReadFailures(), 0, 'fails 顶到上限且无游标的死会话不该再显示在面板上');
+	// 判断依据：`FAIL_HARD_AFTER` 只挡 needsVerify，unread 的 bypass 分支照样会再读它。
+	// 把它藏起来 = 用户以为没事，实际一直在失败。
+	assert.equal(ch.liveReadFailures(), 1, '失败次数到上限不等于「我们不再试了」，不能藏');
+});
 
-	// kv 不能被删（排查还要查得到）
-	assert.equal(Number(getKv(db, 'douyin.fails.douyin.conv.deaddeaddeaddead', 0)), FAIL_HARD_AFTER, '失败计数要留着');
+test('孤儿（无游标 + 超过一小时没动静）不计入，并且 kv 被清掉', () => {
+	reset();
+	const ch = makeChannel();
+	const now = Date.now();
+	const stale = now - 2 * 60 * 60_000; // 两小时前最后一次碰
+	setKv(db, 'douyin.fails.douyin.conv.orphanorphanorph', 1);
+	setKv(db, 'douyin.retry.douyin.conv.orphanorphanorph', stale);
+	setKv(db, 'douyin.readAt.douyin.conv.orphanorphanorph', stale);
+
+	assert.equal(ch.liveReadFailures(), 0, '一小时没动静的孤儿不该显示在面板上');
+
+	// 清掉，别让它一直占着扫描；retry / readAt 一起清（留着还会被当 touched）
+	assert.equal(getKv(db, 'douyin.fails.douyin.conv.orphanorphanorph', null), null, '孤儿计数要清掉');
+	assert.equal(getKv(db, 'douyin.retry.douyin.conv.orphanorphanorph', null), null, 'retry 也要清');
+	assert.equal(getKv(db, 'douyin.readAt.douyin.conv.orphanorphanorph', null), null, 'readAt 也要清');
 });
 
 test('还在重试窗口内的失败会话仍计入面板', () => {

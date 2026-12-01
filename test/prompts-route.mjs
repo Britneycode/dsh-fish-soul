@@ -116,6 +116,20 @@ try {
 		assert.equal(r.handled, false, '⑧GET 非 state 路径应交回上层');
 		console.log('✓ ⑧ 非 POST 的非 state 路径交回上层');
 	}
+
+	// ⑨ 占位符说明要真的透传到面板（第二步）—— 面板照着它渲染「能用哪些 {{xxx}}」
+	{
+		const st = await call('/prompts/state');
+		const web = st.data.items.find((x) => x.key === 'webAvailable');
+		assert.ok(Array.isArray(web.placeholders), '⑨每段都要有 placeholders 字段');
+		const tool = web.placeholders.find((p) => p.name === 'tool');
+		assert.ok(tool, '⑨webAvailable 必须列出 {{tool}}');
+		assert.equal(tool.required, true, '⑨{{tool}} 要标成必填（删了会回退默认）');
+		assert.ok(tool.desc, '⑨占位符要有说明，否则用户不知道填什么');
+		const lived = st.data.items.find((x) => x.key === 'lived');
+		assert.deepEqual(lived.placeholders, [], '⑨不含变量的段落给空数组，别塞 undefined');
+		console.log('✓ ⑨ 占位符说明透传到面板');
+	}
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

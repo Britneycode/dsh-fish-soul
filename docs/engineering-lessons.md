@@ -135,6 +135,56 @@ const { wired, cut } = await assertWire({
 只要「知道它被调过几次、收到什么参数」、不需要剪断时用 `spyOn(obj, ['a','b'])`，
 返回 `{ calls, restore() }`。
 
+## 假对象测接线：它会把「方法不存在」盖成「取到了」（2026-12-02，#219）
+
+`_wire.mjs` 解决的是「上游没传参」，这条是它的近亲：**测试手搓的假对象长得比真对象更像样**，
+于是「从某个对象取数据」这条路从没被真正验证过。
+
+### 病例
+
+`#219` 要给插话打分接「她最近搜过的词」。第一版写成：
+
+```js
+interestWords() { return this.bili?.recentKeywords?.() ?? []; }
+```
+
+测试里构造网关时塞了一个假对象：
+
+```js
+const gw = mk({ recentKeywords: () => ['猫'] });   // ← 洞在这里
+```
+
+四组断言全绿：开关关着不加分、开着命中加 0.2、没命中不加、坏数据不影响。
+**但生产里网关拿到的 `bili` 是 `lib/channels/bilibili.js` 的 `BiliChannel`（私信渠道）**，
+而 `recentKeywords` 挂在 `lib/browse.js` 的 `BiliBrowser`（自己刷视频那个）上 ——
+真跑起来 `this.bili?.recentKeywords?.()` **恒为 `undefined`**，功能一条都不生效，
+而且因为用了 `?.` 和 `?? []`，连报错都没有。
+
+是 `npm run typecheck` 报 `TS2339: Property 'recentKeywords' does not exist on type 'BiliChannel'`
+才抓出来的（`tsconfig.check.json` 的 `include` 里有 `lib/gateway.js`）。
+
+### 可复用的三条
+
+1. **验证「从某个外部对象取数据」，测试必须用真对象或真存储。**
+   假对象只能证明「我的代码能处理这个返回值」，证明不了「那个返回值拿得到」。
+   这次的修法是**把读 kv 抽成纯函数** `recentSearchKeywords(db)` —— 数据本来就在
+   `bili.search.recent` 这个 kv 里，谁都能读，不该依赖某个类的实例。
+   测试也跟着改成写真 kv（`setKv`），顺带覆盖了四种坏数据（非 JSON / 非数组 / null 项 / 空词）。
+2. **先看生产调用点传的是什么，再决定从哪儿取。**
+   `lib/index.js` 里 `new ChatGateway({ ..., bili, ... })` 传的是 `new BiliChannel(...)`，
+   `new BiliBrowser(...)` 是另一个变量（`browser`）。名字都叫「bili」的东西有两个，
+   猜哪个都会错 —— grep 构造函数调用点是十秒的事。
+3. **`?.` + `?? []` 这类防御写法会让错配静默。** 它本来是防「B站 没跑起来」的，
+   但同时也把「方法根本不在这个类上」吞掉了。同一行代码同时承担「容错」和「掩盖 bug」，
+   判据就是 typecheck / 契约测试 —— 别指望运行时日志。
+
+### 顺带：typecheck 的价值边界
+
+`tsconfig.check.json` 只 `include` 4 个文件（`llm` / `soul-memory` / `life` / `gateway`），
+`checkJs: false` ⇒ 它读的是 JSDoc 类型标注。这次能抓到，是因为 `gateway.js` 的构造参数上
+有 `@param {import('./channels/bilibili.js').BiliChannel|null} [deps.bili]`。
+**没写 JSDoc 的模块它一律看不见** —— 这也是 `#258` 提「全仓 `no-undef`」的动机（本项目已决定不引入）。
+
 ## fork PR 的审查前置门槛（2026-11-30，#248 / #250 引出）
 
 两个 fork PR 零测试零 CI 直闯人工审查：#248 改核心轮询链路、#250 起 B 站浏览器，

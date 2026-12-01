@@ -230,11 +230,12 @@ export async function run(t) {
 		gw.recentSent.clear(); sent.length = 0;
 		await gw.sendReply(sid3, { text: longReply, images: [], channelId: 'private:23456' });
 		assert.deepEqual(textSent(), longReply.split('\n\n'), 'QQ 私聊也完整发送');
-		// 超过五段 / 2000 字时也要保留内容，最后几段按现有规则合并到第五条。
-		const manyParas = ['山', '水', '云', '风', '月', '花', '海'].map((c, i) => `第${i + 1}段` + c.repeat(350));
+		// 超过段落上限时也要保留内容，最后几段按现有规则合并到最后一条。
+		// #269：上限从 5 提到 8（QQ_MAX_PARAGRAPHS），所以这里要 9 段才越界 —— 断言对象还是「不丢尾段」。
+		const manyParas = ['山', '水', '云', '风', '月', '花', '海', '星', '雪'].map((c, i) => `第${i + 1}段` + c.repeat(350));
 		gw.recentSent.clear(); sent.length = 0;
 		await gw.sendReply(sid3, { text: manyParas.join('\n\n'), images: [] });
-		assert.deepEqual(textSent(), [...manyParas.slice(0, 4), manyParas.slice(4).join('\n\n')], '超过五段不丢尾段');
+		assert.deepEqual(textSent(), [...manyParas.slice(0, 7), manyParas.slice(7).join('\n\n')], '超过上限不丢尾段');
 		assert.equal(gw.cleanOut('作为一个AI，我明白了', { channel_id: 'group:9903', title: '群' }), '我明白了', '完整回复仍去 AI 味');
 		assert.ok(!gw.cleanOut(longReply, { channel_id: 'bili:123', title: 'B站' }).includes('丙第三问'), '选项不改变 B站限制');
 		assert.ok(!gw.cleanOut(longReply, { channel_id: 'douyin:123', title: '抖音' }).includes('丙第三问'), '选项不改变抖音限制');

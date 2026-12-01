@@ -141,8 +141,10 @@ const mkLife = (reply, prompts = []) => new LifeEngine({
 	console.log('  ✓ 同轮 corrected 的行不会被选成 keep（真事不被并到假记忆上）');
 }
 
-// ── ⑥d 被周记引用过的记忆不当 victim ──
-// 合并会连带把由它汇总出来的周记标废，而周记有 weekly_protect 触发器**不能恢复** ⇒ 等于静默删历史。
+// ── ⑥d 被周记引用过的记忆：照常合并，但周记**不能**被连带标废 ──
+// weekly_source_changed 触发器会在来源记忆失效时把周记标成 outdated，而 weekly_protect
+// 禁止恢复 ⇒ 一次合并 = 静默删掉一段历史。修法不是「不合并」（真机库里 449/558 条都被周记
+// 引用，那样等于关掉功能），而是合并前把 weekly_source 从 victim 改指 keep。
 {
 	const src = seed('主人十一月在找工作', { at: now - 20 * 86_400_000 });
 	const dup = seed('主人十一月忙着找工作', { at: now - 60_000 });
@@ -151,9 +153,15 @@ const mkLife = (reply, prompts = []) => new LifeEngine({
 	const wkId = Number(db.prepare("SELECT id FROM memory WHERE kind = 'weekly' ORDER BY id DESC LIMIT 1").get().id);
 	db.prepare('INSERT INTO weekly_source (summary_id, source_id) VALUES (?,?)').run(wkId, src);
 	await mkLife(JSON.stringify({ duplicates: [[src, dup]] })).runDream('user:master');
-	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(src).status, 'active', '被周记引用的记忆不能被并（周记是不可恢复的）');
-	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(wkId).status, 'active', '周记也不该被连带标废');
-	console.log('  ✓ 被周记引用的记忆不参与合并（避免连坐不可恢复的周记）');
+
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(src).status, 'outdated', '被周记引用的记忆照样能并（否则功能在真机上等于关掉）');
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(wkId).status, 'active', '周记不能被连带标废');
+	const links = db.prepare('SELECT source_id FROM weekly_source WHERE summary_id = ?').all(wkId).map((r) => Number(r.source_id));
+	assert(links.includes(dup), `周记的来源要改指留下的那条，实际 ${JSON.stringify(links)}`);
+	assert(!links.includes(src), '不能再指着已经被并掉的那条');
+	// 周记仍然可读、而且没被 weekly_protect 挡住（它压根没被 UPDATE 过）
+	assert.equal(db.prepare('SELECT content FROM memory WHERE id = ?').get(wkId).content, '第 48 周：主人在找工作');
+	console.log('  ✓ 被周记引用的记忆照常合并，周记不被连带标废（来源改指 keep）');
 }
 
 // ── ⑥e importance_locked 的行不参与（「主人钉住」靠的是这个标志，不是 ★5）──
@@ -164,6 +172,49 @@ const mkLife = (reply, prompts = []) => new LifeEngine({
 	await mkLife(JSON.stringify({ duplicates: [[pinned, other]] })).runDream('user:master');
 	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(pinned).status, 'active', '锁住的行不能被并');
 	console.log('  ✓ importance_locked 的行不参与合并');
+}
+
+// ── ⑥f about 不同的记忆不能并（「关于谁」不一样就不是同一件事）──
+// 「小明在准备考研」和「主人在准备考研」字面很像，并掉等于把别人的事记到主人头上。
+{
+	const aboutMing = seed('小明在准备考研');
+	db.prepare('UPDATE memory SET about = ? WHERE id = ?').run('user:xiaoming', aboutMing);
+	const aboutMaster = seed('主人在准备考研', { at: now - 60_000 });
+	await mkLife(JSON.stringify({ duplicates: [[aboutMing, aboutMaster]] })).runDream('user:master');
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(aboutMing).status, 'active', 'about 不同的两条不能并');
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(aboutMaster).status, 'active');
+	console.log('  ✓ about 不同（记的是不同的人）⇒ 不并');
+}
+
+// ── ⑥g 前一组刚并掉的行不能再当 keep（否则 superseded_by 指向已失效的行）──
+{
+	const a = seed('主人周末去看牙', { at: now - 30 * 86_400_000 });   // 最旧
+	const b = seed('主人周末要去看牙医', { at: now - 20 * 86_400_000 });
+	const c = seed('主人这周末去看牙医了', { at: now - 60_000 });       // 最新
+	await mkLife(JSON.stringify({ duplicates: [[b, c], [a, b]] })).runDream('user:master');
+	const rowB = db.prepare('SELECT status, superseded_by FROM memory WHERE id = ?').get(b);
+	assert.equal(rowB.status, 'outdated', '第一组里 b 被并');
+	const rowA = db.prepare('SELECT status, superseded_by FROM memory WHERE id = ?').get(a);
+	if (rowA.status === 'outdated') {
+		assert.notEqual(Number(rowA.superseded_by), b, 'superseded_by 不能指向一条已经失效的记忆');
+	}
+	console.log('  ✓ 前一组并掉的行不再当 keep（superseded_by 不指向失效行）');
+}
+
+// ── ⑥h outdated.by 不能指向本轮刚被并掉的行 ──
+// 否则「被谁推翻」指向一条已经失效、且内容被换掉的记忆，时间线会断在中间。
+{
+	const x = seed('主人住在成都', { at: now - 40 * 86_400_000 });
+	const y = seed('主人搬到杭州了', { at: now - 20 * 86_400_000 });
+	const z = seed('主人已经搬去杭州住了', { at: now - 60_000 });
+	await mkLife(JSON.stringify({ duplicates: [[y, z]], outdated: [{ id: x, by: y, reason: '搬家了' }] })).runDream('user:master');
+	const rowX = db.prepare('SELECT status, superseded_by FROM memory WHERE id = ?').get(x);
+	if (rowX.status === 'outdated') {
+		assert.notEqual(Number(rowX.superseded_by), y, 'superseded_by 不能指向本轮被并掉的那条');
+	} else {
+		assert.equal(rowX.status, 'active', 'by 指向已失效行时这条先不动（下一轮再说）');
+	}
+	console.log('  ✓ outdated.by 不指向本轮被并掉的行');
 }
 
 // ── ⑦ 被并掉的那条不再参与召回 ──

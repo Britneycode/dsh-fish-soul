@@ -121,15 +121,70 @@ try {
 		console.log('✓ ⑧ 读取不写文件（升级不会覆盖用户配置）');
 	}
 
-	// ⑨ 状态清单要能反映「改过 / 没改过」，设置页靠它显示
+	// ⑩ 占位符渲染（第二步）
+	{
+		const { renderPrompt, PLACEHOLDERS, REQUIRED_PLACEHOLDERS } = await import('../lib/prompts.js');
+		// ⚠️ 判「回退默认」必须打**默认段独有**的串。用 `可以先用` 这类自定义文本里也有的词，
+		//    连「把未知占位符直接删掉、根本不回退」的错实现都能通过 —— 那是假测试。
+		const isDefault = (s) => s.includes('[上网]') && s.includes('新闻');
+
+		// 默认文本：tool 被替换成实际值
+		const out = renderPrompt('webAvailable', { tool: 'web_search' }, { dir });
+		assert.ok(out.includes('web_search'), '⑩占位符要替换成实际值');
+		assert.ok(!out.includes('{{tool}}'), '⑩替换后不该残留占位符');
+
+		// 必填占位符被删 → 回退默认
+		write('webAvailable', '随便写一句，不带占位符');
+		const back = renderPrompt('webAvailable', { tool: 'x' }, { dir });
+		assert.ok(isDefault(back), '⑩删掉必填占位符要回退默认（打默认段独有串）');
+		assert.ok(back.includes('x'), '⑩回退默认后占位符仍要填值');
+
+		// 必填占位符在、但调用方没给值 → 也要回退（否则渲染成「可以先用  查」）
+		write('webAvailable', '可以先用 {{tool}} 查');
+		assert.ok(isDefault(renderPrompt('webAvailable', {}, { dir })), '⑩必填占位符没给值要回退默认');
+		assert.ok(isDefault(renderPrompt('webAvailable', { tool: '' }, { dir })), '⑩必填占位符空串要回退默认');
+
+		// 写错名字 → 回退默认（必填还在时也要能抓到）
+		write('webAvailable', '可以先用 {{tool}} 查，或者 {{toolz}}');
+		const bad = renderPrompt('webAvailable', { tool: 'x' }, { dir });
+		assert.ok(isDefault(bad), '⑩未登记占位符要回退默认（打默认段独有串）');
+		assert.ok(!bad.includes('toolz'), '⑩不能静默残留未知占位符');
+
+		// 非 \w 形态的占位符（中文 / 空格 / 连字符）也必须被拦，不能静默残留
+		for (const badName of ['中文', 'tool name', ' tool ', 'tool-name', '']) {
+			write('webAvailable', `可以先用 {{tool}} 查，或者 {{${badName}}}`);
+			const r = renderPrompt('webAvailable', { tool: 'x' }, { dir });
+			assert.ok(isDefault(r), `⑩{{${badName}}} 这种写法也要回退默认，不能残留`);
+		}
+		// 原型链名字不能靠 in 混过去
+		for (const proto of ['constructor', 'toString', '__proto__']) {
+			write('webAvailable', `可以先用 {{tool}} 查，或者 {{${proto}}}`);
+			assert.ok(isDefault(renderPrompt('webAvailable', { tool: 'x' }, { dir })), `⑩{{${proto}}} 要走 hasOwn 判，不能算已登记`);
+		}
+
+		// 值里的 $& 不能被当成替换模式（否则会凭空多出一段占位符原文）
+		write('webAvailable', '可以先用 {{tool}} 查');
+		const dollar = renderPrompt('webAvailable', { tool: 'a$&b' }, { dir });
+		assert.ok(dollar.includes('a$&b'), '⑩$& 要原样输出，不能被解释成替换模式');
+		assert.ok(!dollar.includes('{{tool}}'), '⑩$& 不能造出占位符残留');
+
+		// 不带占位符的段落照常返回
+		assert.equal(renderPrompt('lived', {}, { dir }).length > 50, true, '⑩无占位符段落照常返回');
+		console.log('✓ ⑩ 占位符替换 / 必填缺失或没值回退 / 写错名字回退（含中文·空格·原型链）/ $& 不解释');
+	}
+
+	// ⑪ promptState 的字段契约（上一轮被 ⑩ 整块替换掉了，这里补回来）
 	{
 		const items = promptState({ dir });
-		assert.equal(items.length, PROMPT_KEYS.length, '⑨清单条数要与 key 数一致');
+		assert.equal(items.length, PROMPT_KEYS.length, '⑪清单条数要与 key 数一致');
 		const lived = items.find((x) => x.key === 'lived');
-		assert.equal(lived.customized, true, '⑨改过的要标已自定义');
-		assert.ok(lived.builtin.length > 50, '⑨要能拿到内置默认（用于「恢复默认」预览）');
-		assert.ok(lived.title && lived.desc, '⑨每段都要有标题和说明');
-		console.log('✓ ⑨ 设置页清单反映自定义状态');
+		assert.equal(lived.customized, true, '⑪改过的要标已自定义');
+		assert.ok(lived.builtin.length > 50, '⑪要能拿到内置默认（用于「恢复默认」预览）');
+		assert.ok(lived.title && lived.desc, '⑪每段都要有标题和说明');
+		for (const it of items) {
+			assert.ok(Array.isArray(it.placeholders), `⑪${it.key} 的 placeholders 必须是数组`);
+		}
+		console.log('✓ ⑪ 设置页清单字段契约完整');
 	}
 } finally {
 	rmSync(dir, { recursive: true, force: true });

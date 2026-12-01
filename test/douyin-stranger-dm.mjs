@@ -328,7 +328,14 @@ console.log('douyin-stranger-dm ok');
 test('卡住的 processing 有运行时回收（不只在启动时）', async () => {
   const { readFileSync } = await import('node:fs');
   const inbox = readFileSync(new URL('../lib/douyin-inbox.js', import.meta.url), 'utf8');
-  assert.ok(/reclaimStuck\(maxAgeMs = 90_000\)/.test(inbox), 'douyin-inbox 要有 reclaimStuck（90 秒兜底）');
+  // 🔴 不写死阈值。原来这里断言 `reclaimStuck(maxAgeMs = 90_000)`，于是把阈值
+  //    调到 180 秒（真机 105 秒的正常轮次被 90 秒误判成「卡住」）时这条直接红 ——
+  //    但它想守的是「有个兜底默认值」，不是「正好 90 秒」。
+  //    改成：默认参数必须存在，且不能比实测的正常轮次还短（否则正常轮次会被误标待核实）。
+  const m = /reclaimStuck\(maxAgeMs = ([\d_]+)\)/.exec(inbox);
+  assert.ok(m, 'douyin-inbox 要有 reclaimStuck 的默认兜底阈值');
+  const defaultMs = Number(m[1].replace(/_/g, ''));
+  assert.ok(defaultMs >= 120_000, `兜底阈值不能短于实测的正常轮次（105 秒），当前 ${defaultMs}ms`);
   const ch = readFileSync(new URL('../lib/channels/douyin.js', import.meta.url), 'utf8');
   assert.ok(
     /this\.inbox\.reclaimStuck\?\.\(\)/.test(ch),

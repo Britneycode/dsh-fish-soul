@@ -40,20 +40,20 @@ const age = (id, ms) => db.prepare('UPDATE douyin_inbox SET updated_at=?,created
 const ageOnly = (id, ms) => db.prepare('UPDATE douyin_inbox SET updated_at=? WHERE id=?').run(Date.now() - ms, id);
 
 // ── ① 兜底结算：turn/end 丢了也不能永远卡在 processing ──────────────────────
-test('处理中超过 90 秒没等到结算，落「待核实」，队列不再被它占着', () => {
+test('处理中超过 180 秒没等到结算，落「待核实」，队列不再被它占着', () => {
 	reset();
 	box.record('stuck-timeout', {}, [msg('t1')]);
 	const row = box.next();
 	assert.ok(box.start(row.id), '要能开始处理');
 	assert.equal(statusOf(row.id).status, 'processing');
 
-	age(row.id, 91_000);
+	age(row.id, 181_000);
 	assert.equal(box.reclaimStuck(), 1, '超时的处理中要被回收');
 	assert.equal(statusOf(row.id).status, 'unknown', '收不回来的那一轮落待核实（可能已经发出去了）');
 	assert.match(statusOf(row.id).error, /没等到确认|卡住/, '要说清为什么');
 });
 
-test('还在正常处理中（不到 90 秒）不被回收', () => {
+test('还在正常处理中（不到 180 秒）不被回收', () => {
 	reset();
 	box.record('stuck-fresh', {}, [msg('t2')]);
 	const row = box.next();
@@ -62,6 +62,22 @@ test('还在正常处理中（不到 90 秒）不被回收', () => {
 	age(row.id, 30_000);
 	assert.equal(box.reclaimStuck(), 0, '没超时不回收（模型慢一点是正常的）');
 	assert.equal(statusOf(row.id).status, 'processing');
+});
+
+// ── ①b 🔴 带分享视频卡片的一轮实测 105 秒，不能被当成「卡住」 ──
+//     真机 2026-12-01 23:30:14 → 23:31:59 那一轮：模型 40 秒 + 分享卡片 30 秒 +
+//     发私信 25 秒，共 105 秒，中间没人刷新 updated_at ⇒ 原来的 90 秒阈值
+//     在 23:31:49 把它标成了 unknown，19 秒后才被迟到的成功确认改回 done。
+//     正常轮次被标 unknown 会让 next() 挡住同会话后面 30 秒内的消息。
+test('105 秒的正常轮次（含分享卡片）不该被判成卡住', () => {
+	reset();
+	box.record('stuck-slow-ok', {}, [msg('t2b')]);
+	const row = box.next();
+	box.start(row.id);
+
+	age(row.id, 105_000);
+	assert.equal(box.reclaimStuck(), 0, '105 秒是实测过的正常长度，不能报「待核实」');
+	assert.equal(statusOf(row.id).status, 'processing', '仍然在处理中');
 });
 
 test('迟到的成功确认能把「待核实」改回已完成（兜底不会误伤慢轮次）', () => {
@@ -92,7 +108,7 @@ test('读私信的锁被焊死时，卡住的 processing 每轮照样能被回�
 	ch.inbox.record('stuck-lock', {}, [msg('t4')]);
 	const row = ch.inbox.next();
 	ch.inbox.start(row.id);
-	age(row.id, 91_000);
+	age(row.id, 181_000); // 阈值是 180 秒，造「已经超了」
 
 	await ch.pollOnce();
 	assert.equal(statusOf(row.id).status, 'unknown', '锁被占着也要能回收（否则这条永远 processing）');

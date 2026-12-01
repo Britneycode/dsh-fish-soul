@@ -105,7 +105,14 @@ mod.testHooks.douyinSocial = {
 	driver: fakeDriver,
 	videoGen: fakeVideoGen,
 	// 真 callLlm 要走宿主模型服务（测试里没有）→ 文案直接给，别把「模型不可用」当成接线坏了
-	callLlm: async (prompt) => (/短视频/.test(prompt) ? '厨房的蒸汽糊住了窗' : /配背景音乐/.test(prompt) ? '歌' : '今天风挺大的')
+	callLlm: async (prompt) => (/短视频/.test(prompt) ? '厨房的蒸汽糊住了窗' : /配背景音乐/.test(prompt) ? '歌' : '今天风挺大的'),
+	// 🔴 随机必须钉死。`finalizeSocialText` 会走「书面标点柔化」（`softPunct`，默认开），
+	//    它按 `this.random()` 逐句把句内逗号换成空格 —— 不传就是 Math.random，
+	//    于是下面「应直接按传入文案生成」那条断言每跑一次都可能换成 `三个人 一个文件 零会议`
+	//    而随机报红（d54e278 把柔化接进社交链路时漏了这一处）。
+	//    取 0.9：所有 `< 0.4 / 0.5 / 0.6` 都不成立 ⇒ 这一段一个字都不改，断言才是确定的。
+	//    （`smoke-social.mjs` 里对柔化/改写也是这么钉的。）
+	random: () => 0.9
 };
 // 真发了网络请求就该炸：这个套件一条网线都不该摸
 mod.testHooks.webFetch = async () => { throw new Error('测试不该发网络'); };

@@ -1,6 +1,6 @@
 // QQ 出站兜底单元测试：剥模型模板标签 / 段内复读去重 / 超长单段按空格分条 / 跨条复读守卫
 import assert from 'node:assert/strict';
-import { splitLongParagraphs, findRepeatedParagraphs, normSentText, dedupeParagraphs, stripModelTags } from '../lib/behavior.js';
+import { splitLongParagraphs, findRepeatedParagraphs, normSentText, dedupeParagraphs, stripModelTags, softenPunctuation } from '../lib/behavior.js';
 
 let pass = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); pass++; console.log('√ ' + msg); };
@@ -153,5 +153,43 @@ ok(dedupeParagraphs(draft + '\n\n' + draft + ' 好了').dropped === 1, '12 字�
 ok(stripModelTags('你好\n\n\n\n再见').changed === false, '没有标签时 changed=false（空白折叠不算剥标签）');
 ok(stripModelTags('你好   \n再见').changed === false, '行尾空格清理不误报 changed');
 ok(stripModelTags('正文' + openTag + '结束').changed === true, '真剥到标签时 changed=true');
+
+// ── 书面标点柔化（softPunct）：它是**按概率改字**的，所以每个断言都必须钉死 random ──
+//    起因（2026-12-01）：这条链路接进社交后没人钉 random，`douyin-video-wire` 那条
+//    「应直接按传入文案生成」随机报红 —— 同一段文案跑一次可能是「三个人，一个文件」，
+//    下一次变成「三个人 一个文件」。柔化本身没有测试，改坏了也没人知道。
+{
+	const never = () => 0.9; // 所有 `< 0.4 / 0.5 / 0.6` 都不成立 ⇒ 一个字都不改
+	const always = () => 0;  // 全部成立 ⇒ 该换的全换
+
+	// 句内逗号：一段里至少 2 个才动（只有 1 个说明不是长段，改了反而别扭）
+	const twoCommas = '三个人，一个文件，零会议';
+	assert.equal(softenPunctuation(twoCommas, { random: never }).text, twoCommas, 'random 高时一个逗号都不动');
+	assert.equal(softenPunctuation(twoCommas, { random: never }).changed, false, '没改动时 changed=false');
+	assert.equal(softenPunctuation(twoCommas, { random: always }).text, '三个人 一个文件 零会议', 'random 低时句内逗号转空格');
+	assert.equal(softenPunctuation(twoCommas, { random: always }).changed, true, '真改了字 changed=true');
+
+	const oneComma = '三个人，一个文件';
+	assert.equal(softenPunctuation(oneComma, { random: always }).text, oneComma, '只有 1 个句内逗号不动（不是长段）');
+
+	// 破折号 / 分号：这是「书面腔」的标志，random 低时一律变空格
+	assert.equal(softenPunctuation('他来了——然后就走了', { random: always }).text, '他来了 然后就走了', '破折号转空格');
+	assert.equal(softenPunctuation('先这样；明天再说', { random: always }).text, '先这样 明天再说', '分号转空格');
+
+	// 保护位：引号 / 括号 / 链接 / 图片 / 多行段一个字都不能动
+	const quoted = '他说“三个人，一个文件，零会议”就走了';
+	assert.equal(softenPunctuation(quoted, { random: always }).text, quoted, '引号里的逗号不动');
+	const braced = '（三个人，一个文件，零会议）';
+	assert.equal(softenPunctuation(braced, { random: always }).text, braced, '括号里的逗号不动');
+	const withUrl = '看这个 https://a.example/x,y，还有这个，那个';
+	assert.match(softenPunctuation(withUrl, { random: always }).text, /https:\/\/a\.example\/x,y/, '链接里的逗号不动');
+	const multiLine = '第一行，第二行，第三行\n第二段，不拆，不柔化';
+	assert.equal(softenPunctuation(multiLine, { random: always }).text, multiLine, '段内已有换行就整段不动');
+
+	// 空输入 / 纯空白：不能凭空造出内容
+	assert.equal(softenPunctuation('', { random: always }).text, '', '空串进空串出');
+	assert.equal(softenPunctuation('   ', { random: always }).changed, false, '纯空白不算改动');
+	console.log('√ 书面标点柔化：句内逗号/破折号/分号按概率转空格，引号括号链接多行段不动');
+}
 
 console.log(`\n√ QQ 出站兜底全部通过（${pass} 项断言）`);

@@ -114,6 +114,58 @@ const mkLife = (reply, prompts = []) => new LifeEngine({
 	console.log('  ✓ 最多 3 组，第 4 组被忽略');
 }
 
+// ── ⑥b 组内人数必须 2~4（提示词承诺的范围，代码也要夹住）──
+// 一组成员没上界时，模型抽风返回一堆编号就能一次清掉好几条近期记忆。
+{
+	const ids = [];
+	for (let i = 0; i < 9; i++) ids.push(seed(`第 ${i} 条说法`, { at: now - (500 - i) * 1000 }));
+	await mkLife(JSON.stringify({ duplicates: [ids] })).runDream('user:master'); // 一组 9 条
+	const victims = ids.filter((id) => db.prepare('SELECT status FROM memory WHERE id = ?').get(id).status === 'outdated');
+	assert.equal(victims.length, 0, `一组 9 条超出 2~4 的范围 ⇒ 整组不认，实际并了 ${victims.length} 条`);
+	console.log('  ✓ 组内超过 4 条 ⇒ 整组不认（和提示词承诺的范围对齐）');
+}
+
+// ── ⑥c 同一轮里被判「记错」的那条不能当 keep（否则真事被并到一条假记忆上）──
+// byId 是模型调用前的快照；如果先做 corrected 再做合并，快照里那条还是 active，
+// 就会被选成「留下的新说法」，真事反而被它并掉。合并必须先做。
+{
+	const wrong = seed('主人是医生', { at: now - 60_000 });          // 记错的、而且是较新的那条
+	const truth = seed('主人在医学院念书', { at: now - 3 * 86_400_000 });
+	await mkLife(JSON.stringify({ corrected: [{ id: wrong, reason: '原文说的是在念书' }], duplicates: [[wrong, truth]] }))
+		.runDream('user:master');
+	const t = db.prepare('SELECT status, invalid_kind, superseded_by FROM memory WHERE id = ?').get(truth);
+	assert.equal(t.status, 'active', '真事不能被并掉');
+	assert.equal(t.invalid_kind, null);
+	assert.equal(t.superseded_by, null, '更不能指向那条被判「记错」的行');
+	assert.equal(db.prepare('SELECT invalid_kind FROM memory WHERE id = ?').get(wrong).invalid_kind, 'corrected', '记错的那条照常落 corrected');
+	console.log('  ✓ 同轮 corrected 的行不会被选成 keep（真事不被并到假记忆上）');
+}
+
+// ── ⑥d 被周记引用过的记忆不当 victim ──
+// 合并会连带把由它汇总出来的周记标废，而周记有 weekly_protect 触发器**不能恢复** ⇒ 等于静默删历史。
+{
+	const src = seed('主人十一月在找工作', { at: now - 20 * 86_400_000 });
+	const dup = seed('主人十一月忙着找工作', { at: now - 60_000 });
+	db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status, evidence)
+	 VALUES ('feiyu','user:master','qq-private','10001','weekly','第 48 周：主人在找工作','找工作',3,?,?,'active','周记')`).run(now - 86_400_000, now - 86_400_000);
+	const wkId = Number(db.prepare("SELECT id FROM memory WHERE kind = 'weekly' ORDER BY id DESC LIMIT 1").get().id);
+	db.prepare('INSERT INTO weekly_source (summary_id, source_id) VALUES (?,?)').run(wkId, src);
+	await mkLife(JSON.stringify({ duplicates: [[src, dup]] })).runDream('user:master');
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(src).status, 'active', '被周记引用的记忆不能被并（周记是不可恢复的）');
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(wkId).status, 'active', '周记也不该被连带标废');
+	console.log('  ✓ 被周记引用的记忆不参与合并（避免连坐不可恢复的周记）');
+}
+
+// ── ⑥e importance_locked 的行不参与（「主人钉住」靠的是这个标志，不是 ★5）──
+{
+	const pinned = seed('主人的生日是 3 月 14 日', { importance: 2, at: now - 86_400_000 });
+	db.prepare('UPDATE memory SET importance_locked = 1 WHERE id = ?').run(pinned);
+	const other = seed('主人 3 月 14 日过生日', { at: now - 60_000 });
+	await mkLife(JSON.stringify({ duplicates: [[pinned, other]] })).runDream('user:master');
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(pinned).status, 'active', '锁住的行不能被并');
+	console.log('  ✓ importance_locked 的行不参与合并');
+}
+
 // ── ⑦ 被并掉的那条不再参与召回 ──
 {
 	const { recallSync } = await import('../lib/retrieval.js');

@@ -135,25 +135,65 @@ const embedderOf = (fn) => ({ embed: async (inputs) => ({ ok: true, vectors: inp
 	console.log('  ✓ 预筛结果是权威的：说没候选就不再扫全表（接线真的接上了）');
 }
 
-// ── ④c 「我」说的那条也要过预筛（key 的截断长度必须和写入时一致，否则静默退化）──
+// ── ④c 「我」说的那条也要过预筛，且 key 的截断长度必须和写入时一致 ──
+// 用 >200 字的正文才测得到：300 和 200 的截断在短句上结果相同，回滚修复也照样绿。
 {
-	seed('我喜欢喝冰美式', { owner: 'self', at: now - 7 * 86_400_000 });
+	// 240 字（>200 且 <300）⇒ slice(0,200) 和 slice(0,300) 得到的 key 不同；正文要有区分度才判得出重复
+	const longText = '我喜欢喝冰美式，'.repeat(30);
+	const dupId = seed(longText, { owner: 'self', at: now - 7 * 86_400_000 });
 	const calls = [];
 	const worker = {
 		enqueueRealtime: () => {},
-		dedupeCandidates: async (ownerId, contents) => { calls.push({ ownerId, contents }); return new Map(contents.map((c) => [c, []])); },
+		// 只按 **200 字** 截断的 key 建 map：写入侧要是用了 300 字当 key，这里就查不到
+		dedupeCandidates: async (ownerId, contents) => { calls.push({ ownerId, contents }); return new Map(contents.map((c) => [c.slice(0, 200), [dupId]])); },
 	};
 	const digester = new ChatDigester({
 		db, clock: { now: () => now }, journal: { take: () => [], due: () => [] }, worker,
 		getConfig: () => ({ enabled: true }), related: async () => [],
-		callLlm: async () => JSON.stringify({ self: [{ content: '我喜欢喝冰美式', importance: 2 }] }),
+		callLlm: async () => JSON.stringify({ self: [{ content: longText, importance: 2 }] }),
 		findOwnerByName: () => null, personaName: () => '鱼', titleOf: (c) => c, log: () => {}, note: () => {},
 	});
-	await digester.run('private:10001', [{ who: '主人', ownerId: OWNER, text: '来杯冰美式' }]);
+	const selfBefore = db.prepare("SELECT COUNT(*) AS n FROM memory WHERE owner_id = 'self' AND status = 'active'").get().n;
+	const res = await digester.run('private:10001', [{ who: '主人', ownerId: OWNER, text: '来杯冰美式' }]);
 	const selfCall = calls.find((c) => c.ownerId === 'self');
 	assert(selfCall !== undefined, `「我」说的那条要单独按 self 过预筛，实际调用：${JSON.stringify(calls.map((c) => c.ownerId))}`);
-	assert(selfCall.contents.includes('我喜欢喝冰美式'), `self 的预筛要拿到正文：${JSON.stringify(selfCall.contents)}`);
-	console.log('  ✓ 「我」说的那条也按 self 过预筛（key 截断与写入一致）');
+	assert.equal(selfCall.contents[0].length, 200, `self 分支要按 200 字截断（和写入时一致），实际 ${selfCall.contents[0].length}`);
+	assert.equal(res.self, 0, '「我」说的那条已经记过 ⇒ 不能再写一条');
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM memory WHERE owner_id = 'self' AND status = 'active'").get().n, selfBefore, 'self 的行数不该变');
+	console.log('  ✓ 「我」说的那条按 self 过预筛，key 截断（200）与写入一致；命中不重复写');
+}
+
+// ── ④e 预筛漏了这条正文（接线断了）⇒ 必须退回全表，而不是当成「没有重复」──
+// 这是安全默认的方向问题：漏判会让去重从此静默失效，而多扫一遍只是慢。
+{
+	const dup = seed('主人喜欢在雨天散步', { at: now - 10 * 86_400_000 });
+	const before = db.prepare('SELECT COUNT(*) AS n FROM memory WHERE owner_id = ?').get(OWNER).n;
+	const digester = new ChatDigester({
+		db, clock: { now: () => now }, journal: { take: () => [], due: () => [] },
+		// 有这个人，但返回的 map 里一条 key 都对不上（模拟截断长度 / 空白处理变了）
+		worker: { enqueueRealtime: () => {}, dedupeCandidates: async () => new Map([['完全不同的正文', []]]) },
+		getConfig: () => ({ enabled: true }), related: async () => [],
+		callLlm: async () => JSON.stringify({ memories: [{ who: '主人', kind: 'fact', content: '主人喜欢在雨天散步', importance: 2 }] }),
+		findOwnerByName: () => null, personaName: () => '鱼', titleOf: (c) => c, log: () => {}, note: () => {},
+	});
+	const res = await digester.run('private:10001', [{ who: '主人', ownerId: OWNER, text: '下雨了' }]);
+	assert.equal(res.refreshed, 1, '预筛没覆盖到 ⇒ 退回全表照样认得出重复（当「没有重复」会静默漏记）');
+	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory WHERE owner_id = ?').get(OWNER).n, before, '不该多出行');
+	void dup;
+	console.log('  ✓ 预筛没覆盖到这条 ⇒ 退回全表，重复照样认出来');
+}
+
+// ── ④d 索引覆盖率不全 ⇒ 预筛必须放弃（否则「库越大去重越安静地失效」）──
+{
+	seed('主人最近在学做饭', { at: now - 9 * 86_400_000 }); // 故意不给它写向量
+	const withVec = seed('主人在学做饭', { at: now - 8 * 86_400_000 });
+	putVec(withVec, [1, 0, 0]);
+	const m = await vectorDedupeCandidates({
+		db, ownerId: OWNER, contents: ['主人最近学做饭'], embeddingCfg: CFG, minMemories: 0,
+		embedder: embedderOf(() => [1, 0, 0]),
+	});
+	assert.equal(m, null, '这个人还有记忆没向量化 ⇒ 候选集不完整 ⇒ 必须退回全表（返回 null），不能当成「没有重复」');
+	console.log('  ✓ 向量覆盖不全（有记忆没索引）⇒ 返回 null 退回全表');
 }
 
 // ── ⑤ 没配向量（worker 还是老样子）⇒ 全表路径照旧能去重 ──

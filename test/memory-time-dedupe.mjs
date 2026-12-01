@@ -46,7 +46,7 @@ const { daySlot, relTime, sameMeaning, stripUnansweredPrefix } = sm;
 		['鱼大今天与沥青铀矿残渣讨论生成日程模型对AI的影响，并分享了调整体验',
 			'我（鱼大）：我今天和沥青铀矿残渣聊了生成日程模型对AI的影响，发现AI可能会误解用户'],
 		// 一字不差
-		['未云在抖音私信里说（当时没回）：在干嘛呢', '未云在抖音私信里说（当时没回）：在干嘛呢'],
+		['阿六在抖音私信里说（当时没回）：在干嘛呢', '阿六在抖音私信里说（当时没回）：在干嘛呢'],
 	];
 	for (const [a, b] of same) {
 		assert.equal(sameMeaning(stripUnansweredPrefix(a), stripUnansweredPrefix(b)), true, `该判成同一件事：${a.slice(0, 14)} / ${b.slice(0, 14)}`);
@@ -66,8 +66,8 @@ const { daySlot, relTime, sameMeaning, stripUnansweredPrefix } = sm;
 		// 时间不同（明天 / 后天）——长度都没变，只能靠词
 		['主人说明天要考试', '主人说后天要考试'],
 		// 同一模板下完全不同的两句话（分离包装的意义就在这儿）
-		['未云在抖音私信里说（当时没回）：你好', '未云在抖音私信里说（当时没回）：你发个表情包给我'],
-		['未云在抖音私信里说（当时没回）：在干嘛呢', '未云在抖音私信里说（当时没回）：你收藏一下这两个表情包'],
+		['阿六在抖音私信里说（当时没回）：你好', '阿六在抖音私信里说（当时没回）：你发个表情包给我'],
+		['阿六在抖音私信里说（当时没回）：在干嘛呢', '阿六在抖音私信里说（当时没回）：你收藏一下这两个表情包'],
 	];
 	for (const [a, b] of differ) {
 		assert.equal(sameMeaning(stripUnansweredPrefix(a), stripUnansweredPrefix(b)), false, `不能并成一条：${a.slice(0, 16)} / ${b.slice(0, 16)}`);
@@ -76,7 +76,7 @@ const { daySlot, relTime, sameMeaning, stripUnansweredPrefix } = sm;
 
 // ── ③ 包装剥离：只剥「当时没回」那种模板，普通记忆原样返回 ──
 {
-	assert.equal(stripUnansweredPrefix('未云在抖音私信里说（当时没回）：在干嘛呢'), '在干嘛呢');
+	assert.equal(stripUnansweredPrefix('阿六在抖音私信里说（当时没回）：在干嘛呢'), '在干嘛呢');
 	assert.equal(stripUnansweredPrefix('阿六在QQ私聊说（当时没回）：我下个月去成都'), '我下个月去成都');
 	assert.equal(stripUnansweredPrefix('鱼大在B站私信里说（当时没回）：你好'), '你好');
 	// 普通记忆不含模板 ⇒ 一个字都不能动

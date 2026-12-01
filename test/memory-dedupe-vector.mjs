@@ -135,6 +135,27 @@ const embedderOf = (fn) => ({ embed: async (inputs) => ({ ok: true, vectors: inp
 	console.log('  ✓ 预筛结果是权威的：说没候选就不再扫全表（接线真的接上了）');
 }
 
+// ── ④c 「我」说的那条也要过预筛（key 的截断长度必须和写入时一致，否则静默退化）──
+{
+	seed('我喜欢喝冰美式', { owner: 'self', at: now - 7 * 86_400_000 });
+	const calls = [];
+	const worker = {
+		enqueueRealtime: () => {},
+		dedupeCandidates: async (ownerId, contents) => { calls.push({ ownerId, contents }); return new Map(contents.map((c) => [c, []])); },
+	};
+	const digester = new ChatDigester({
+		db, clock: { now: () => now }, journal: { take: () => [], due: () => [] }, worker,
+		getConfig: () => ({ enabled: true }), related: async () => [],
+		callLlm: async () => JSON.stringify({ self: [{ content: '我喜欢喝冰美式', importance: 2 }] }),
+		findOwnerByName: () => null, personaName: () => '鱼', titleOf: (c) => c, log: () => {}, note: () => {},
+	});
+	await digester.run('private:10001', [{ who: '主人', ownerId: OWNER, text: '来杯冰美式' }]);
+	const selfCall = calls.find((c) => c.ownerId === 'self');
+	assert(selfCall !== undefined, `「我」说的那条要单独按 self 过预筛，实际调用：${JSON.stringify(calls.map((c) => c.ownerId))}`);
+	assert(selfCall.contents.includes('我喜欢喝冰美式'), `self 的预筛要拿到正文：${JSON.stringify(selfCall.contents)}`);
+	console.log('  ✓ 「我」说的那条也按 self 过预筛（key 截断与写入一致）');
+}
+
 // ── ⑤ 没配向量（worker 还是老样子）⇒ 全表路径照旧能去重 ──
 {
 	const old = seed('主人不爱吃香菜', { at: now - 6 * 86_400_000 });

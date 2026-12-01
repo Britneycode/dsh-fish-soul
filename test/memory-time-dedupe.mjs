@@ -47,6 +47,10 @@ const { daySlot, relTime, sameMeaning, stripUnansweredPrefix } = sm;
 			'我（鱼大）：我今天和沥青铀矿残渣聊了生成日程模型对AI的影响，发现AI可能会误解用户'],
 		// 一字不差
 		['阿六在抖音私信里说（当时没回）：在干嘛呢', '阿六在抖音私信里说（当时没回）：在干嘛呢'],
+		// 同一句话重复不同次数：抖音私信里刷表情 / 连打「哈哈」正是这个形态。
+		// 长度护栏会把它判成两条（正文 4 字 vs 12 字），但它们是同一条消息。
+		['阿六在抖音私信里说（当时没回）：【表情】', '阿六在抖音私信里说（当时没回）：【表情】【表情】【表情】'],
+		['阿六在抖音私信里说（当时没回）：哈哈', '阿六在抖音私信里说（当时没回）：哈哈哈哈哈哈'],
 	];
 	for (const [a, b] of same) {
 		assert.equal(sameMeaning(stripUnansweredPrefix(a), stripUnansweredPrefix(b)), true, `该判成同一件事：${a.slice(0, 14)} / ${b.slice(0, 14)}`);
@@ -68,6 +72,8 @@ const { daySlot, relTime, sameMeaning, stripUnansweredPrefix } = sm;
 		// 同一模板下完全不同的两句话（分离包装的意义就在这儿）
 		['阿六在抖音私信里说（当时没回）：你好', '阿六在抖音私信里说（当时没回）：你发个表情包给我'],
 		['阿六在抖音私信里说（当时没回）：在干嘛呢', '阿六在抖音私信里说（当时没回）：你收藏一下这两个表情包'],
+		// 不是整数倍重复 ⇒ 不能靠「共同片段」并掉（语音时长分别是 2323 / 3038 秒）
+		['【语音 2323 秒（听不了）】', '【语音 3038 秒（听不了）】'],
 	];
 	for (const [a, b] of differ) {
 		assert.equal(sameMeaning(stripUnansweredPrefix(a), stripUnansweredPrefix(b)), false, `不能并成一条：${a.slice(0, 16)} / ${b.slice(0, 16)}`);

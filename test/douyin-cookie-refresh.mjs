@@ -193,4 +193,29 @@ function writeCookieFile(savedAt, body) {
 	console.log('✓ ⑧ 重抓失败时旧 cookie 原样保留（不会静默停摆）');
 }
 
+// ── ⑨ TTL 刷新必须节流 ──
+//    cookieAgeMs() 在「不知道落盘时间」时返回 Infinity，而 Infinity > TTL 恒真 ⇒
+//    不节流就是**每轮轮询都去 CDP 抓一次**（最坏 5s + 10s），把快路径的意义全吃掉。
+{
+	let refreshed = 0;
+	const ctx = {
+		douyinCookieText: () => 'sessionid=OLD',
+		host: { loggedIn: true },
+		notify: () => {},
+		drainInbox: async () => {},
+		driver: { checkLogin: async () => true, list: async () => ({ ok: true, conversations: [] }) },
+		http: { cookieAgeMs: () => Infinity }, // 老文件没有 savedAt 就是这个值
+		async refreshCookies() { refreshed++; return false; },
+		_httpBatch: null,
+		_lastDomListAt: Date.now(),
+		log: () => {},
+	};
+	const readAllConversations = async () => ({ ok: true, myUid: '1111', conversations: [] });
+	for (let i = 0; i < 5; i++) {
+		await resolveConversationList({ ctx, readAllConversations, readLimit: 20, domListEveryMs: 180_000 });
+	}
+	assert.equal(refreshed, 1, '⑨ cookieAgeMs=Infinity 时 5 轮只该抓一次（节流 1 小时），实际 ' + refreshed);
+	console.log('✓ ⑨ TTL 刷新节流：未知保存时间也只抓一次');
+}
+
 console.log('\ndouyin-cookie-refresh ok');

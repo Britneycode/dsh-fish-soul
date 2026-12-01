@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { SlangLearner, GLOBAL_ID } from '../lib/slang.js';
+import { SlangLearner, GLOBAL_ID, pickExpressionsStable } from '../lib/slang.js';
 
 function makeLearner(over = {}) {
 	const db = new DatabaseSync(':memory:');
@@ -156,4 +156,13 @@ test('#182 模型给的 drop 不再删词（只增不减）', async () => {
 	assert.ok(names.includes('拼'), '还在用的「拼」不该被 drop 删掉');
 	assert.ok(names.includes('发车'), '还在用的「发车」不该被 drop 删掉');
 	assert.ok(names.includes('冲'), '新词要加上');
+});
+
+test('pickExpressionsStable 用分词相关性把最贴当前话题的表达方式排在前面', () => {
+	const list = [
+		{ id: 'hi', situation: '聊到周末去哪玩', style: '先问约几个人', count: 9 },
+		{ id: 'match', situation: '对方吐槽加班太累', style: '先跟着骂一句老板', count: 1 }
+	];
+	const picked = pickExpressionsStable(list, '今天加班快累死了', 1);
+	assert.equal(picked[0].id, 'match');
 });

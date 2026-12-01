@@ -115,6 +115,17 @@ export async function run(t) {
 	assert.equal(r.ok, true);
 	assert.ok(notes.some(([k, x]) => k === 'post' && x.text === '晚饭吃了泡面'));
 	assert.equal(social.status().post.recent[0].content, '晚饭吃了泡面');
+	const rwCalls = [];
+	const socialRw = new BiliSocial({
+		db, clock, client, getConfig: () => cfg, callLlm: async () => '',
+		rewriteLlm: async (pr) => { rwCalls.push(pr); return '放心 我记着呢'; },
+		persona: () => ({ name: '鱼', brief: '一个爱睡觉的女生', anchor: '随和的鱼' }),
+		replyGapMs: 0, postRealGapMs: 0, random: () => 0.9
+	});
+	assert.equal(await socialRw.finalizeSocialText('刚吃完饭好困', 100), '刚吃完饭好困');
+	assert.equal(rwCalls.length, 0, '普通动态不触发改写');
+	assert.equal(await socialRw.finalizeSocialText('这事我心里有数', 100), '放心 我记着呢');
+	assert.equal(rwCalls.length, 1, '动态命中剧场腔会走改写');
 	// 生活引擎每 tick 问一次
 	const asked = [];
 	const life = new LifeEngine({ db, clock, getConfig: () => ({ proactive: { enabled: false, activeHours: [8, 24] } }), callLlm: async () => null, deliver: async () => false, social: (x) => asked.push(x) });

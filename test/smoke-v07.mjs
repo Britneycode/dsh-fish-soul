@@ -574,8 +574,8 @@ export async function run(t) {
 			p = await call('GET', '/models/state');
 			assert.equal(p.json.ok, true);
 			assert.deepEqual(p.json.providers, [{ id: 'ds', name: 'DeepSeek', models: [{ id: 'ds-chat', name: 'V3' }, { id: 'ds-r1', name: 'R1' }] }]);
-			// 契约变更（2026-11-24 识图模型）：FEATURES 新增 vision，排在 other 前。
-			assert.deepEqual(p.json.features.map((f) => f.id), ['dream', 'extract', 'schedule', 'browse', 'social', 'import', 'slang', 'diary', 'mood', 'vision', 'other']);
+			// 契约变更：FEATURES 新增 vision 与 rewrite，排在 other 前（vision 维持在下标 9）。
+			assert.deepEqual(p.json.features.map((f) => f.id), ['dream', 'extract', 'schedule', 'browse', 'social', 'import', 'slang', 'diary', 'mood', 'vision', 'rewrite', 'other']);
 			assert.deepEqual(p.json.features[6].resolved, { provider: 'ds', model: 'ds-chat', from: 'host' });
 			// vision 的语义是「不配 = 不启用」，不是「跟 DSH 默认」：没配时 resolved 必须是 null，面板才不会显示「现在用 ds-chat」
 			assert.equal(p.json.features[9].resolved, null, 'vision 没配时 resolved 要是 null（不启用），不能回落到宿主默认');

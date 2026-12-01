@@ -223,4 +223,42 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, SCHEMA_UI_ALLOW
 	console.log(`✓ ⑥ allowlist ${SCHEMA_UI_ALLOWLIST.size} 条，每条都写了实质理由`);
 }
 
+// ⑦ 标识符重命名是行为变更，不是格式噪音；同一文件的多个 hunk 要逐块报告
+{
+	const rename = [
+		'diff --git a/lib/a.js b/lib/a.js',
+		'@@ -1 +1 @@',
+		'-const ab = 1;',
+		'+const ba = 1;',
+	];
+	assert.deepEqual(formatOnlyHunks(rename.join('\n'), ''), [], '⑦ab→ba 是重命名，不能误报格式');
+	const mixed = [
+		...rename,
+		'@@ -10 +10 @@',
+		'-foo();',
+		'+bar();',
+		'@@ -20,2 +20,4 @@',
+		'-import { a, b } from "x";',
+		'+import {',
+		'+\ta, b',
+		'+} from "x";',
+	];
+	const bad = formatOnlyHunks(mixed.join('\n'), '');
+	assert.equal(bad.length, 1, `⑦只能报最后一个纯格式 hunk，实际：${bad.join(';')}`);
+	assert.ok(bad[0].includes('lib/a.js:20'), `⑦要给出真实 hunk 位置，实际：${bad[0]}`);
+	console.log('✓ ⑦ 重命名不误报，多 hunk 逐块判定并报告位置');
+}
+
+// ⑧ 重复 token 的数量变化也是实质改动，不能被排序去重吞掉
+{
+	const diff = [
+		'diff --git a/lib/a.js b/lib/a.js',
+		'@@ -1 +1 @@',
+		'-foo(a);',
+		'+foo(a, a);',
+	];
+	assert.deepEqual(formatOnlyHunks(diff.join('\n'), ''), [], '⑧foo(a)→foo(a,a) 不是格式改动');
+	console.log('✓ ⑧ 重复参数数量变化不误报格式');
+}
+
 console.log('\npr-hygiene ok');

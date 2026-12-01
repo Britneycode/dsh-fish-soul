@@ -10,11 +10,12 @@
 //   · 命中只算一次，不按命中词数叠加 —— 插话本来就是低概率动作，叠加会让
 //     「搜过猫和狗」的人几乎每条必插嘴。
 //
-// 契约（四条，打真行为）：
+// 契约（五条，打真行为）：
 //   ① 默认关 = 一个字都不影响（同一入参，分数与以前完全相同）
 //   ② 开着时命中加 weight，且只加一次；weight = 0 等于没开
-//   ③ 真 ChatGateway.interjectChance 会去拿最近搜索词；bili 缺失 / 抛错都不影响这条消息
+//   ③ 真 ChatGateway.interjectChance 从真 kv 取词；坏数据不影响这条消息
 //   ④ 面板保存体里带上 interest（少了这一行，点开关存进去还是 false，界面会「弹回去」）
+//   ⑤ 读词走纯函数 `recentSearchKeywords(db)`，不依赖某个类的实例
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -23,8 +24,11 @@ import { tmpHome } from './_tmp.mjs';
 const home = tmpHome('dsh-issue219-interest-');
 process.env.DSH_HOME = home;
 
-const { openDatabase } = await import('../lib/db.js');
+const { openDatabase, setKv, getKv } = await import('../lib/db.js');
 const { ChatGateway, interjectConfig, interjectScore } = await import('../lib/gateway.js');
+const { recentSearchKeywords } = await import('../lib/browse.js');
+const { BiliBrowser } = await import('../lib/browse.js');
+const { BiliChannel } = await import('../lib/channels/bilibili.js');
 
 const near = (a, b) => Math.abs(a - b) < 1e-9;
 
@@ -70,10 +74,13 @@ const near = (a, b) => Math.abs(a - b) < 1e-9;
 	console.log('  ✓ 配置归一：weight 夹到 0~1，非 true 一律关，坏值回默认');
 }
 
-// ── ④ 真网关接线：会去拿最近搜过的词，坏掉也不影响这条消息 ──
+// ── ④ 真网关接线：从真 kv 取词，坏数据不影响这条消息 ──
+// 🔴 必须写真 kv，不能塞一个假 bili 对象：第一版就是假对象，把真 bug 盖住了 ——
+//    生产里 gateway 手里的 bili 是 **BiliChannel**（私信渠道），
+//    `recentKeywords` 在 **BiliBrowser** 上，假对象让「取不到词」看起来像「取到了」。
 {
 	const db = openDatabase();
-	const mk = (bili) => {
+	const mk = () => {
 		const gw = new ChatGateway({
 			ctx: { get: () => undefined }, db, clock: { now: () => Date.now() },
 			getConfig: () => ({
@@ -85,42 +92,61 @@ const near = (a, b) => Math.abs(a - b) < 1e-9;
 			soul: {
 				beginTurn: () => {}, nowLabel: () => '现在', resolvePerson: () => null, memorizeUnanswered: () => {},
 				availability: () => 'idle', personaName: () => '小鱼', recallInfo: () => []
-			},
-			...(bili === undefined ? {} : { bili })
+			}
 		});
 		gw.random = () => 0.5;
 		gw.enqueue = () => {}; // 只测判定
 		return gw;
 	};
 	const msg = { channel: 'qq', chatType: 'group', channelId: 'group:991', targetId: '991', groupId: '991', userId: '30003', nickname: '甲', subType: 'normal', messageId: 'm1', mentioned: false, replyId: null, text: '周末去撸猫吗', images: [], links: [], records: [], files: [], forwards: [], timeMs: Date.now() };
-	const chanceWith = (gw, interest) => gw.interjectChance(msg, null, { ...gw.qqConfig(), interject: { ...gw.qqConfig().interject, interest } });
+	const gw = mk();
+	const chanceWith = (interest, text = msg.text) => gw.interjectChance({ ...msg, text }, null, { ...gw.qqConfig(), interject: { ...gw.qqConfig().interject, interest } });
 
-	// 关：与没有 bili 时完全一致
-	const gw = mk({ recentKeywords: () => ['猫'] });
-	const base = chanceWith(gw, { enabled: false, weight: 0.2 });
-	const noBili = chanceWith(mk(), { enabled: false, weight: 0.2 });
-	assert.equal(base, noBili, '关着的时候和「没有 B站 模块」一模一样');
+	// 没有搜索记录：关 / 开都不加分
+	setKv(db, 'bili.search.recent', '[]');
+	const blank = chanceWith({ enabled: false, weight: 0.2 });
+	assert.equal(chanceWith({ enabled: true, weight: 0.2 }), blank, '没有搜索记录 ⇒ 开关不影响任何东西');
 
-	// 开：多出 0.2（这个群没别人、热度默认 1）
-	const on = chanceWith(gw, { enabled: true, weight: 0.2 });
-	assert(near(on, base + 0.2), `开着时命中加 0.2（关 ${base} / 开 ${on}）`);
+	// 有记录、命中
+	setKv(db, 'bili.search.recent', JSON.stringify(['猫']));
+	const off = chanceWith({ enabled: false, weight: 0.2 });
+	const on = chanceWith({ enabled: true, weight: 0.2 });
+	assert.equal(off, blank, '关着的时候与没有记录时完全一致');
+	assert(near(on, off + 0.2), `开着时命中加 0.2（关 ${off} / 开 ${on}）`);
 
-	// 没命中搜索词：不加
-	const miss = gw.interjectChance({ ...msg, text: '今天好热啊' }, null, { ...gw.qqConfig(), interject: { ...gw.qqConfig().interject, interest: { enabled: true, weight: 0.2 } } });
-	const missBase = mk().interjectChance({ ...msg, text: '今天好热啊' }, null, { ...mk().qqConfig(), interject: { ...mk().qqConfig().interject, interest: { enabled: false, weight: 0.2 } } });
-	assert(near(miss, missBase), `没命中就不加（${miss} vs ${missBase}）`);
+	// 没命中：不加（必须和「同一句话、开关关着」比 —— 分数本身还跟句子形状有关，
+	// 「今天好热啊」不带问号，跟「周末去撸猫吗」的基线本来就不同）
+	assert(near(chanceWith({ enabled: true, weight: 0.2 }, '今天好热啊'), chanceWith({ enabled: false, weight: 0.2 }, '今天好热啊')), '没命中就不加');
 
-	// bili 抛错 / 返回垃圾：不影响这条消息
-	const boom = mk({ recentKeywords: () => { throw new Error('浏览器没跑'); } });
-	assert(near(chanceWith(boom, { enabled: true, weight: 0.2 }), base), '取词抛错时退回不加分，不把整条消息打挂');
-	const junk = mk({ recentKeywords: () => '猫' });
-	assert(near(chanceWith(junk, { enabled: true, weight: 0.2 }), base), '返回不是数组就当没有');
-	const empty = mk({ recentKeywords: () => ['', '  '] });
-	assert(near(chanceWith(empty, { enabled: true, weight: 0.2 }), base), '空词不算命中');
-	console.log(`  ✓ 真网关接线：关 ${base} / 开 ${on}；取词抛错、非数组、空词都不影响`);
+	// 坏数据：不能把分数搞坏（这条在每条群消息上都跑，抛一次就是整条不回）
+	for (const bad of ['不是 JSON', '"猫"', '[null, 3]', '[]']) {
+		setKv(db, 'bili.search.recent', bad);
+		const v = chanceWith({ enabled: true, weight: 0.2 });
+		assert(Number.isFinite(v) && v >= 0 && v <= 1, `坏数据（${bad}）不能把分数搞坏：${v}`);
+	}
+
+	// 空词跳过，真词仍然命中
+	setKv(db, 'bili.search.recent', JSON.stringify(['', '  ', '猫']));
+	assert(near(chanceWith({ enabled: true, weight: 0.2 }), off + 0.2), '空词跳过，真词仍然命中');
+
+	// 口径：最多 5 个
+	setKv(db, 'bili.search.recent', JSON.stringify(['a', 'b', 'c', 'd', 'e', 'f']));
+	assert.equal(recentSearchKeywords(db).length, 5, '最多 5 个');
+	assert.equal(gw.interestWords().length, 5, '网关用的是同一份口径');
+	assert.equal(getKv(db, 'bili.search.recent', '').includes('a'), true, '数据本来就在 kv 里（不是某个类的实例状态）');
+	console.log(`  ✓ 真网关接线（真 kv）：关 ${off} / 开 ${on}；坏数据、空词、超长都按预期`);
 }
 
-// ── ⑤ 面板保存体必须带上 interest（否则点开关存进去还是 false）──
+// ── ⑤ 读词不依赖类的实例：BiliBrowser 与 BiliChannel 现在都能用同一个纯函数 ──
+// 这条钉的是这一轮的真教训：网关手里的 `bili` 是 BiliChannel，没有 recentKeywords。
+{
+	const proto = BiliBrowser.prototype;
+	assert.equal(typeof proto.recentKeywords, 'function', 'BiliBrowser 仍保留 recentKeywords（提词那边在用）');
+	assert.equal(typeof BiliChannel.prototype.recentKeywords, 'undefined', 'BiliChannel 本来就没有这个方法 —— 所以不能再依赖实例');
+	console.log('  ✓ 读词走纯函数：BiliBrowser / 网关共用同一口径，不依赖哪个类的实例');
+}
+
+// ── ⑥ 面板保存体必须带上 interest（否则点开关存进去还是 false）──
 {
 	const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
 	let factory;

@@ -1,0 +1,66 @@
+name: 报个问题
+description: 用着不对劲、报错、或者行为跟预期不一样
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前先看一眼 README 的「常见问题」。**别忘了打码**：QQ 号、uid、token、cookie、API key 都不要贴上来（仓库有脱敏检查，带凭据的 issue 会被拦）。
+        安全问题请走 [私有报告](https://github.com/Britneycode/dsh-fish-soul/security/advisories/new)，不要开公开 issue。
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: package.json 里的 version，或设置页「关于」那一行
+      placeholder: 0.19.21
+    validations:
+      required: true
+
+  - type: input
+    id: host-version
+    attributes:
+      label: DSH 宿主版本
+      placeholder: 0.2.2-rc.1
+
+  - type: dropdown
+    id: channel
+    attributes:
+      label: 哪条通道
+      description: 出问题的是哪边
+      options:
+        - QQ
+        - B站私信
+        - 抖音私信
+        - DSH 桌面会话
+        - 设置页 / 面板
+        - 不确定 / 多处都有
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 你看到的现象。有截图更好（记得打码）
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你期望是什么
+      description: 对照着说，越具体越好
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 关键日志
+      description: 设置页「动态」里那几条，或者宿主控制台里的报错。**贴之前打码**
+      render: text
+
+  - type: input
+    id: last-known-good
+    attributes:
+      label: 上一个正常工作的版本（如果记得）
+      placeholder: 0.19.18

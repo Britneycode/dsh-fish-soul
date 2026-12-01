@@ -89,4 +89,40 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	console.log('✓ ⑤ 含 = 的 cookie 不崩（解析容错）');
 }
 
+// ⑥ 生产入口接线：BiliBrowser 默认必须创建真 BiliPlayback，且能读切片后的 bili 配置
+{
+	const { BiliBrowser } = await import('../lib/browse.js');
+	const config = { browse: { playback: { enabled: true, rate: 4, maxMinutes: 7, port: 9333 } } };
+	const browser = new BiliBrowser({
+		db: {}, clock: {}, client: {}, getConfig: () => config,
+		callLlm: async () => null, persona: () => ({})
+	});
+	assert.ok(browser.playback instanceof BiliPlayback, '⑥生产不传 playback 时必须创建真实现');
+	assert.deepEqual(browser.playback.cfg(), config.browse.playback, '⑥切片配置里的 rate/maxMinutes/port 不能丢');
+	browser.playback.ensureBrowser = async () => { throw new Error('测试不启浏览器'); };
+	const h = browser.playback.start('BV1xx411c7mD', { duration: 400 });
+	assert.equal(h.seconds, 100, '⑥400s@4x 应播 100 秒');
+	await h.done;
+	console.log('✓ ⑥ 生产接线：默认真实现 + 切片配置原样生效');
+}
+
+// ⑦ CDP 断连与超时：所有 pending 都必须 settle，不能永久挂起
+{
+	const { Cdp } = await import('../lib/bili-playback.js');
+	const listeners = new Map();
+	const ws = {
+		addEventListener: (type, fn) => listeners.set(type, fn),
+		send: () => {},
+		close: () => {}
+	};
+	const cdp = new Cdp(ws);
+	const timed = cdp.send('Runtime.evaluate', {}, 'session', { timeoutMs: 20 });
+	await assert.rejects(timed, /超过|超时|timeout/i, '⑦无响应时必须按超时 reject');
+	assert.equal(cdp.pending.size, 0, '⑦超时后要清掉 pending，不能泄漏');
+	const closed = cdp.send('Target.getTargets');
+	listeners.get('close')();
+	await assert.rejects(closed, /关闭|断开|close/i, '⑦浏览器关闭时 pending 必须 reject');
+	console.log('✓ ⑦ CDP close/error/超时都会拒绝并清理 pending');
+}
+
 console.log('\nbili-playback ok');

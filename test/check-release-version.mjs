@@ -22,6 +22,7 @@ const root = join(import.meta.dirname, '..');
 
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const pkgVer = pkg.version;
+assert.ok(!/\bv\d+\.\d+\.\d+\b/.test(pkg.description ?? ''), 'package.json 的 description 不许再硬编码版本号，避免 npm 展示过期版本');
 
 const cl = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
 const clMatch = cl.match(/^- v(\d+\.\d+\.\d+)：/m);

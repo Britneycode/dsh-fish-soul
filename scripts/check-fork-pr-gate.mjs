@@ -29,14 +29,49 @@ import { pathToFileURL } from 'node:url';
 
 const exec = promisify(execFile);
 
+/** 从 PR diff 还原变更测试的 head 源码，不能读本地旧版本。 */
+export function changedTestSources(diff) {
+	const out = {};
+	const parts = String(diff ?? '').split(/^diff --git /m).slice(1);
+	for (const part of parts) {
+		const path = part.match(/^a\/(.+?) b\//)?.[1] ?? '';
+		if (!/^test\/.+\.mjs$/.test(path)) continue;
+		const base = (() => {
+			try { return readFileSync(join(import.meta.dirname, '..', path), 'utf8').split('\n'); }
+			catch { return []; }
+		})();
+		const source = [];
+		let cursor = 0; // 本地 base 里读过多少行（多 hunk 只补间隙，不重复拼前面的内容）
+		let hunk = false;
+		for (const line of part.split('\n')) {
+			const m = line.match(/^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/);
+			if (m) {
+				const start = Number(m[1]) - 1;
+				source.push(...base.slice(cursor, start));
+				cursor = start;
+				hunk = true;
+				continue;
+			}
+			if (!hunk || line.startsWith('diff --git ')) continue;
+			if (line.startsWith('+')) source.push(line.slice(1));
+			else if (line.startsWith(' ')) { source.push(line.slice(1)); cursor += 1; }
+			else if (line.startsWith('-')) cursor += 1;
+		}
+		source.push(...base.slice(cursor));
+		out[path] = source.join('\n');
+	}
+	return out;
+}
+
 /**
  * 门槛判定（纯函数，可测）。
  * @param {{ isCrossRepository?: boolean, headRefOid?: string, headRepositoryOwner?: {login: string}, files?: Array<{path: string, additions?: number, deletions?: number}> }} meta PR 元信息（gh pr view --json 的形状）
  * @param {Array<{name?: string, status?: string, conclusion?: string}>} rollup statusCheckRollup 的形状
  * @param {string} testChain package.json 的 scripts.test（test 链）
+ * @param {Record<string, string>} [testSources] PR head 上变更测试的源码，用于确认覆盖了被改模块
  * @returns {{ code: number, report: string }}
  */
-export function gateDecision(meta, rollup, testChain) {
+export function gateDecision(meta, rollup, testChain, testSources = {}) {
 	const lines = [];
 	const isFork = meta?.isCrossRepository === true;
 	if (!isFork) {
@@ -73,6 +108,21 @@ export function gateDecision(meta, rollup, testChain) {
 	}
 	lines.push(`✓ ③ 代码文件 ${codeFiles.length} 个 / 测试文件 ${testFiles.length} 个${codeFiles.length > 0 ? '（带了测试）' : ''}`);
 
+	// ③b 改了 lib/ 时，至少一个测试必须真实引用被改模块（与 test-related.mjs 同判据）。
+	// 只数 test/*.mjs 文件名，改一个无关门控测试就能给任意生产改动放行。
+	const libFiles = codeFiles.filter((f) => f.path.startsWith('lib/'));
+	const testSource = Object.values(testSources).join('\n');
+	const uncovered = libFiles.filter((f) => {
+		const escaped = f.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		return !new RegExp(`['"\`][^'"\`]*${escaped}['"\`]`).test(testSource);
+	});
+	if (uncovered.length > 0) {
+		return {
+			code: 1,
+			report: `✗ 测试文件没有引用这些被改模块（改无关测试不算覆盖）：\n${uncovered.map((f) => `  ${f.path}`).join('\n')}`,
+		};
+	}
+
 	// ④ 新测试必须登记进 test 链
 	if (testFiles.length > 0) {
 		const unregistered = testFiles.filter((f) => !testChain.includes(`test/${f.path.replace(/^test\//, '')}`));
@@ -97,9 +147,11 @@ async function main() {
 	}
 	let meta;
 	let rollup = [];
+	let diff = '';
 	try {
 		meta = JSON.parse((await exec('gh', ['pr', 'view', pr, '--json', 'isCrossRepository,headRefOid,headRepositoryOwner,baseRefOid,files'], { maxBuffer: 16 * 1024 * 1024 })).stdout);
 		rollup = JSON.parse((await exec('gh', ['pr', 'view', pr, '--json', 'statusCheckRollup'], { maxBuffer: 16 * 1024 * 1024 })).stdout).statusCheckRollup ?? [];
+		diff = (await exec('gh', ['pr', 'diff', pr], { maxBuffer: 32 * 1024 * 1024 })).stdout;
 	} catch (error) {
 		console.error(`✗ gh 命令失败：${String(error.message).split('\n')[0]}（先修通道再审，别裸审 fork PR）`);
 		process.exit(1);
@@ -108,7 +160,8 @@ async function main() {
 		console.log(`PR #${pr}：fork 自 ${meta.headRepositoryOwner?.login}，head ${String(meta.headRefOid ?? '').slice(0, 7)}`);
 	}
 	const chain = String(JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')).scripts.test ?? '');
-	const { code, report } = gateDecision(meta, rollup, chain);
+	const testSources = changedTestSources(diff);
+	const { code, report } = gateDecision(meta, rollup, chain, testSources);
 	if (code === 0 && meta.isCrossRepository === true) console.log('fork-PR 审查门槛全过，可以进入人工审查。');
 	console.log(report);
 	process.exit(code);

@@ -166,28 +166,36 @@ export function schemaUiViolations({ addedKeys, clientSources }) {
 export function formatOnlyHunks(fullDiff, _ignoreWsDiff) {
 	// 判据（比 `git diff -w` 强）：逐 hunk 把「删掉的行」和「新增的行」分别拼接、
 	//   去掉**所有空白字符（含换行 / tab / 空格）**后比对。
-	//   完全相等 = 纯格式；字符多重集相等（内容一样只是重排）= 疑似格式噪音。
+	//   完全相等 = 纯格式；token 集合相等（内容一样只是重排）= 疑似格式噪音。
+	//   比较 token 而不是字符多重集：ab→ba 的字符相同，但标识符已经变了。
 	//   为什么不用 `git diff -w`：它只忽略空白**字符**，不忽略「换行插入/删除」
 	//   和「标识符重排序」—— #250 的 import 重排（单行 → 多行 + 排序）`-w` 消不掉。
 	const strip = (s) => s.replace(/\s+/g, '');
-	const multiset = (s) => [...strip(s)].sort().join('');
+	const tokens = (s) => JSON.stringify(strip(s).match(/[A-Za-z_$][\w$]*|\d+|[^\sA-Za-z0-9_$]/g) ?? []);
+	const tokenMultiset = (s) => JSON.stringify(JSON.parse(tokens(s)).sort());
 	const out = [];
 	let file = '';
 	let minus = [];
 	let plus = [];
 	let hunkLines = 0;
+	let location = '';
 	const flush = () => {
 		if (hunkLines === 0) return;
 		const a = minus.join('\n');
 		const b = plus.join('\n');
-		if (strip(a) === strip(b)) out.push(`${file}：1 个 hunk 是纯格式改动（只动了空白/换行），建议从功能 PR 里摘出去`);
-		else if (multiset(a) === multiset(b) && a !== b) out.push(`${file}：1 个 hunk 疑似格式噪音（内容一样只是重排/重排缩进），建议从功能 PR 里摘出去`);
-		hunkLines = 0; minus = []; plus = [];
+		if (strip(a) === strip(b)) out.push(`${file}:${location} 是纯格式改动（只动了空白/换行），建议从功能 PR 里摘出去`);
+		else if (tokenMultiset(a) === tokenMultiset(b) && a !== b) out.push(`${file}:${location} 疑似格式噪音（token 一样只是重排/缩进），建议从功能 PR 里摘出去`);
+		hunkLines = 0; minus = []; plus = []; location = '';
 	};
 	for (const line of fullDiff.split('\n')) {
 		const m = line.match(/^diff --git a\/(.+?) b\//);
 		if (m) { flush(); file = m[1]; continue; }
-		if (line.startsWith('@@')) { flush(); hunkLines = 1; continue; }
+		if (line.startsWith('@@')) {
+			flush();
+			hunkLines = 1;
+			location = line.match(/@@ -\d+(?:,\d+)? \+(\d+)/)?.[1] ?? '?';
+			continue;
+		}
 		if (hunkLines === 0) continue;
 		if (line.startsWith('---') || line.startsWith('+++')) continue;
 		if (line.startsWith('-')) minus.push(line.slice(1));

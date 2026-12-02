@@ -20,10 +20,10 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 // ② userDataDir：配置优先；空则落到 $DSH_HOME/fish-soul/bili-playback
 {
 	const custom = 'D:/tmp/my-profile';
-	const p1 = new BiliPlayback({ getConfig: () => ({ bili: { browse: { playback: { userDataDir: custom } } } }), client: {}, homedirOverride: 'C:/fake-home' });
+	const p1 = new BiliPlayback({ getConfig: () => ({ browse: { playback: { userDataDir: custom } } }), client: {}, homedirOverride: 'C:/fake-home' });
 	assert.equal(p1.userDataDir(), custom, '②配置的 userDataDir 优先');
 
-	const p2 = new BiliPlayback({ getConfig: () => ({ bili: { browse: { playback: {} } } }), client: {}, homedirOverride: 'C:/fake-home' });
+	const p2 = new BiliPlayback({ getConfig: () => ({ browse: { playback: {} } }), client: {}, homedirOverride: 'C:/fake-home' });
 	const d = p2.userDataDir().replace(/\\/g, '/');
 	assert.ok(d.includes('fish-soul/bili-playback'), `②空配置落到默认目录，实际：${d}`);
 	assert.ok(d.startsWith('C:/fake-home'), `②默认目录挂在 DSH_HOME 下，实际：${d}`);
@@ -34,7 +34,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 {
 	const msgs = [];
 	const p = new BiliPlayback({
-		getConfig: () => ({ bili: { browse: { playback: { enabled: true, rate: 2, maxMinutes: 10 } } } }),
+		getConfig: () => ({ browse: { playback: { enabled: true, rate: 2, maxMinutes: 10 } } }),
 		client: { cookieHeader: () => '' },
 		log: (l, m) => msgs.push(m),
 	});
@@ -61,7 +61,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	for (const enabled of [false, undefined]) {
 		started = 0;
 		const cfg = enabled === undefined ? {} : { enabled };
-		const pb = { getConfig: () => ({ bili: { browse: { playback: cfg } } }), client: {} };
+		const pb = { getConfig: () => ({ browse: { playback: cfg } }), client: {} };
 		const p = new BiliPlayback(pb);
 		// BiliBrowser 的判定：cfg().playback.enabled === true 才用
 		const wouldStart = p.cfg()?.enabled === true;
@@ -69,7 +69,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	}
 	// 开的时候会启动
 	{
-		const p = new BiliPlayback({ getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }), client: {} });
+		const p = new BiliPlayback({ getConfig: () => ({ browse: { playback: { enabled: true } } }), client: {} });
 		assert.equal(p.cfg().enabled, true, '④enabled=true 时开关打开');
 	}
 	console.log('✓ ④ playback.enabled 是唯一开关，关着不启动');
@@ -82,7 +82,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	// 用 BiliPlayback 实例 + 注入的 client 观察（通过 _debugCookiePairs 暴露不存在，
 	// 所以改测「UI 侧保存的 playback 对象形状」这一条更有价值）。
 	// 改为：验证 start() 在 cookie 为空时也能安全跑（不会因 cookie 解析崩）。
-	const p = new BiliPlayback({ getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }), client: { cookieHeader: () => 'a=b=c; d=e' } });
+	const p = new BiliPlayback({ getConfig: () => ({ browse: { playback: { enabled: true } } }), client: { cookieHeader: () => 'a=b=c; d=e' } });
 	p.ensureBrowser = async () => { throw new Error('不启浏览器'); };
 	const h = p.start('BV1xx411c7mD', { duration: 60 });
 	await h.done;
@@ -156,7 +156,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	try {
 		const p = new BiliPlayback({
 			// 旧配置：文件里已经写着 port: 9222（老 schema 会回写这个键）
-			getConfig: () => ({ bili: { browse: { playback: { enabled: true, port: 9222 } } } }),
+			getConfig: () => ({ browse: { playback: { enabled: true, port: 9222 } } }),
 			client: { cookieHeader: () => '' },
 			homedirOverride: home,
 			spawnImpl: (exe, args) => {
@@ -230,7 +230,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 		let spawned = 0;
 		try {
 			const p = new BiliPlayback({
-				getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+				getConfig: () => ({ browse: { playback: { enabled: true } } }),
 				client: {},
 				homedirOverride: home,
 				spawnImpl: () => { spawned += 1; return { unref() {} }; },
@@ -262,7 +262,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	const calls = [];
 	try {
 		const p = new BiliPlayback({
-			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			getConfig: () => ({ browse: { playback: { enabled: true } } }),
 			client: {},
 			homedirOverride: home,
 			spawnImpl: (exe, args) => { calls.push(args); return { unref() {}, once() {} }; },
@@ -293,7 +293,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	const home = mkdtempSync(join(tmpdir(), 'bili-pb-exit-'));
 	try {
 		const p = new BiliPlayback({
-			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			getConfig: () => ({ browse: { playback: { enabled: true } } }),
 			client: {},
 			homedirOverride: home,
 			spawnImpl: () => {
@@ -325,7 +325,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	let dir = '';
 	try {
 		const p = new BiliPlayback({
-			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			getConfig: () => ({ browse: { playback: { enabled: true } } }),
 			client: {},
 			homedirOverride: home,
 			spawnImpl: () => {
@@ -357,7 +357,7 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	const home = mkdtempSync(join(tmpdir(), 'bili-pb-poll-'));
 	try {
 		const p = new BiliPlayback({
-			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			getConfig: () => ({ browse: { playback: { enabled: true } } }),
 			client: {},
 			homedirOverride: home,
 			spawnImpl: () => {

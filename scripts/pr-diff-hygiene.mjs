@@ -33,10 +33,9 @@ const root = join(import.meta.dirname, '..');
 
 /** 刻意不给 UI 的 schema 键（内部状态 / 只读派生 / 高级调参），登记时必须写理由。 */
 export const SCHEMA_UI_ALLOWLIST = new Map([
-	// B站真播留痕（#250）：浏览器怎么起、放哪、端口多少是本机环境细节，
+	// B站真播留痕（#250）：浏览器怎么起、放哪是本机环境细节，
 	// 暴露到设置页只会让普通用户配错。开关/倍速/时长上限都已经有 UI 了。
 	['bili.browse.playback.seconds', '拿不到视频时长时的兜底秒数；有「一条最多占多久」就够了'],
-	['bili.browse.playback.port', 'CDP 调试端口（默认 9222，和抖音的 47890 分开）；本机环境细节'],
 	['bili.browse.playback.browserKind', '用哪个浏览器（空=自动挑 Edge 优先）；本机环境细节'],
 	['bili.browse.playback.customPath', '手填浏览器可执行文件路径；只在自动挑不到时需要'],
 	['bili.browse.playback.userDataDir', '播放用浏览器的 profile 目录；空=默认位置就够'],

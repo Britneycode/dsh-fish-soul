@@ -283,8 +283,8 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	}
 }
 
-// ⑭ 子进程秒退 = profile 被别的浏览器占着：必须立刻说清楚，不能干等 15 秒
-//    （老版本那批固定端口 9222 的实例最容易撞这个；不盯 exit 就只能等到超时，什么线索都没有）
+// ⑭ 子进程秒退 **且** 端口一直没出现 ⇒ 才判失败，并把 exit 当根因报出来
+//    （老版本那批固定端口 9222 的实例最容易撞这个）
 {
 	const { mkdtempSync, rmSync } = await import('node:fs');
 	const { tmpdir } = await import('node:os');
@@ -299,23 +299,57 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 			spawnImpl: () => {
 				const child = new EventEmitter();
 				child.unref = () => {};
-				setTimeout(() => child.emit('exit', 21, null), 120); // Chrome 遇到被占的 profile 就是这样
+				setTimeout(() => child.emit('exit', 21, null), 60);
 				return child;
 			},
 		});
 		p.browserPath = 'C:/fake/browser.exe';
+		p.cdpReadyTimeoutMs = 600; // 只验证「超时后用 exit 当根因」，不等真 15 秒
 		p.cdpVersion = async () => { throw new Error('没起来'); };
-		const t0 = Date.now();
-		await assert.rejects(p.ensureBrowser(), /profile 正被另一个浏览器占用/, '⑭秒退要报出根因');
-		const spent = Date.now() - t0;
-		assert.ok(spent < 2000, `⑭秒退不能干等（15s 上限），实际用了 ${spent}ms`);
-		console.log('✓ ⑭ 子进程秒退 → 立刻报「profile 被占用」');
+		await assert.rejects(p.ensureBrowser(), /profile 正被另一个浏览器占用/, '⑭超时后要用 exit 报出根因');
+		console.log('✓ ⑭ 秒退 + 端口一直不来 → 超时后用 exit 当根因');
 	} finally {
 		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
 	}
 }
 
-// ⑮ 起完之后的轮询也要自证：端口可能在我们起完后被抢走，不能「谁的端点都收」
+// ⑮ 秒退 ≠ 失败（Edge 158 的真行为，2026-12-02 真机跑出来的）：
+//    启动器进程 code=0 早退，浏览器本体由常驻 watchdog 拉起，稍后才自己写好端点记录。
+//    第一版「一看到 exit 就 throw」直接把真机能播挡死 —— 和 browser-launch-early-exit.mjs 同一个坑。
+{
+	const { mkdtempSync, writeFileSync: write, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const { EventEmitter } = await import('node:events');
+	const home = mkdtempSync(join(tmpdir(), 'bili-pb-early-exit-'));
+	let dir = '';
+	try {
+		const p = new BiliPlayback({
+			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			client: {},
+			homedirOverride: home,
+			spawnImpl: () => {
+				const child = new EventEmitter();
+				child.unref = () => {};
+				// 启动器 ~110ms 就退（真机实测），浏览器本体稍后才把记录写出来
+				setTimeout(() => child.emit('exit', 0, null), 30);
+				setTimeout(() => write(join(dir, 'DevToolsActivePort'), '8123\n/devtools/browser/ours-8123\n'), 700);
+				return child;
+			},
+		});
+		p.browserPath = 'C:/fake/browser.exe';
+		p.cdpReadyTimeoutMs = 5000;
+		p.cdpVersion = async (port) => ({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/ours-${port}` });
+		dir = p.userDataDir();
+		const wsUrl = await p.ensureBrowser();
+		assert.equal(wsUrl, 'ws://127.0.0.1:8123/devtools/browser/ours-8123', '⑮启动器早退但浏览器起来了 ⇒ 必须成功');
+		console.log('✓ ⑮ 启动器早退 ≠ 失败（Edge 158 的真行为）');
+	} finally {
+		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
+	}
+}
+
+// ⑯ 起完之后的轮询也要自证：端口可能在我们起完后被抢走，不能「谁的端点都收」
 {
 	const { mkdtempSync, writeFileSync: write, rmSync } = await import('node:fs');
 	const { tmpdir } = await import('node:os');
@@ -335,8 +369,8 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 		p.browserPath = 'C:/fake/browser.exe';
 		p.cdpReadyTimeoutMs = 400;
 		p.cdpVersion = async (port) => ({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stranger` });
-		await assert.rejects(p.ensureBrowser(), /没开 CDP 端口/, '⑮端点对不上记录就不能返回，只能等到超时');
-		console.log('✓ ⑮ 轮询拿到的端点同样要自证归属');
+		await assert.rejects(p.ensureBrowser(), /没开 CDP 端口/, '⑯端点对不上记录就不能返回，只能等到超时');
+		console.log('✓ ⑯ 轮询拿到的端点同样要自证归属');
 	} finally {
 		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
 	}

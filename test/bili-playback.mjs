@@ -145,40 +145,200 @@ import { BiliPlayback } from '../lib/bili-playback.js';
 	console.log('✓ ⑧ 启动参数把窗口丢在屏幕外，端口 / profile / 三件套齐全');
 }
 
-// ⑨ 接线：ensureBrowser 起进程时用的必须是 ⑧ 那份参数
+// ⑨ 接线：ensureBrowser 起进程时用的必须是 ⑧ 那份参数（端口一律自动，旧配置里的 port 不再生效）
 //    （只测 playbackBrowserArgs 的返回值，把这行改回内联数组也照样绿 —— 本项目的老坑）
 {
-	const { mkdtempSync, rmSync } = await import('node:fs');
+	const { mkdtempSync, writeFileSync: write, rmSync } = await import('node:fs');
 	const { tmpdir } = await import('node:os');
 	const { join } = await import('node:path');
 	const home = mkdtempSync(join(tmpdir(), 'bili-pb-spawn-'));
 	const calls = [];
 	try {
 		const p = new BiliPlayback({
-			getConfig: () => ({ bili: { browse: { playback: { enabled: true, port: 9555 } } } }),
+			// 旧配置：文件里已经写着 port: 9222（老 schema 会回写这个键）
+			getConfig: () => ({ bili: { browse: { playback: { enabled: true, port: 9222 } } } }),
 			client: { cookieHeader: () => '' },
 			homedirOverride: home,
-			spawnImpl: (exe, args) => { calls.push({ exe, args }); return { unref() {} }; },
+			spawnImpl: (exe, args) => {
+				calls.push({ exe, args });
+				// 模拟浏览器起来之后自己写下端点记录（真机上就是它写的）
+				write(join(p.userDataDir(), 'DevToolsActivePort'), '9555\n/devtools/browser/x\n');
+				return { unref() {}, once() {} };
+			},
 		});
 		p.browserPath = 'C:/fake/browser.exe'; // 不打真磁盘探测
-		// 第一次探端口失败（= 还没起来，走 launch 分支），起完再成功
-		let probed = 0;
-		p.cdpVersion = async () => {
-			probed += 1;
-			if (probed === 1) throw new Error('还没起来');
-			return { webSocketDebuggerUrl: 'ws://127.0.0.1:9555/devtools/browser/x' };
-		};
+		p.cdpVersion = async (port) => ({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/x` });
 
-		const wsUrl = await p.ensureBrowser(9555);
-		assert.equal(wsUrl, 'ws://127.0.0.1:9555/devtools/browser/x');
+		const wsUrl = await p.ensureBrowser();
+		assert.equal(wsUrl, 'ws://127.0.0.1:9555/devtools/browser/x', '⑨按 profile 记录里的端口拿到端点');
 		assert.equal(calls.length, 1, '⑨应该只起一个进程');
 		assert.equal(calls[0].exe, 'C:/fake/browser.exe', '⑨用 resolveBrowser 挑出来的 exe');
-		const expected = (await import('../lib/bili-playback.js')).playbackBrowserArgs(9555, p.userDataDir());
-		assert.deepEqual(calls[0].args, expected, '⑨起的进程参数必须就是 playbackBrowserArgs 那一份');
+		const expected = (await import('../lib/bili-playback.js')).playbackBrowserArgs(0, p.userDataDir());
+		assert.deepEqual(calls[0].args, expected, '⑨起的进程参数必须就是 playbackBrowserArgs(0) 那一份');
+		assert.ok(!calls[0].args.includes('--remote-debugging-port=9222'), '⑨旧配置里的固定端口不能再被用上');
 		assert.ok(calls[0].args.some((a) => a.startsWith('--window-position=')), '⑨接线后窗口确实在屏幕外');
-		console.log('✓ ⑨ 接线：ensureBrowser 起进程用的就是 playbackBrowserArgs');
+		console.log('✓ ⑨ 接线：起进程用 playbackBrowserArgs（端口一律自动，旧配置的 port 被忽略）');
 	} finally {
 		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放，留给下一轮 */ }
+	}
+}
+
+// ⑩ profile 里的端点记录：两行（端口 + ws 路径），坏了就当没有
+{
+	const { mkdtempSync, writeFileSync: write, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const { readDevToolsRecord } = await import('../lib/bili-playback.js');
+	const dir = mkdtempSync(join(tmpdir(), 'bili-pb-record-'));
+	try {
+		assert.deepEqual(readDevToolsRecord(dir), { port: 0, path: '' }, '⑩还没起过 ⇒ 空记录，不是错误');
+		write(join(dir, 'DevToolsActivePort'), '54321\n/devtools/browser/abc-123\n');
+		assert.deepEqual(readDevToolsRecord(dir), { port: 54321, path: '/devtools/browser/abc-123' }, '⑩端口与 ws 路径都要读出来');
+		write(join(dir, 'DevToolsActivePort'), 'not-a-port\nx\n');
+		assert.deepEqual(readDevToolsRecord(dir), { port: 0, path: '' }, '⑩端口不是数字 ⇒ 空记录（不能拿 NaN 去 fetch）');
+		write(join(dir, 'DevToolsActivePort'), '54321\n');
+		assert.deepEqual(readDevToolsRecord(dir), { port: 0, path: '' }, '⑩只有端口没有 ws 路径 ⇒ 空记录（没法自证）');
+		console.log('✓ ⑩ DevToolsActivePort：端口 + ws 路径，缺一半就退空记录');
+	} finally {
+		try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
+	}
+}
+
+// ⑪ 自证判据：端点必须与记录同端口 + 同 ws 路径（uuid 不同就是别人的实例）
+{
+	const { recordMatchesEndpoint } = await import('../lib/bili-playback.js');
+	const record = { port: 54321, path: '/devtools/browser/abc-123' };
+	const at = (port, path) => ({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}${path}` });
+	assert.equal(recordMatchesEndpoint(record, at(54321, '/devtools/browser/abc-123')), true, '⑪端口 + 路径都对 ⇒ 认');
+	assert.equal(recordMatchesEndpoint(record, at(54321, '/devtools/browser/ffff-000')), false, '⑪同端口不同 uuid ⇒ 别人的实例');
+	assert.equal(recordMatchesEndpoint(record, at(9999, '/devtools/browser/abc-123')), false, '⑪同 uuid 不同端口 ⇒ 不认');
+	assert.equal(recordMatchesEndpoint({ port: 0, path: '' }, at(54321, '/devtools/browser/abc-123')), false, '⑪没有记录 ⇒ 一律不认');
+	assert.equal(recordMatchesEndpoint(record, {}), false, '⑪端点没给 ws 地址 ⇒ 不认');
+	assert.equal(recordMatchesEndpoint(record, { webSocketDebuggerUrl: '不是个 URL' }), false, '⑪地址解析不了 ⇒ 不认');
+	console.log('✓ ⑪ 自证判据：同端口 + 同 ws 路径才算自己的');
+}
+
+// ⑫ 接线（正向）：按 profile 记录去找实例并复用，不再起进程 —— 换两个不同端口各跑一遍，
+//    防「把端口写死成常量」的假绿（记录端口是唯一来源）
+{
+	const { mkdtempSync, mkdirSync, writeFileSync: write, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	for (const port of [7311, 7312]) {
+		const home = mkdtempSync(join(tmpdir(), `bili-pb-own-${port}-`));
+		const probed = [];
+		let spawned = 0;
+		try {
+			const p = new BiliPlayback({
+				getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+				client: {},
+				homedirOverride: home,
+				spawnImpl: () => { spawned += 1; return { unref() {} }; },
+			});
+			const dir = p.userDataDir();
+			mkdirSync(dir, { recursive: true });
+			write(join(dir, 'DevToolsActivePort'), `${port}\n/devtools/browser/ours-${port}\n`);
+			p.cdpVersion = async (asked) => {
+				probed.push(asked);
+				return { webSocketDebuggerUrl: `ws://127.0.0.1:${asked}/devtools/browser/ours-${port}` };
+			};
+			const wsUrl = await p.ensureBrowser();
+			assert.deepEqual(probed, [port], `⑫必须按 profile 记录去探端口（记录 ${port}），实际探了 ${JSON.stringify(probed)}`);
+			assert.equal(wsUrl, `ws://127.0.0.1:${port}/devtools/browser/ours-${port}`, '⑫对得上就复用');
+			assert.equal(spawned, 0, '⑫复用了就不能再起一个进程');
+		} finally {
+			try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
+		}
+	}
+	console.log('✓ ⑫ 按 profile 记录找到自己的实例并复用（端口来自记录，不是常量）');
+}
+
+// ⑬ 接线（反向）：端口的实例对不上记录 ⇒ 不复用，改用自动端口起自己的（#258 的正题）
+{
+	const { mkdtempSync, mkdirSync, writeFileSync: write, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const home = mkdtempSync(join(tmpdir(), 'bili-pb-foreign-'));
+	const calls = [];
+	try {
+		const p = new BiliPlayback({
+			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			client: {},
+			homedirOverride: home,
+			spawnImpl: (exe, args) => { calls.push(args); return { unref() {}, once() {} }; },
+		});
+		p.browserPath = 'C:/fake/browser.exe';
+		p.cdpReadyTimeoutMs = 300; // 只看「有没有起进程 + 用哪个端口」，不真等 15 秒
+		const dir = p.userDataDir();
+		mkdirSync(dir, { recursive: true });
+		// 记录是旧的（我们的浏览器早退了），端口现在被别人占着
+		write(join(dir, 'DevToolsActivePort'), '7777\n/devtools/browser/ours-7777\n');
+		p.cdpVersion = async () => ({ webSocketDebuggerUrl: 'ws://127.0.0.1:7777/devtools/browser/stranger' });
+		await assert.rejects(p.ensureBrowser(), /没开 CDP 端口/, '⑬起来之后等不到 CDP 才结束');
+		assert.equal(calls.length, 1, '⑬对不上记录就不能复用，必须起自己的');
+		assert.ok(calls[0].includes('--remote-debugging-port=0'), `⑬起自己的要用自动端口，实际：${calls[0].join(' ')}`);
+		console.log('✓ ⑬ 对不上记录的实例不复用，改用自动端口起自己的');
+	} finally {
+		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
+	}
+}
+
+// ⑭ 子进程秒退 = profile 被别的浏览器占着：必须立刻说清楚，不能干等 15 秒
+//    （老版本那批固定端口 9222 的实例最容易撞这个；不盯 exit 就只能等到超时，什么线索都没有）
+{
+	const { mkdtempSync, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const { EventEmitter } = await import('node:events');
+	const home = mkdtempSync(join(tmpdir(), 'bili-pb-exit-'));
+	try {
+		const p = new BiliPlayback({
+			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			client: {},
+			homedirOverride: home,
+			spawnImpl: () => {
+				const child = new EventEmitter();
+				child.unref = () => {};
+				setTimeout(() => child.emit('exit', 21, null), 120); // Chrome 遇到被占的 profile 就是这样
+				return child;
+			},
+		});
+		p.browserPath = 'C:/fake/browser.exe';
+		p.cdpVersion = async () => { throw new Error('没起来'); };
+		const t0 = Date.now();
+		await assert.rejects(p.ensureBrowser(), /profile 正被另一个浏览器占用/, '⑭秒退要报出根因');
+		const spent = Date.now() - t0;
+		assert.ok(spent < 2000, `⑭秒退不能干等（15s 上限），实际用了 ${spent}ms`);
+		console.log('✓ ⑭ 子进程秒退 → 立刻报「profile 被占用」');
+	} finally {
+		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
+	}
+}
+
+// ⑮ 起完之后的轮询也要自证：端口可能在我们起完后被抢走，不能「谁的端点都收」
+{
+	const { mkdtempSync, writeFileSync: write, rmSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const home = mkdtempSync(join(tmpdir(), 'bili-pb-poll-'));
+	try {
+		const p = new BiliPlayback({
+			getConfig: () => ({ bili: { browse: { playback: { enabled: true } } } }),
+			client: {},
+			homedirOverride: home,
+			spawnImpl: () => {
+				// 我们起的浏览器「写」了一条记录，但端口答上来的是另一个实例（uuid 不同）
+				write(join(p.userDataDir(), 'DevToolsActivePort'), '7000\n/devtools/browser/ours-7000\n');
+				return { unref() {}, once() {} };
+			},
+		});
+		p.browserPath = 'C:/fake/browser.exe';
+		p.cdpReadyTimeoutMs = 400;
+		p.cdpVersion = async (port) => ({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stranger` });
+		await assert.rejects(p.ensureBrowser(), /没开 CDP 端口/, '⑮端点对不上记录就不能返回，只能等到超时');
+		console.log('✓ ⑮ 轮询拿到的端点同样要自证归属');
+	} finally {
+		try { rmSync(home, { recursive: true, force: true }); } catch { /* Windows 句柄没放 */ }
 	}
 }
 

@@ -116,13 +116,17 @@ test('⑤ 全新安装（两边都空）→ 在新位置起，不报错', async 
 });
 
 test('⑥ checkDataDir：拒绝相对路径与互相嵌套，放行正常路径', () => {
-	const cur = resolve('D:/fish-soul-data');
+	// ⚠️ 这里**不能写死盘符**：`resolve('D:/x')` 在 Linux（CI）上会变成 `<cwd>/D:/x`，
+	//    而那已经等价于「相对路径」了 —— 断言会以奇怪的方式挂。用真实临时目录当基准。
+	const cur = resolve(tmpHome('dd-cd-cur-'));
 	assert.equal(checkDataDir('', cur), '', '⑥空 = 用默认，合法');
 	assert.equal(checkDataDir('   ', cur), '', '⑥只有空格也算空');
 	assert.notEqual(checkDataDir('relative/path', cur), '', '⑥相对路径要拒');
 	assert.notEqual(checkDataDir(`${cur}${sep}inner`, cur), '', '⑥新目录在旧的里面要拒（复制会无限套娃）');
 	assert.notEqual(checkDataDir(resolve(`${cur}/..`), cur), '', '⑥旧目录在新的里面也要拒');
-	assert.equal(checkDataDir('E:/other-drive/data', cur), '', '⑥平级路径放行');
+	// 平级路径必须用**当前平台**的绝对路径写法：'E:/x' 在 Linux 上是相对路径（CI 就是 Linux）。
+	const sibling = resolve(cur, '..', 'other-drive', 'data');
+	assert.equal(checkDataDir(sibling, cur), '', '⑥平级路径放行（' + sibling + '）');
 	assert.equal(checkDataDir(cur, cur), '', '⑥没变也算合法');
 	console.log('✓ ⑥ 路径校验');
 });

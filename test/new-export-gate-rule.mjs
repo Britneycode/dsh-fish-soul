@@ -6,7 +6,7 @@
 //   ③ 用「行里有没有 ( / =>」判是不是代码 ⇒ 中文提示词里的全角括号把 `HABITS` 骗过去了。
 // 这三条现在都钉在下面，任何一条退回去都会红。
 import assert from 'node:assert/strict';
-import { addedExports, changedTestText, decide, maskStrings } from '../scripts/new-export-gate.mjs';
+import { addedExports, changedTestText, decide, hasUsage, maskStrings } from '../scripts/new-export-gate.mjs';
 
 const mkDiff = (...lines) => lines.join('\n');
 
@@ -107,6 +107,52 @@ const mkDiff = (...lines) => lines.join('\n');
 	assert.ok(t[0].text.includes('newThing'), '⑥只收新增行');
 	assert.ok(!t[0].text.includes('old()'), '⑥删除行不入');
 	console.log('✓ ⑥ changedTestText 只收 test/*.mjs 的新增行');
+}
+
+
+// ⑦ 常见词假阴性（审查实测）：add/get/run 在 test/ 里遍地都是，
+//    裸 \bname\b 会把它们 100% 判成「有测试」。必须认「调用形状」。
+{
+	assert.equal(hasUsage('const add = 1; add;', 'add'), false, '⑦只作变量名不算用到');
+	assert.equal(hasUsage('add(1);', 'add'), true, '⑦被调用算用到');
+	assert.equal(hasUsage('obj.add(1);', 'add'), true, '⑦方法调用算用到');
+	assert.equal(hasUsage("import { add } from './x.js';", 'add'), true, '⑦import 绑定算用到');
+	assert.equal(hasUsage("import {\n  add\n} from './x.js';", 'add'), true, '⑦跨行 import 也算');
+	assert.equal(hasUsage('new Foo();', 'Foo'), true, '⑦new 算用到');
+	assert.equal(hasUsage('class A extends Foo {}', 'Foo'), true, '⑦extends 算用到');
+	assert.equal(hasUsage('', 'add'), false, '⑦空语料不算');
+
+	// ⚠️ 光测 hasUsage **不够**（红验证抓到的）：把 decide 里的判据退回裸 \bname\b 时，
+	//    上面这些照样全绿 —— 因为 decide 没走 hasUsage。必须有一条从 decide 进去的断言。
+	const diff = mkDiff('+++ b/lib/x.js', '+export function add() {}');
+	const r = decide(diff, { readTest: () => 'const add = 1;\n', testFiles: ['test/a.mjs'] });
+	assert.deepEqual(r.uncovered.map((u) => u.name), ['add'], '⑦decide 层：同名变量不算覆盖（这一条才钉住接线）');
+	console.log('✓ ⑦ 常见词不再因裸出现而被判成「已覆盖」（含 decide 层接线）');
+}
+
+// ⑧ 跨行声明 / 包装器 / class 表达式（审查实测的 4 类假阴性）
+{
+	const names = (...lines) => addedExports(mkDiff("+++ b/lib/x.js", ...lines.map((l) => "+" + l))).map((x) => x.name);
+	assert.deepEqual(names('export const g =', '  (a) => a'), ['g'], '⑧跨行箭头函数声明');
+	assert.deepEqual(names('export const h = memo(() => 1)'), ['h'], '⑧包装器调用');
+	assert.deepEqual(names('export const K = class {}'), ['K'], '⑧class 表达式');
+	assert.deepEqual(names('export let x = foo ? () => 1 : () => 2'), ['x'], '⑧三元里两个箭头');
+	assert.deepEqual(names('export const f = async (a) => {}'), ['f'], '⑧async 箭头');
+	console.log('✓ ⑧ 跨行/包装器/class 表达式都不再漏判');
+}
+
+// ⑨ decide 要透出弱覆盖（只在注释里提到），但不拦
+{
+	const diff = mkDiff('+++ b/lib/foo.js', '+export function thick() {}');
+	const r = decide(diff, { readTest: () => "// 这里提到 thick() 但没调用\n", testFiles: ["test/a.mjs"] });
+	// 只在注释里提到 ⇒ **弱覆盖**：不算「未覆盖」（不拦，避免误报），但必须单列出来，
+	// 让人看得到「它其实没被真的调用过」。完全没出现才算未覆盖（见下面 ⑨b）。
+	assert.deepEqual(r.uncovered.map((u) => u.name), [], '⑨注释里提到不拦（避免误报）');
+	assert.deepEqual(r.weaklyCovered, ['thick'], '⑨但要透出「弱覆盖」让人能看到假阴性');
+
+	const r2 = decide(diff, { readTest: () => 'nothing here\n', testFiles: ["test/a.mjs"] });
+	assert.deepEqual(r2.uncovered.map((u) => u.name), ['thick'], '⑨b 完全没出现才算未覆盖');
+	console.log('✓ ⑨ 弱覆盖单列（不拦），完全没出现才拦');
 }
 
 console.log('\nnew-export-gate ok');

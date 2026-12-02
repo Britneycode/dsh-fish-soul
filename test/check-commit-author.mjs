@@ -38,9 +38,17 @@ export function parseAuthors(log) {
 	for (const raw of String(log ?? '').split('\n')) {
 		const line = raw.trim();
 		if (line === '') continue;
-		const [sha = '', author = '', email = ''] = line.split('\t');
+		// ⚠️ 不能 `const [sha, author, email] = line.split('\t')`：作者名里若含制表符
+		//    （`git commit --author="A\tB <x@y.z>"` 是用户可控的），三段解构会把
+		//    邮箱切坏成垃圾 ⇒ 被 rejectReason 判成「没有 @」⇒ 误红。
+		//    正确做法：首段是 sha、**末段**是邮箱，中间全拼回作者名。
+		const parts = line.split('\t');
+		if (parts.length < 3) continue;
+		const sha = parts[0].trim();
+		const email = parts[parts.length - 1].trim();
+		const author = parts.slice(1, -1).join('\t').trim();
 		if (sha === '') continue;
-		out.push({ sha: sha.slice(0, 7), author: author.trim(), email: email.trim() });
+		out.push({ sha: sha.slice(0, 7), author, email });
 	}
 	return out;
 }
@@ -79,7 +87,14 @@ export function rejectReason(entry) {
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 
-/** 取 base：显式参数 > origin/main > 本地 main > 最近一次提交（浅克隆兜底）。 */
+/**
+ * 取 base：显式参数 > origin/main > 本地 main。
+ *
+ * 🔴 **取不到就返回空串，由调用方报错退出，绝不用 `HEAD~1` 兜底。**
+ *    第一版兜底成 `HEAD~1`（真有这行，审查实测揪出来的）：分支上 3 笔提交、
+ *    中间那笔是 `t <t@t>` 时，它只看最后一笔并**打印「✓ 作者都可接受」**——
+ *    漏查 + 假绿，比直接跳过更糟。浅克隆下 `origin/main` 与 `main` 都没有就会走到这条。
+ */
 function resolveBase(explicit) {
 	if (explicit) return explicit;
 	for (const candidate of ['origin/main', 'main']) {
@@ -88,7 +103,7 @@ function resolveBase(explicit) {
 			return candidate;
 		} catch { /* 试下一个 */ }
 	}
-	return 'HEAD~1';
+	return '';
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -96,13 +111,20 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 	const base = resolveBase(args.find((a) => !a.startsWith('--')));
 	const inCi = args.includes('--env') && args[args.indexOf('--env') + 1] === 'CI';
 
+	// 🔴 取不到 base ⇒ 退出 2（环境错），不能 exit 0。
+	//    退出码 0 与「查过且干净」无法区分，CI 会把闸门没跑成当成通过。
+	if (base === '') {
+		console.error('✗ 取不到 base（origin/main 与 main 都不存在）—— 无法确定要查哪些提交，拒绝静默通过。');
+		console.error('  修法：显式传 base：`node test/check-commit-author.mjs <base-sha>`；CI 里先 `git fetch origin <base>`。');
+		process.exit(2);
+	}
+
 	let log = '';
 	try {
 		log = git('log', '--format=%H%x09%an%x09%ae', `${base}..HEAD`);
 	} catch (error) {
-		// 取不到 base（浅克隆 / 分支名不同）不是代码问题，跳过并明说
-		console.log(`⚠️ 取不到 ${base}..HEAD（${String(error instanceof Error ? error.message : error).slice(0, 80)}），跳过提交作者检查`);
-		process.exit(0);
+		console.error(`✗ 取不到 ${base}..HEAD（${String(error instanceof Error ? error.message : error).slice(0, 120)}）—— 拒绝静默通过。`);
+		process.exit(2);
 	}
 
 	const entries = parseAuthors(log);

@@ -15,7 +15,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { chromiumSkipPattern } from './chromium-suites.mjs';
-import { suitesForChanges } from './affected-suites.mjs';
+import { parsePorcelainPaths, suitesForChanges } from './affected-suites.mjs';
 
 // 从 package.json 的 test 脚本解析出测试文件列表，保证「不减少必要测试项」
 const script = JSON.parse(readFileSync('package.json', 'utf8')).scripts.test;
@@ -59,7 +59,10 @@ if (CHANGED) {
 	try {
 		// 工作区 + 已暂存 + 相对 base 的提交，三类都算「改动」
 		const committed = git('diff', '--name-only', `${base}...HEAD`);
-		const working = git('status', '--porcelain').split('\n').map((l) => l.slice(3).trim()).filter(Boolean);
+		// porcelain 的四种坑（重命名 / 引号 / 未跟踪目录 / 删除）全在 parsePorcelainPaths 里处理，
+		// 那个函数是导出的、有自己的一套测试（test/affected-suites-test.mjs）——
+		// 不在这里内联，免得测试只能复制一份逻辑（本项目的老坑）。
+		const working = parsePorcelainPaths(git('status', '--porcelain', '-uall'));
 		changed = [...new Set([...committed.split('\n'), ...working].map((s) => s.trim()).filter(Boolean))];
 	} catch {
 		console.log(`⚠️ --changed 取不到改动（base=${base}），退回全量`);

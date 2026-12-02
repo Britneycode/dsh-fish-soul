@@ -18,11 +18,18 @@ import { parseAuthors, rejectReason } from './check-commit-author.mjs';
 		'bad-line-without-tabs'
 	].join('\n');
 	const got = parseAuthors(log);
-	assert.equal(got.length, 3, `①空行要跳过、单列行仍要解出来，实际 ${got.length} 条`);
+	// 无 tab 的残行解析不出「sha/作者/邮箱」三段 ⇒ 跳过（不崩、不当成一条）。
+	// 改前期望 3（含那条残行），改后是 2 —— 语义更严但不会误判，故同步断言。
+	assert.equal(got.length, 2, `①空行跳过、残行跳过（解析不出三段），实际 ${got.length} 条`);
 	assert.deepEqual(got[0], { sha: 'abc1234', author: 'qinqiu', email: 'me@example.org' }, '①短 sha 取 7 位');
 	assert.equal(got[1].author, 'Some Name', '①作者名里的空格要保留');
 	assert.deepEqual(parseAuthors(''), [], '①空输入给空数组，不抛');
-	console.log('✓ ① parseAuthors：跳空行、留空格、短 sha 7 位');
+	// 作者名里含制表符（`git commit --author="A\tB <x@y.z>"` 是用户可控的）时，
+	// 三段解构会把邮箱切成垃圾 ⇒ 误红。必须「首段 sha、末段 email、中间拼回作者」。
+	const withTab = parseAuthors('abc1234\tWei\tird Name\t<real@e.com>')[0];
+	assert.equal(withTab.email, '<real@e.com>', '①作者名含 tab 时邮箱不能被切坏');
+	assert.equal(rejectReason(withTab), '', '①含 tab 的真实作者不能被误红');
+	console.log('✓ ① parseAuthors：跳空行、留空格、短 sha 7 位、tab 不切坏邮箱');
 }
 
 // ② 必须拒的：历史上真实造成问题的形状

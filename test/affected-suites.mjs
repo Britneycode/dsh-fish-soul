@@ -47,6 +47,7 @@ export function suitesForChanges(changed, { suites, read }) {
 
 	const picked = new Set();
 	const notes = [];
+	const missed = [];
 
 	for (const f of files) {
 		// ① 改的就是套件本身
@@ -62,7 +63,11 @@ export function suitesForChanges(changed, { suites, read }) {
 		for (const s of suites) {
 			if (picked.has(s)) continue;
 			let src = '';
-			try { src = read(s); } catch { continue; }
+			// 读不到就跳过这个套件 —— 这会让它被算成「没引用」⇒ 少跑一个套件（假阴性的方向，
+			// 与文件头「宁可多跑绝不漏跑」相反）。但这里没有安全的替代动作：
+			// 报错会让整次 --changed 挂掉，而读不到通常是文件刚被删/改名。
+			// 折中：记进 notes，由 suitesForChanges 在 reason 里透出，人能看到「有几个没读到」。
+			try { src = read(s); } catch { missed.push(s); continue; }
 			// 宽匹配：文件名或去扩展名的词干出现在测试源码里就算（见文件头「为什么」）
 			if (src.includes(base) || src.includes(stem)) {
 				picked.add(s);
@@ -79,7 +84,44 @@ export function suitesForChanges(changed, { suites, read }) {
 
 	const reason = [`改了 ${files.length} 个文件，命中 ${picked.size}/${suites.length} 个套件`];
 	if (notes.length > 0) reason.push(`未命中：${notes.join('；')}`);
-	return { suites: [...picked].sort(), reason: reason.join('；'), full: false };
+	// 有套件读不到时必须显式说出来：那是假阴性的唯一来源，静默掉就等于悄悄少跑。
+	if (missed.length > 0) reason.push(`⚠️ ${missed.length} 个套件读不到源码（可能少跑）：${missed.slice(0, 3).join(', ')}`);
+	return { suites: [...picked].sort(), reason: reason.join('；'), full: false, missed };
+}
+
+/**
+ * 解析 `git status --porcelain -uall` 的输出，得到「改动到的文件」。
+ *
+ * 抽成导出函数是为了**能被测试直接打**：之前的写法把这个逻辑内联在
+ * `parallel.mjs` 的 `--changed` 分支里，测试只能复制一份 —— 复制版逻辑
+ * 正是本项目反复踩的坑（改实现后测试照样绿）。现在只有这一份。
+ *
+ * 四个必须处理的情形（2026-12-02 独立审查逐个实跑）：
+ *   · 重命名 `RM a -> b` ⇒ 箭头两侧都要，不能整条当路径；
+ *   · 路径含空格/中文 ⇒ git 会加引号，必须去掉否则 `startsWith('lib/')` 失败；
+ *   · 删除 ` D x` ⇒ 2 字符状态 + 1 空格 = `slice(3)` 恰好对；
+ *   · 未跟踪目录 ⇒ 调用方必须传 `-uall` 才展开成文件（否则只拿到目录名，被静默丢弃）。
+ *
+ * @param {string} out
+ * @returns {string[]}
+ */
+export function parsePorcelainPaths(out) {
+	const unquote = (s) => {
+		const t = s.trim();
+		if (!(t.startsWith('"') && t.endsWith('"'))) return t;
+		try { return JSON.parse(t); } catch { return t.slice(1, -1); }
+	};
+	const paths = [];
+	for (const line of String(out ?? '').split('\n')) {
+		if (line.trim() === '') continue;
+		const raw = line.slice(3).trim();
+		if (raw === '') continue;
+		for (const one of raw.split(' -> ')) {
+			const clean = unquote(one);
+			if (clean !== '') paths.push(clean);
+		}
+	}
+	return paths;
 }
 
 /** 从 package.json 的 test 脚本解析套件清单（与 parallel.mjs 同一规则）。 */

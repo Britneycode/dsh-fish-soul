@@ -56,36 +56,81 @@ export function maskStrings(line) {
  * @param {string} diff 统一的 diff 文本（git diff / gh pr diff）
  * @returns {Array<{ file: string, name: string, line: string }>}
  */
+/**
+ * 一条声明是不是「有逻辑的代码」（决定要不要要求测试）。
+ *
+ * 判之前**必须**先 maskStrings：中文提示词里的全角括号、路径里的斜杠
+ * 都曾把「像箭头函数」的启发式骗过去（本文件连踩两次）。
+ *
+ * 认：函数 / 类 / 箭头函数 / new 大写 / 包装器调用（如 memo(fn)）。
+ * 不认：字符串、数字、布尔、Object.freeze({…})、数组/对象字面量。
+ */
+export function looksLikeLogic(decl) {
+	const masked = maskStrings(String(decl ?? ""));
+	if (/^(?:export\s+)?(?:async\s+)?(?:function|class)\b/.test(masked)) return true;
+	if (/=\s*(?:async\s+)?(?:function|class)\b/.test(masked)) return true;
+	if (/=>/.test(masked)) return true;
+	if (/=\s*new\s+[A-Z]/.test(masked)) return true;
+	// 包装器调用：右侧出现 foo(...) 说明有求值行为
+	if (/=\s*[A-Za-z_$][\w$]*\s*\(/.test(masked)) return true;
+	return false;
+}
+
+/**
+ * 从 diff 里抽出「新增的导出名」。
+ *
+ * 只认 export function|class|const|let|async function 这几种**直接导出**形状；
+ * export { a, b } 列表与 export * from 不认 —— 它们是重组已有的东西，
+ * 数量大、噪音高，且真正的死代码是「新写的逻辑没人用」。
+ *
+ * ⚠️ **必须支持跨行声明**（2026-12-02 独立审查实跑指出）：
+ *    export const g = 换行后才写 (a) => a，逐行判会 100% 漏掉这类。
+ *    做法是把以 export 开头的行与其后续行拼起来，直到圆/方/花括号配平。
+ *
+ * @param {string} diff 统一的 diff 文本（git diff / gh pr diff）
+ * @returns {Array<{ file: string, name: string, line: string }>}
+ */
 export function addedExports(diff) {
 	const out = [];
-	let file = '';
-	for (const raw of String(diff ?? '').split('\n')) {
-		const fileMatch = raw.match(/^\+\+\+ b\/(.+)$/);
-		if (fileMatch) { file = fileMatch[1]; continue; }
-		if (!raw.startsWith('+') || raw.startsWith('+++')) continue;
-		const line = raw.slice(1);
-		const m = line.match(/^export\s+(?:async\s+)?(?:function|class|const|let)\s+(\w+)/);
-		if (!m) continue;
-		// 只认「有逻辑的代码」，而且**判之前先把字符串字面量抹掉**。
-		//
-		// 为什么必须抹：`export const HABITS = '像真人…（不带点）…'` 里那串中文恰好含
-		// 全角括号与斜杠，任何「看这行像不像表达式」的正则都会被它骗到（我连踩两次）。
-		// 同一坑也让 `Object.freeze({a:1})` 的 `({a:1})` 被当成箭头函数参数列表。
-		// ⇒ 先 `maskStrings()`，再用最窄的形状判据。
-		//
-		// 判据：函数 / 类 / 箭头函数 / `new` 表达式。字符串、数字、`Object.freeze({})`、
-		// 数组/对象字面量一律不算（回放实测 `HABITS`、`PROMPT_META`、`MAX_BYTES` 都是这类噪音）。
-		// ⚠️ 判的是「这条声明是不是 const/let」，不能拿 `^\s*(const|let)` 去测 —— 那永远不成立
-		//    （`line` 以 `export` 开头）。第一版就这么写的，成了死分支，四个噪音样例全漏过。
-		if (/^export\s+(?:const|let)\b/.test(line)) {
-			const masked = maskStrings(line);
-			const isLogic = /=\s*(?:async\s+)?(?:\([^)]*\)|\w+)\s*=>/.test(masked)
-				|| /=\s*(?:async\s+)?function\b/.test(masked)
-				|| /=\s*new\s+[A-Z]/.test(masked);
-			if (!isLogic) continue;
+	let file = "";
+	let pending = "";
+	let depth = 0;
+	const take = (decl) => {
+		const m = decl.match(/^export\s+(?:async\s+)?(?:function|class|const|let)\s+(\w+)/);
+		if (!m) return;
+		if (/^export\s+(?:async\s+)?(?:function|class)\b/.test(decl) || looksLikeLogic(decl)) {
+			out.push({ file, name: m[1], line: decl.trim().replace(/\s+/g, " ").slice(0, 80) });
 		}
-		out.push({ file, name: m[1], line: line.trim().slice(0, 80) });
+	};
+	const balance = (s) => (s.match(/[([{]/g) ?? []).length - (s.match(/[)\]}]/g) ?? []).length;
+
+	for (const raw of String(diff ?? "").split("\n")) {
+		const fileMatch = raw.match(/^\+\+\+ b\/(.+)$/);
+		if (fileMatch) { file = fileMatch[1]; pending = ""; depth = 0; continue; }
+		if (!raw.startsWith("+") || raw.startsWith("+++")) { pending = ""; depth = 0; continue; }
+		const line = raw.slice(1);
+
+		if (pending !== "") {
+			pending += " " + line.trim();
+			depth += balance(line);
+			if (depth <= 0) { take(pending); pending = ""; depth = 0; }
+			continue;
+		}
+
+		if (!/^export\s+(?:async\s+)?(?:function|class|const|let)\s+\w+/.test(line)) continue;
+		const d = balance(line);
+		// 纯声明且「还没写完整」⇒ 攒起来等续行。
+		//    判据两条：括号没收口（`= (a`）**或** 等号在行尾（`export const g =`）。
+		//    只看 depth 会漏掉后者 —— 它的括号深度是 0（审查实跑指出）。
+		const danglingEq = /=\s*$/.test(maskStrings(line));
+		if (/^export\s+(?:const|let)\b/.test(line) && (d > 0 || danglingEq) && !looksLikeLogic(line)) {
+			pending = line;
+			depth = d;
+			continue;
+		}
+		take(line);
 	}
+	if (pending !== "") take(pending);
 	return out;
 }
 
@@ -133,11 +178,76 @@ export function decide(diff, { readTest, testFiles } = {}) {
 	// 整个 test/ 拼一次（几百 KB，可接受），比每个名字扫一遍快
 	let corpus = '';
 	for (const f of testFiles) {
+		// 读不到就跳过：会让该文件里的覆盖证据消失 ⇒ 该导出被判成「没测试」（假阳性方向，尚安全）。
+		// 反过来若因此判成「有测试」才是危险的，所以这里不用 catch 兜内容。
 		try { corpus += `\n${readTest(f)}`; } catch { /* 读不到就当没有 */ }
 	}
-	const uncovered = added.filter((e) => !new RegExp(`\\b${e.name}\\b`).test(corpus));
+	// 三档（从强到弱）：
+	//   · hasUsage        —— 剥注释后在代码里被调用/import ⇒ 算覆盖
+	//   · 仅在原始文本里出现 —— 只在注释或字符串里提到 ⇒ **弱覆盖**：不拦，但单列出来
+	//   · 完全没出现        —— 未覆盖
+	const rawHas = (name) => new RegExp(`(?:^|[^\\w$])${String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`, 'm').test(corpus);
+	const uncovered = added.filter((e) => !hasUsage(corpus, e.name) && !rawHas(e.name));
+	const weak = added.filter((e) => !hasUsage(corpus, e.name) && rawHas(e.name)).map((e) => e.name);
 	const touched = changedTestText(diff).map((t) => t.file);
-	return { added, uncovered, touchedTests: touched };
+	return { added, uncovered, weaklyCovered: weak, touchedTests: touched };
+}
+
+/**
+ * 去掉行注释与块注释（保留字符串内容 —— 判「有没有被调用」时字符串里的假调用也该忽略，
+ * 但那是 maskStrings 的活；这里只处理注释）。
+ *
+ * 为什么需要：`// 这里提到 thick() 但没调用` 会让调用形状正则命中 ⇒
+ * 「只在注释里提到」被当成「真的用了」—— 本闸门最该抓的假阴性之一。
+ * @param {string} src
+ * @returns {string}
+ */
+export function stripComments(src) {
+	return String(src ?? '')
+		.replace(/\/\*[\s\S]*?\*\//g, ' ')
+		.replace(/^[ \t]*\/\/.*$/gm, ' ');
+}
+
+/**
+ * 判定某个名字在测试语料里是否「被用到」。
+ *
+ * 🔴 **不能只判 `\bname\b`**（第一版就是）。审查实跑：`add` / `get` / `run` / `parse` / `send` / `push`
+ *    这类常见词在本仓 test/ 里分别出现在 58~174 个文件中 ⇒ 任何叫这些名字的新导出
+ *    **必然被判成「有测试」**，无论实际有没有。而「接线零覆盖」最常发生的就是
+ *    `getX` / `parseY` / `runZ` 这类小工具函数 —— 恰好是必然漏判的那一类。
+ *
+ * 判据：出现 `name(`（调用）或 `import` 行里出现该名字，才算「被用到」；
+ *    只有裸标识符出现（比如局部变量同名）不算。
+ * @param {string} corpus
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function hasUsage(corpus, name) {
+	// ⚠️ **必须先剥注释**：`// 这里提到 thick() 但没调用` 会让下面的调用形状正则命中，
+	//    于是「只在注释里提到」被当成「真的用了」—— 这正是本闸门最该抓的假阴性。
+	//    测试 ⑨ 钉着这一条（第一版没剥，实测漏）。
+	const text = stripComments(String(corpus ?? ''));
+	const safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	// ① 作为函数/方法被调用：`name(` / `name (` / `obj.name(`
+	if (new RegExp(`(?:^|[^\\w$])${safe}\\s*\\(`, 'm').test(text)) return true;
+	// ② 作为 import 绑定出现：`import { name }` / `import { x as name }`
+	//    （跨行 import 也要认，所以用 [\s\S] 而不是 .）
+	if (new RegExp(`\\{[^}]*\\b${safe}\\b[^}]*\\}\\s*from`, 's').test(text)) return true;
+	// ③ 作为 class 被 extends / new 使用
+	if (new RegExp(`(?:new\\s+|extends\\s+)${safe}\\b`).test(text)) return true;
+	return false;
+}
+
+/** 是否在**非注释**代码里出现过（用于识别「只在注释/字符串里提到」的弱覆盖）。 */
+export function hasRealCall(corpus, name) {
+	const text = String(corpus ?? '');
+	const safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const re = new RegExp(`(?:^|[^\\w$])${safe}\\s*\\(`, 'm');
+	// 粗略去掉注释与字符串后重新判一次：宁可偏保守（判成弱覆盖只是多一行提示，不拦）
+	const stripped = maskStrings(text)
+		.replace(/\/\*[\s\S]*?\*\//g, ' ')
+		.replace(/^\s*\/\/.*$/gm, ' ');
+	return re.test(stripped);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -151,12 +261,30 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 	} else {
 		const base = val('--base') ?? 'origin/main';
 		const head = val('--head') ?? 'HEAD';
-		try {
-			diff = execFileSync('git', ['diff', `${base}...${head}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-		} catch (error) {
-			console.log(`⚠️ 取不到 diff（${base}...${head}）：${String(error instanceof Error ? error.message : error).slice(0, 80)} —— 跳过`);
-			process.exit(0);
+		// 🔴 **空 base 必须当错误，不能当「没有改动」**。
+		//    `git diff ...HEAD`（base 为空串）**不报错**，只返回 0 字节 ——
+		//    于是旧版会打印「✓ 没有新增导出」并 exit 0，闸门形同虚设。
+		//    CI 里 `BASE=$(git merge-base ...)` 一旦取空就会走到这条路（审查实跑复现）。
+		if (String(base).trim() === '') {
+			console.error('✗ --base 是空串 —— 取不到 base 就等于没有对比基准，不能当作「没有改动」放行。');
+			console.error('  修法：显式传 --base <sha>，或先确认 `git merge-base HEAD origin/main` 有输出。');
+			process.exit(2);
 		}
+		let baseSha = '';
+		try {
+			baseSha = execFileSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { encoding: 'utf8' }).trim();
+		} catch {
+			console.error(`✗ base \`${base}\` 不是有效提交 —— 无法比对，拒绝放行（避免闸门静默全绿）。`);
+			process.exit(2);
+		}
+		try {
+			diff = execFileSync('git', ['diff', `${baseSha}...${head}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+		} catch (error) {
+			// 环境问题 ≠ 没有改动。用 2 退出，让 CI 明确看出「闸门没跑成」。
+			console.error(`✗ 取不到 diff（${baseSha}...${head}）：${String(error instanceof Error ? error.message : error).slice(0, 120)}`);
+			process.exit(2);
+		}
+		if (diff.trim() === '') console.log(`（${baseSha.slice(0, 7)}...${head} 没有任何差异）`);
 	}
 
 	// 覆盖判据读的是**工作区的整个 test/**（PR head 检出后的状态），不是 diff 里那几个文件
@@ -166,13 +294,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 	const testFiles = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.mjs')).map((f) => `test/${f}`);
 	const readTest = (f) => readFileSync(join(root, f), 'utf8');
 
-	const { added, uncovered, touchedTests } = decide(diff, { readTest, testFiles });
+	const { added, uncovered, weaklyCovered, touchedTests } = decide(diff, { readTest, testFiles });
 	if (added.length === 0) {
 		console.log('✓ 没有新增导出');
 		process.exit(0);
 	}
+	const weakLine = weaklyCovered.length > 0
+		? `
+（另有 ${weaklyCovered.length} 个只在注释/字符串里出现过，未计入覆盖：${weaklyCovered.join(', ')}）`
+		: '';
 	if (uncovered.length === 0) {
-		console.log(`✓ 新增 ${added.length} 个导出，都已在 test/ 里有引用${touchedTests.length > 0 ? `（本次改动到的测试：${touchedTests.join(', ')}）` : ''}`);
+		console.log(`✓ 新增 ${added.length} 个导出，都已在 test/ 里有真实调用${touchedTests.length > 0 ? `（本次改动到的测试：${touchedTests.join(', ')}）` : ''}${weakLine}`);
 		process.exit(0);
 	}
 

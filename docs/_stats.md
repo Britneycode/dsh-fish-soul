@@ -11,12 +11,12 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 122 |
-| `test/` 磁盘 `.mjs` | 284 |
-| 真套件数 | **272**（全部登记在 test 链：271 条） |
+| `test/` 磁盘 `.mjs` | 294 |
+| 真套件数 | **282**（全部登记在 test 链：280 条） |
 | 非套件辅助脚本 | 12（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
-| 日常命令跑的套件数 | 268（= 真套件 − Chromium 批） |
-| HEAD | `844592d` |
+| 日常命令跑的套件数 | 278（= 真套件 − Chromium 批） |
+| HEAD | `32ecf94` |
 
 ## 机械约束闸
 
@@ -24,7 +24,13 @@
 
 - `node test/check-chromium-suites.mjs` —— Chromium 套件名单三处一致 —— test/chromium-suites.json 是唯一来源
 - `node test/check-client-imports.mjs` —— 静态检查：client 半边（client.js）不能 import 宿主侧模块
+- `node test/check-commit-author-rule.mjs` —— 提交作者检查器（test/check-commit-author.mjs）的测试
+- `node test/check-commit-author-wire.mjs` —— test/check-commit-author.mjs 的接线测试：这个闸门必须真的接进 test 链和 CI
+- `node test/check-commit-author.mjs` —— 静态检查：提交作者必须是仓库认可的账号
 - `node test/check-docs-freshness.mjs` —— 交接文档跟得上版本吗 —— docs/handoff.md 顶部那段必须提到当前版本号
+- `node test/check-docs-version-refs-rule.mjs` —— 文档版本引用检查器（test/check-docs-version-refs.mjs）的测试
+- `node test/check-docs-version-refs-wire.mjs` —— test/check-docs-version-refs.mjs 的接线测试：闸门必须真的被跑，且扫的目录对
+- `node test/check-docs-version-refs.mjs` —— 静态检查：文档里「当前版本 / 回滚点」这类指向最新版的版本号必须与 package.json 一致
 - `node test/check-file-size-budget-rule.mjs` —— 行数预算检查器（test/check-file-size-budget.mjs）的测试
 - `node test/check-file-size-budget.mjs` —— 文件行数预算 —— 「一个文件不要长到没人能一眼看懂」的机械版本
 - `node test/check-fork-pr-gate.mjs` —— fork PR 审查门槛（scripts/check-fork-pr-gate.mjs 的 gateDecision 纯函数）

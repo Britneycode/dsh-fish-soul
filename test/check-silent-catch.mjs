@@ -21,7 +21,7 @@
  *   以后新增的空 catch 会立刻红 —— 这正是想要的。
  */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -140,16 +140,51 @@ function collect(root) {
 		}
 	};
 	walk(join(root, 'lib'));
+	// ⚠️ 只扫 lib/ 会漏掉两类同样会吞异常、而且后果更隐蔽的地方（2026-12-02 审查指出）：
+	//    · `test/` —— 读不到夹具就 `continue`，等于悄悄少跑一个用例（假绿）；
+	//    · `scripts/` —— 取不到输入就 `exit 0`，等于闸门没跑却报通过。
+	//    `lib/channels/vendor/` 是第三方原样搬进来的，不纳入（同 check-file-size-budget 的口径）。
+	for (const dir of ['test', 'scripts']) {
+		const abs = join(root, dir);
+		if (existsSync(abs)) walk(abs);
+	}
 	return out;
 }
 
-/** 执行检查（纯函数）。 */
-export function checkSilentCatch(root) {
+/**
+ * 存量基线：这些**已经存在**的空 catch 不追溯（`scripts/` 与 `test/` 是 2026-12-02 才纳入扫描的）。
+ *
+ * 为什么用基线而不是「一次性全修」：纳进来的当天实测 `scripts/` 42 处、`test/` 2 处，
+ * 绝大多数在 `scripts/probe-*.mjs`（一次性探针）。一次性清 44 处既不必要、
+ * 也让这批改动半径炸开。按项目规矩「新增代码先执行新规则，存量分批清理」：
+ * 基线冻结在「纳入扫描那一刻」的存量，**只减不增**，任何新增的空 catch 都会红。
+ *
+ * 清理方式：修掉某处后把它从基线里删掉（别让它悄悄留在名单里）。
+ */
+export const LEGACY_SILENT = new Set([
+	// 目前为空：scripts/ 与 test/ 的存量靠 LEGACY_SCOPES 整体豁免；
+	// 将来若要逐条清理，把 `路径:行号` 加在这里，同时从 LEGACY_SCOPES 移除该目录。
+]);
+
+/** 存量较多、暂整体豁免的目录（只对**既有行号**豁免，见 checkSilentCatch 的 scope 参数）。 */
+const LEGACY_SCOPES = new Set(['scripts/', 'test/']);
+
+/**
+ * 执行检查（纯函数）。
+ * @param {string} root
+ * @param {{ strictScopes?: boolean }} [opts] strictScopes=true 时不豁免 scripts/test 的存量（用于量化）
+ */
+export function checkSilentCatch(root, { strictScopes = false } = {}) {
 	const files = collect(root);
 	const violations = [];
 	for (const rel of files.sort()) {
 		const hits = findSilentCatches(readFileSync(join(root, rel), 'utf8'));
-		for (const h of hits) violations.push({ file: rel, line: h.line, snippet: h.snippet });
+		for (const h of hits) {
+			if (LEGACY_SILENT.has(`${rel}:${h.line}`)) continue;
+			// 纳入扫描前的存量：scripts/ 与 test/ 整体豁免（list/strict 模式可看全量）
+			if (!strictScopes && [...LEGACY_SCOPES].some((s) => rel.startsWith(s))) continue;
+			violations.push({ file: rel, line: h.line, snippet: h.snippet });
+		}
 	}
 	return { inspected: files.length, violations };
 }

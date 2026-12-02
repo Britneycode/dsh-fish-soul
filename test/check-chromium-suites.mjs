@@ -72,7 +72,13 @@ for (const s of suites) {
 //    `skip` 与 `chromiumSkipPattern()`（求并集），而不是三选一的分支。
 // 抓「从 `skipRe =` 到下一个空行/收尾括号」的整段：赋值是多行的三元表达式，
 // 用 `;\n` 收尾会只抓到 `? null;` 那一小段（我第一版就这么写的，于是正确的代码报红）。
-const assignMatch = parallelSrc.match(/\bskipRe\s*=[\s\S]*?\n\t*\}/) ?? parallelSrc.match(/\bskipRe\s*=[\s\S]*?;\n/);
+//
+// ⚠️ **必须锚定行首**（`^\t*skipRe`，multiline）。原来的 `\bskipRe\s*=` 会命中
+//    `let onlyRe = null, skipRe = null;` 里那个**声明**，然后懒惰地一路吃到后面某个 `}` ——
+//    2026-12-02 在它前面插了个 `--changed` 代码块，抓到的就是那一整块（16 行），
+//    于是正确代码被报「默认排除失效」。锚定行首后，只可能是真正那句赋值。
+const assignMatch =
+	parallelSrc.match(/^\t*skipRe\s*=[\s\S]*?\n\t*\}/m) ?? parallelSrc.match(/^\t*skipRe\s*=[\s\S]*?;\n/m);
 assert.ok(assignMatch, 'parallel.mjs 里找不到 skipRe 的赋值');
 const assignSrc = assignMatch[0];
 assert.ok(

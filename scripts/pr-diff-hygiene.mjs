@@ -40,6 +40,11 @@ export const SCHEMA_UI_ALLOWLIST = new Map([
 	['bili.browse.playback.customPath', '手填浏览器可执行文件路径；只在自动挑不到时需要'],
 	['bili.browse.playback.userDataDir', '播放用浏览器的 profile 目录；空=默认位置就够'],
 	['bili.browse.playback.abortOnDislike', '判了「划走」是否提前关标签；默认行为已合理'],
+	// 数据目录（2026-12-02）：**有 UI**（记忆存档 → 数据目录），但走的是 /storage/state 的
+	// `dataDir` 字段 + POST /storage/datadir，不是 `dataDir: xxx` 这种键值写法 —— 判据按
+	// 「父键 fishSoul 与叶子 dataDir 同行」找，这里必然找不到。它也不能走普通 schema 保存：
+	// 这个值要在 `openDatabase()` **之前**读到，所以真正的读取是 db.js 的 configuredDataDir()。
+	['fishSoul.dataDir', '设置页「记忆存档 → 数据目录」已提供输入框；走 /storage/datadir 而非 schema 保存（必须在建库前读到）'],
 ]);
 
 /**

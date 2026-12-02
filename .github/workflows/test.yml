@@ -46,6 +46,13 @@ jobs:
         run: |
           node test/check-secrets.mjs
           node test/check-release-version.mjs
+          node test/check-commit-author.mjs
+          node test/check-docs-version-refs.mjs
+          node test/affected-suites-test.mjs
+          node test/check-commit-author-rule.mjs
+          node test/check-commit-author-wire.mjs
+          node test/check-docs-version-refs-rule.mjs
+          node test/check-docs-version-refs-wire.mjs
           # docs/_stats.md 是生成的：改了套件数／文件数却没重新生成，这里会红。
           # 纯文档 PR 也查 —— 手改 _stats.md 正是这步要拦的。
           node scripts/gen-docs-stats.mjs --check
@@ -69,6 +76,22 @@ jobs:
             echo "::error::fork PR 改了 lib/ 或 scripts/ 的代码，但没有任何测试改动。高危路径裸奔，先补测试再提 PR。"
             exit 1
           fi
+
+      # 🔴 新增导出必须带测试（2026-12-02）—— 对所有 PR 生效，但**先以 warn 形态跑**。
+      #    为什么：上面那条「改代码必须带测试」只对 fork PR 生效，本仓分支只写在 AGENTS.md 里。
+      #    而「接线零覆盖」在账本里至少 6 次（#170 / #219 / #252③ / #269 / relaySenderId / PR3），
+      #    每次都全量绿着进了 main。这里改成机械判据：**新增 export 必须在 test/ 里有引用**。
+      #    判据刻意窄（只看新写的函数/类/箭头函数，不看改实现/重命名/常量），
+      #    回放最近 80 个提交：27 个含新增导出，其中 6 个会 warn（22%）——
+      #    逐个核实后都是**真实缺口**（buildRewritePrompt / stripInvisible 有生产调用无测试），
+      #    0 误报。尽管如此仍先跑 warn，观察一段再决定是否加 --strict。
+      - name: 新增导出必须有测试（warn）
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
+          BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          # 不带 --strict：只提示不拦（转硬闸时去掉这个注释、加 --strict 即可）
+          node scripts/new-export-gate.mjs --base "$BASE" --head HEAD
 
       # 🔴 PR 增量卫生（2026-11-30，#250 引出）：新增 schema 键必须有设置页入口；
       #    diff 里不许夹带纯格式 hunk。对所有 PR 生效（不只 fork）—— 存量不查，

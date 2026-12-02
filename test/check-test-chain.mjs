@@ -27,7 +27,10 @@ const SKIP = new Set([
 	// chromium-suites.mjs 是被 parallel.mjs 与 check-chromium-suites.mjs 共用的名单模块，不是套件
 	'test/chromium-suites.mjs',
 	// _wire-limits-fixture.mjs 是 test/wire-limits.mjs 的夹具（证明「import 绑定剪不断」），不是套件
-	'test/_wire-limits-fixture.mjs'
+	'test/_wire-limits-fixture.mjs',
+	// affected-suites.mjs 是「改动 ⇒ 套件」映射器，被 parallel.mjs 与它自己的测试共用，不是套件
+	// （和 chromium-suites.mjs 同一类：被别的脚本 import 的工具模块）
+	'test/affected-suites.mjs'
 ]);
 const onDisk = readdirSync(dir)
 	.filter((f) => f.endsWith('.mjs'))

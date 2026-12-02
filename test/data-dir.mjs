@@ -10,7 +10,7 @@
 //    mock 会把「复制没发生」和「复制了但核对没做」盖成同一个结果（本项目老坑）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 
 import { tmpHome } from './_tmp.mjs';
@@ -221,3 +221,63 @@ test('⑨ 没配 dataDir 时不缓存绝对路径（换 DSH_HOME 必须跟着走
 	assert.equal(resolve(fishSoulDir()), resolve(join(b, 'fish-soul')), '⑨换 home 必须立刻跟过去');
 	console.log('✓ ⑨ 未配置时不缓存绝对路径');
 });
+
+// ⑩ 留档能被面板发现并删掉 —— 「自己删找不到位置」就是没有入口。
+{
+	const { DatabaseSync } = await import('node:sqlite');
+	const { importArchives, listArchived, removeArchived } = await import('../lib/data-dir.js');
+	const mk = () => {
+		const db = new DatabaseSync(':memory:');
+		db.exec("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+		return db;
+	};
+	const mkdir = (p) => { mkdirSync(p, { recursive: true }); writeFileSync(join(p, 'soul.db'), 'x'); };
+
+	test('⑩ 搬家留下的旧目录：记进库 → 面板能列出来 → 能删掉', async () => {
+		const root = tmpHome('dd-arch-');
+		const old1 = join(root, 'fish-soul.moved-20261202-211228');
+		const old2 = join(root, 'fish-soul.moved-20261202-220000');
+		mkdir(old1); mkdir(old2);
+		const db = mk();
+
+		importArchives(db, [old1, old2]);
+		const listed = listArchived(db);
+		assert.equal(listed.length, 2, '⑩两份留档都要能列出来');
+		assert.equal(resolve(listed[0].dir), resolve(old2), '⑩新的排前面');
+		console.log('✓ ⑩ 留档记录与列出');
+		db.close();
+	});
+
+	test('⑩ 目录已经不在的留档不显示（用户自己删了）', () => {
+		const root = tmpHome('dd-arch2-');
+		const gone = join(root, 'fish-soul.moved-x');
+		mkdir(gone);
+		const db = mk();
+		importArchives(db, [gone]);
+		assert.equal(listArchived(db).length, 1);
+		rmSync(gone, { recursive: true, force: true });
+		assert.equal(listArchived(db).length, 0, '⑩磁盘上没了就不该再列出来');
+		console.log('✓ ⑩ 磁盘校验');
+		db.close();
+	});
+
+	test('⑩ 删除只认记录里的路径，不接受任意目录', async () => {
+		const root = tmpHome('dd-arch3-');
+		const archived = join(root, 'fish-soul.moved-y');
+		const stranger = join(root, 'not-archived');
+		mkdir(archived); mkdir(stranger);
+		const db = mk();
+		importArchives(db, [archived]);
+
+		const bad = await removeArchived(db, stranger);
+		assert.equal(bad.ok, false, '⑩没登记过的路径必须拒绝');
+		assert.ok(existsSync(join(stranger, 'soul.db')), '⑩别人的目录不能被删');
+
+		const good = await removeArchived(db, archived);
+		assert.equal(good.ok, true, '⑩登记过的能删');
+		assert.ok(!existsSync(archived), '⑩真的删掉了');
+		assert.equal(listArchived(db).length, 0, '⑩记录也清掉');
+		console.log('✓ ⑩ 删除边界');
+		db.close();
+	});
+}

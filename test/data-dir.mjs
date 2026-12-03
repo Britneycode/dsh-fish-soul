@@ -32,9 +32,12 @@ function seedHome(tag) {
 	return { home, old };
 }
 
-/** 写配置文件（dataDir 只有它读得到 —— 不经 schema）。 */
+/** 写配置文件的 dataDir 键（保留 dataDirActive 等其它键 —— 整份覆盖会把搬家记录一起抹掉）。 */
 function setDataDir(value) {
-	writeFileSync(configPath(), JSON.stringify(value === null ? {} : { dataDir: value }), 'utf8');
+	let cfg = {};
+	try { cfg = JSON.parse(readFileSync(configPath(), 'utf8')); } catch { /* 没有配置文件就新建 */ }
+	if (value === null) delete cfg.dataDir; else cfg.dataDir = value;
+	writeFileSync(configPath(), JSON.stringify(cfg), 'utf8');
 }
 
 test('① 没配 → 默认目录，不搬家', async () => {
@@ -128,6 +131,11 @@ test('⑥ checkDataDir：拒绝相对路径与互相嵌套，放行正常路径'
 	const sibling = resolve(cur, '..', 'other-drive', 'data');
 	assert.equal(checkDataDir(sibling, cur), '', '⑥平级路径放行（' + sibling + '）');
 	assert.equal(checkDataDir(cur, cur), '', '⑥没变也算合法');
+	// #288 回归锁：文案里的 Windows 路径必须写双反斜杠 —— 单反斜杠的 \f 是换页符（0x0c），
+	// 面板上会显示成「D:<FF>ish-soul-data」。
+	const msg = checkDataDir('relative/path', cur);
+	assert.ok(!/[\x00-\x1f]/.test(msg), `⑥错误文案不能含控制字符，实际：${JSON.stringify(msg)}`);
+	assert.ok(msg.includes('D:\\fish-soul-data'), '⑥文案要给出正确示例路径');
 	console.log('✓ ⑥ 路径校验');
 });
 
@@ -283,5 +291,73 @@ test('⑨ 没配 dataDir 时不缓存绝对路径（换 DSH_HOME 必须跟着走
 		assert.equal(listArchived(db).length, 0, '⑩记录也清掉');
 		console.log('✓ ⑩ 删除边界');
 		db.close();
+	});
+}
+
+// ⑪ 双向搬家（#287 / #288）：记录上次生效目录，支持 自定义→默认、A→B。
+//    之前只认「默认→自定义」单向：改回默认会直接用空库启动，换目录会把数据丢在旧目录。
+//    ⚠️ 不能用 KV 记上次目录 —— 搬家时库还没开。所以记在配置文件 `dataDirActive` 里。
+{
+	/** 先把数据搬到 A，再改配置到 B，检查数据是否跟着走。 */
+	const { readFileSync: rf } = await import('node:fs');
+
+	test('⑪ 自定义 A → 自定义 B：数据跟着搬', async () => {
+		const { home } = seedHome('dd-i-a-');
+		const a = join(home, 'a', 'data');
+		const b = join(home, 'b', 'data');
+		setDataDir(a);
+		await ensureDataDir({ log: () => {} });
+		assert.equal(resolve(fishSoulDir()), resolve(a), '⑪前置：数据在 A');
+
+		setDataDir(b);
+		const r = await ensureDataDir({ log: () => {} });
+		assert.equal(r.moved, true, '⑪A→B 应该搬');
+		assert.equal(resolve(r.dir), resolve(b), '⑪指向 B');
+		assert.equal(rf(join(b, 'soul.db'), 'utf8').length, 1234, '⑪数据真的在 B');
+		assert.ok(!existsSync(a), '⑪A 不能再原地占着');
+		const siblings = readdirSync(join(home, 'a'));
+		const prefix = ['data', 'moved'].join('.') + '-';
+		assert.ok(siblings.some((n) => n.startsWith(prefix)), `⑪A 应改名留档，实际：${siblings.join(', ')}`);
+		console.log('✓ ⑪ A → B');
+	});
+
+	test('⑪ 自定义 → 默认：清空配置就把数据搬回来', async () => {
+		const { home, old } = seedHome('dd-i-b-');
+		const a = join(home, 'custom');
+		setDataDir(a);
+		await ensureDataDir({ log: () => {} });
+		assert.equal(resolve(fishSoulDir()), resolve(a), '⑪前置：数据在自定义目录');
+
+		setDataDir(null);
+		const r = await ensureDataDir({ log: () => {} });
+		assert.equal(r.moved, true, '⑪回默认应该搬');
+		assert.equal(resolve(r.dir), resolve(old), '⑪指向默认目录');
+		assert.equal(rf(join(old, 'soul.db'), 'utf8').length, 1234, '⑪数据真的回到了默认目录');
+		assert.equal(configuredDataDir(), null, '⑪配置确实是空的');
+		assert.equal(resolve(fishSoulDir()), resolve(old), '⑪fishSoulDir 回到默认');
+		console.log('✓ ⑪ 自定义 → 默认');
+	});
+
+	test('⑪ 回默认失败 → 回退到自定义目录，绝不空库启动', async () => {
+		const { home } = seedHome('dd-i-c-');
+		const a = join(home, 'custom');
+		setDataDir(a);
+		await ensureDataDir({ log: () => {} });
+		assert.equal(resolve(fishSoulDir()), resolve(a), '⑪前置：数据在自定义目录');
+
+		// 注入一个「复制后立刻报错」的 copy ⇒ 搬家流程在 copy 这步就失败。
+		// （Windows 上 chmod 挡不住 rm/mkdir，文件占位又会被 moveTo 先 rm 掉，只能走注入。）
+		const boom = async () => { throw new Error('disk full'); };
+		setDataDir(null);
+		await assert.rejects(
+			() => ensureDataDir({ log: () => {}, copy: boom }),
+			/disk full/,
+			'⑪应抛出'
+		);
+		// 回退到自定义目录 —— 配置已清空但数据还在那，启动时必须还能用
+		assert.equal(resolve(fishSoulDir()), resolve(a), '⑪回退到自定义目录');
+		assert.equal(rf(join(a, 'soul.db'), 'utf8').length, 1234, '⑪数据完好');
+		assert.ok(!existsSync(join(home, 'fish-soul.incoming')), '⑪半份数据要清掉');
+		console.log('✓ ⑪ 回默认失败 → 回退');
 	});
 }

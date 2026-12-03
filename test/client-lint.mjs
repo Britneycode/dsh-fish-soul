@@ -50,11 +50,13 @@ assert.match(narrow, /\.fs-tab\{flex:none\}/);
 assert.match(narrow, /grid-template-rows:auto minmax\(0,1fr\)/);
 console.log('  ✓ 窄容器：顶部导航吸顶、单行并可横向滚动');
 
-// 插件主题遵循宿主 --dsw-alias-* 令牌并提供暗/浅色兜底；数值与进度条沿用统一规则。
-assert.match(css, /--bg-window:var\(--dsw-alias-bg-module-platform,#0f1116\);--bg-sidebar:var\(--dsw-alias-bg-module-platform,#0b0d11\);--bg-surface:var\(--dsw-alias-bg-layer-1,#14171f\);--bg-control:var\(--dsw-alias-bg-layer-3,#0b0d12\)/);
-assert.match(css, /--border-hairline:var\(--dsw-alias-border-l2,rgba\(255,255,255,\.055\)\);--border-subtle:var\(--dsw-alias-border-l3,rgba\(255,255,255,\.095\)\)/);
-assert.match(css, /html\[data-ds-theme-source\] body:not\(\[data-ds-dark-theme\]\)/);
-assert.match(css, /--accent:var\(--dsw-alias-state-business-primary,#4d6bfe\)/);
+// 插件使用极简水墨 × 锦鲤微点睛独立无蓝调色板，仅随宿主深浅模式切换；数值与进度条沿用统一规则。
+assert.match(css, /--bg-window:#0d0d0e;--bg-sidebar:#121214;--bg-surface:#18181b;--bg-control:#111113/);
+assert.match(css, /--border-hairline:rgba\(255,255,255,\.075\);--border-subtle:rgba\(255,255,255,\.14\)/);
+assert.match(css, /html\[data-ds-theme-source\] body:not\(\[data-ds-dark-theme\]\) :is\(\.fs,\.fs-page-shell\)\{[^}]*--bg-window:#f6f6f7;[^}]*--accent:#18181b/);
+assert.match(css, /--accent:#e4e4e7/);
+assert.match(css, /--fs-micro-accent:#ef6c57/);
+assert.doesNotMatch(css, /#4d6bfe/i);
 assert.match(css, /\.fs-track\{[^}]*height:5px/);
 assert.match(css, /\.fs-row-meta\{[^}]*font-variant-numeric:tabular-nums/);
 assert.doesNotMatch(main, /desc && !tip \? h\("span", \{ className: "fs-row-desc"/);

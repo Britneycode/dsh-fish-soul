@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 
 const ok = (msg) => console.log(`✓ ${msg}`);
 
-const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
+const src = readFileSync(new URL('../lib/index-context.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
 
 /**
  * 2026-11-09 真机抓的抖音私信表情面板（21 个，全部带名字、可点）。

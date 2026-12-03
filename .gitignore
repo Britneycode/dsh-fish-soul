@@ -28,6 +28,7 @@ scripts/check-mention-who.mjs
 # 其他本机临时探针脚本
 scripts/_watch-live.mjs
 scripts/_livecheck*.mjs
+.alma/
 .alma-snapshots
 
 # AI 交接文档：只在本机，不进公开仓库（含本机路径 / 半成品状态 / 内部复盘）

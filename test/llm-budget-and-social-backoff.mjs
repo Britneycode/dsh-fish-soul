@@ -298,10 +298,12 @@ try {
 			+ '\n  Node 侧的helper（如 cardJs）要留在 douyin-social.js —— 搬到这里却不导出，'
 			+ '\n  调用方会在运行时 ReferenceError，而且单测抓不到（要真浏览器）。');
 
-		// 反向：douyin-social.js 里必须真的有 cardJs（它是发图文的必经函数）
+		// 反向：cardJs 必须在某个 douyin-social*.js 里定义且被 host 模块拿到（2026-12-03 拆到 pure 文件）
+		const pureSrc = readFileSync(new URL('../lib/douyin-social-pure.js', import.meta.url), 'utf8');
 		const socSrc = readFileSync(new URL('../lib/douyin-social.js', import.meta.url), 'utf8');
-		assert.match(socSrc, /^function cardJs\(/m, 'douyin-social.js 里必须定义 cardJs（发图文要用它生成卡片脚本）');
-		ok('模块边界：dom 模块纯数据、cardJs 留在 host 模块');
+		assert.match(pureSrc, /^export function cardJs\(/m, 'douyin-social-pure.js 里必须定义并导出 cardJs（发图文要用它生成卡片脚本）');
+		assert.match(socSrc, /\bcardJs\b/, 'douyin-social.js 里必须 import cardJs（发图文路径要调它）');
+		ok('模块边界：dom 模块纯数据、cardJs 在 pure 文件且 host 模块拿得到');
 	}
 
 	// 8. client.models.js 端到端渲染与预算输入框状态同步

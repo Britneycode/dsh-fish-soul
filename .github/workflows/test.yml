@@ -68,6 +68,7 @@ jobs:
         run: |
           git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
           BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          if [ -z "$BASE" ]; then echo "::error::取不到与 ${{ github.base_ref }} 的共同祖先"; exit 1; fi
           CODE=$(git diff --name-only "$BASE" HEAD -- 'lib/**' 'scripts/**' | grep -E '\.(js|mjs)$' || true)
           TEST=$(git diff --name-only "$BASE" HEAD -- 'test/**' | grep -E '\.mjs$' || true)
           echo "代码文件：${CODE:-（无）}"
@@ -90,6 +91,7 @@ jobs:
         run: |
           git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
           BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          if [ -z "$BASE" ]; then echo "::error::取不到与 ${{ github.base_ref }} 的共同祖先"; exit 1; fi
           # 不带 --strict：只提示不拦（转硬闸时去掉这个注释、加 --strict 即可）
           node scripts/new-export-gate.mjs --base "$BASE" --head HEAD
 
@@ -101,6 +103,7 @@ jobs:
         run: |
           git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
           BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          if [ -z "$BASE" ]; then echo "::error::取不到与 ${{ github.base_ref }} 的共同祖先"; exit 1; fi
           node scripts/pr-diff-hygiene.mjs --base "$BASE" --head HEAD
 
       # 快速闸：语法 + client-lint + 测试链自指，30 秒内出结果。

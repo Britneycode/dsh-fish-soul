@@ -50,12 +50,12 @@ assert.match(narrow, /\.fs-tab\{flex:none\}/);
 assert.match(narrow, /grid-template-rows:auto minmax\(0,1fr\)/);
 console.log('  ✓ 窄容器：顶部导航吸顶、单行并可横向滚动');
 
-// 插件使用极简水墨 × 锦鲤微点睛独立无蓝调色板，仅随宿主深浅模式切换；数值与进度条沿用统一规则。
-assert.match(css, /--bg-window:#0d0d0e;--bg-sidebar:#121214;--bg-surface:#18181b;--bg-control:#111113/);
+// 插件使用冷峻银灰极简 × 光学液体玻璃调色板，仅随宿主深浅模式切换；数值与进度条沿用统一规则。
+assert.match(css, /--bg-window:#0b0c0e;--bg-sidebar:#111215;--bg-surface:#17181c;--bg-control:#101114/);
 assert.match(css, /--border-hairline:rgba\(255,255,255,\.075\);--border-subtle:rgba\(255,255,255,\.14\)/);
-assert.match(css, /html\[data-ds-theme-source\] body:not\(\[data-ds-dark-theme\]\) :is\(\.fs,\.fs-page-shell\)\{[^}]*--bg-window:#f6f6f7;[^}]*--accent:#18181b/);
-assert.match(css, /--accent:#e4e4e7/);
-assert.match(css, /--fs-micro-accent:#ef6c57/);
+assert.match(css, /html\[data-ds-theme-source\] body:not\(\[data-ds-dark-theme\]\) :is\(\.fs,\.fs-page-shell\)\{[^}]*--bg-window:#f5f6f8;[^}]*--accent:#272a30/);
+assert.match(css, /--accent:#e4e6eb/);
+assert.match(css, /--fs-micro-accent:#d4d8e0/);
 assert.doesNotMatch(css, /#4d6bfe/i);
 assert.match(css, /\.fs-track\{[^}]*height:5px/);
 assert.match(css, /\.fs-row-meta\{[^}]*font-variant-numeric:tabular-nums/);

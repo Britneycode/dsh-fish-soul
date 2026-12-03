@@ -44,9 +44,22 @@ jobs:
       # 纯文档 PR 也必须过脱敏与版本一致检查（防凭据/uid 借文档改写进公开仓库）
       - name: 安全与版本必跑闸（纯文档 PR 也必须过）
         run: |
+          # 作者闸要查的是「本次推送带进来的提交」。浅克隆下 origin/main == HEAD，
+          # 不传 base 会算出 origin/main..HEAD = 0 笔 ⇒ 闸门永远绿（#287）。
+          # PR：与下面的闸门一样取 merge-base；push：取 github.event.before（新分支时为全零，退到 HEAD~1）。
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
+            AUTHOR_BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          else
+            git fetch --depth=50 origin ${{ github.ref_name }} 2>/dev/null || true
+            AUTHOR_BASE="${{ github.event.before }}"
+            if [ -z "$AUTHOR_BASE" ] || echo "$AUTHOR_BASE" | grep -qE "^0+$"; then AUTHOR_BASE=$(git rev-parse HEAD~1 2>/dev/null || echo HEAD); fi
+          fi
+          if [ -z "$AUTHOR_BASE" ]; then echo "::error::作者闸取不到 base，拒绝静默通过"; exit 2; fi
+          echo "作者闸 base: $AUTHOR_BASE"
           node test/check-secrets.mjs
           node test/check-release-version.mjs
-          node test/check-commit-author.mjs
+          node test/check-commit-author.mjs "$AUTHOR_BASE"
           node test/check-docs-version-refs.mjs
           node test/affected-suites-test.mjs
           node test/check-commit-author-rule.mjs

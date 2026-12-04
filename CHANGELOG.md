@@ -1,4 +1,8 @@
 # dsh-fish-soul 变更记录
+- v0.19.32：抖音开放 CLI 设置页面板 + hybrid 读回作品 id 修复（#298 / #299）。
+  - **设置页 CLI 面板（#298）**：v0.19.31 引入的 douyin-open-cli 混合后端补上设置页 UI —— 「抖音开放 CLI」分组可选 `browser` / `hybrid` 后端，hybrid 下显示扫码登录入口（CliQrView 轮询二维码、失败收敛停轮询），「现在发一条视频」「回评论」按钮在 hybrid 模式下不再因浏览器未运行而禁用。配套移除 `pr-diff-hygiene` 的 4 个 `douyin.cli.*` schema 豁免（后端先行 → UI 补齐 → 移除豁免闭环）。
+  - **hybrid 读回作品 id 修复（#299）**：读回作品 id 的判断从「要不要浏览器锁」改为「driver 自己带没带回来」（`published.workId === undefined`）。CLI 的 `publishVideo` 直接从投稿响应解析出 workId，不再被「不需要锁」误判成「也不用读 id」；人工核实「已发布」路径在 hybrid 下不再抢浏览器锁（CLI 的 `listWorks` 走 `video.list` 不碰浏览器），避免浏览器没启动时白等锁。
+
 - v0.19.31：抖音开放 CLI 混合后端（douyin-open-cli hybrid backend，#296）。
   - **功能**：新增「抖音开放 CLI」混合驱动。配置 `douyin.cli.socialBackend` 默认 `browser` —— 不配置时**逐字节保持旧行为**，现有安装零影响。切到 `hybrid` 后：发视频走 CLI `video upload/publish`、评论轮询与回复走 CLI `comment` 系列、刷抖音口播文案可选接 CLI `video text`；图文发布、配乐、带图评论（浏览器在线时）等仍走专用浏览器驱动。
   - **防重发**：CLI 返回 `WRITE_OUTCOME_UNKNOWN` 时落 `WRITE_ATTEMPTED_UNKNOWN`，与 `DouyinPostJobs` 防重发状态机对齐 —— 投稿结果未知不会当作失败重发。CLI 未登录 / 缺 `video.create` 权限时在调付费视频生成**之前**拦截，不白花钱。

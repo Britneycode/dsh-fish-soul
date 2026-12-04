@@ -12,16 +12,20 @@ on:
     # ⚠️ PR 不能用 paths-ignore：跳过后必需的 "test" check 会一直 pending 卡住合并。
     # 取而代之：job 里 diff 判断，纯文档改动 30 秒内成功退出，check 有结论不卡 PR。
   workflow_dispatch:
+# 同一个 PR 连推时只跑最新的（旧 run 直接取消）。
+# 🔴 main 上永不取消：每个提交都要完整跑过，失败不能被后一个成功提交「盖掉」。
+#    所以 cancel-in-progress 只在 pull_request 事件为真；
+#    main 的 group 用 github.sha（每个提交各自一组），天然不会互相取消。
+# ⚠️ 必须放 workflow 级：放 job 级时只取消那一个 job，chromium / merge-gate 照旧跑完。
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 jobs:
   npm-test:
     runs-on: ubuntu-latest
-    # 只有 PR 允许取消在跑的旧 run（连推时只看最新结果）；push 到 main 永不取消——
-    # 每个提交都要完整跑过，失败绝不能被后一个成功提交「盖掉」
-    concurrency:
-      group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - name: 判断是否纯文档改动
@@ -150,29 +154,50 @@ jobs:
       #    `CDP 端口 43009 没响应`，105 秒才挂。
       #    ⇒ **加套件会改变并行调度**：并行批里不该留任何真启浏览器的套件。
       #    判据：本地串行绿 + 本地并行 4 绿 + diff 里没动那个模块 ⇒ 先怀疑调度。
-      - run: node test/parallel.mjs 4 --skip "douyin-browser|douyin-music|douyin-video-driver|douyin-wave12-fixes"
+      # ⚠️ 这个 --skip 比上一次多了 13 项：快速闸（上一步）与必跑闸（再上一步）已经
+      #    各自跑过它们一遍。重复跑第二遍纯属浪费（13 个套件约 20 秒）。
+      #    覆盖没减 —— 闸门步骤在这步之前，那里挂了这步根本不会执行、整个 job 照旧红。
+      #    package.json 的 test 链**不动**：本地和别处跑 `npm test` 仍是全量。
+      - run: node test/parallel.mjs 4 --skip "(?:^|/)douyin-browser\.mjs$|(?:^|/)douyin-music\.mjs$|(?:^|/)douyin-video-driver\.mjs$|(?:^|/)douyin-wave12-fixes\.mjs$|(?:^|/)check-secrets\.mjs$|(?:^|/)check-release-version\.mjs$|(?:^|/)check-commit-author\.mjs$|(?:^|/)check-docs-version-refs\.mjs$|(?:^|/)check-commit-author-rule\.mjs$|(?:^|/)check-commit-author-wire\.mjs$|(?:^|/)check-docs-version-refs-rule\.mjs$|(?:^|/)check-docs-version-refs-wire\.mjs$|(?:^|/)client-lint\.mjs$|(?:^|/)client-syntax\.mjs$|(?:^|/)check-test-chain\.mjs$|(?:^|/)check-route-guard\.mjs$|(?:^|/)check-client-imports\.mjs$"
         if: steps.docs.outputs.only != '1'
         env:
           FISH_SOUL_CDP_WAIT_MS: '90000'
 
-      # 4 个真启 Chromium 的套件挪到独立的 `chromium` job（与 npm-test 并行跑）。
-      # 必需 check 挂在下面的 `merge-gate` 上 —— 主 job 提前结束也能被拦住。
-
-  # 4 个真启 Chromium 的套件：独立 job，与 npm-test 并行跑。
-  # 原来和 npm-test 串在一个 job 里 —— 总共 ~157 秒全在等浏览器冷启动，
-  # 而 npm-test 那个 job 本身 ~90 秒就结束了。独立 job 后 wall-clock 取两者较大值。
-  # 判据：CI 只有 4 vCPU，4 个套件并发 4 刚好打满；再加就互相抢。
+  # 4 个真启 Chromium 的套件：**每套一台机器**（matrix）。
+  # 以前 4 个挤在一个 4 vCPU runner 上串行（共 157s）；改成同 job 并发后仍要 106s
+  # —— 4 个 Chromium 抢 4 个核，冷启动互相拖。matrix 后各拿一整台，互不影响。
+  # 判据：本机 16 核 4 并发时最慢那套 52s；CI 4 vCPU 4 并发 106s ⇒ 就是资源争用。
   chromium:
     runs-on: ubuntu-latest
+    strategy:
+      # 某一套挂了不代表别的不用跑完 —— 一次看齐全部结果，省一轮来回
+      fail-fast: false
+      matrix:
+        suite:
+          - douyin-browser
+          - douyin-music
+          - douyin-video-driver
+          - douyin-wave12-fixes
     steps:
       - uses: actions/checkout@v4
+      - name: 判断是否纯文档改动
+        if: github.event_name == 'pull_request'
+        id: docs
+        run: |
+          # 与 npm-test 里的判断同款：纯文档 PR 不起浏览器（否则白开 4 个 Chromium）
+          git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
+          BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          if [ -z "$BASE" ]; then echo "::error::取不到共同祖先"; exit 1; fi
+          CODE=$(git diff --name-only "$BASE" HEAD -- . ':(exclude)**.md' ':(exclude)docs/**')
+          if [ -z "$CODE" ]; then echo "only=1" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node test/parallel.mjs 4 --all --only "douyin-browser|douyin-music|douyin-video-driver|douyin-wave12-fixes"
+      - name: 跑 ${{ matrix.suite }}
+        if: steps.docs.outputs.only != '1'
+        run: node test/${{ matrix.suite }}.mjs
         env:
           FISH_SOUL_CDP_WAIT_MS: '90000'
-
   # 🔴 必需 check 挂在这里（不在 npm-test / chromium 上）
   #    原来必需 check 叫「npm-test」，挪到 merge-gate 后要同步改 ruleset。
   #    作用：无论 npm-test 和 chromium 谁先绿，merge-gate 都等两个都绿才绿；
@@ -186,6 +211,8 @@ jobs:
         run: |
           echo "npm-test: ${{ needs.npm-test.result }}"
           echo "chromium: ${{ needs.chromium.result }}"
-          if [ "${{ needs.npm-test.result }}" != "success" ] || [ "${{ needs.chromium.result }}" != "success" ]; then
-            echo "::error::上游没全绿（npm-test=${{ needs.npm-test.result }} chromium=${{ needs.chromium.result }}）"; exit 1;
+          # chromium 在纯文档 PR 上是 skipped（那不是失败）；npm-test 从不跳过。
+          case "${{ needs.chromium.result }}" in success|skipped) CH_OK=1 ;; *) CH_OK=0 ;; esac
+          if [ "${{ needs.npm-test.result }}" != "success" ] || [ "$CH_OK" != "1" ]; then
+            echo "::error::上游没全绿（npm-test=${{ needs.npm-test.result }} chromium=${{ needs.chromium.result }}）"; exit 1
           fi

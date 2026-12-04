@@ -49,25 +49,33 @@ const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
 const skipMatch = wf.match(/node test\/parallel\.mjs[^\n]*--skip "([^"]+)"/);
 assert.ok(skipMatch, 'CI 里找不到 `node test/parallel.mjs ... --skip "..."` 这一步');
 const ciSkip = skipMatch[1];
-const ciExcluded = new Set(ciSkip.split('|').map((s) => s.trim()).filter(Boolean));
+// 🔴 不能按 `|` 切分再比名字：现在的写法是完整文件名锚点
+//    （`(?:^|/)check-secrets\.mjs$`），切成片段后跟套件名永远不相等。
+//    正确判据是「拿这个正则去匹配套件路径」，和 parallel.mjs 里的实际行为一致。
+const ciSkipRe = new RegExp(ciSkip);
 for (const s of suites) {
-	assert.ok(ciExcluded.has(s), `CI 的 --skip 正则漏了 ${s}（正则是：${ciSkip}）`);
-}
-for (const s of ciExcluded) {
-	assert.ok(
-		suites.includes(s),
-		`CI 的 --skip 排除了 ${s}，但它不在 chromium-suites.json 里 —— 排除了却没人单独跑它，等于不测`
-	);
+	assert.ok(ciSkipRe.test(`test/${s}.mjs`), `CI 的 --skip 正则漏了 ${s}（正则是：${ciSkip}）`);
 }
 
-// 每个成员都在 chromium job 的 --only 里（那一行是：node test/parallel.mjs 4 --all --only "a|b|c|d"）
-const onlyMatch = wf.match(/--all --only "([^"]+)"/);
-assert.ok(onlyMatch, 'CI 里找不到 chromium job 的 --all --only "..." 那一行');
-const ciOnly = new Set(onlyMatch[1].split('|').map((s) => s.trim()).filter(Boolean));
+// 每个成员都在 chromium job 的 matrix 里（那一段是 strategy.matrix.suite 下的列表）。
+//    历史：最早是「每成员一个 run 步骤」；后来改成一个 job 里 `--all --only "a|b|c|d"`；
+//    现在每套一台机器（matrix），所以要抓 matrix 列表。
+const matrixBlock = wf.match(/matrix:\s*\n\s*suite:\s*\n((?:\s*-\s*\S+\s*\n)+)/);
+assert.ok(matrixBlock, 'CI 里找不到 chromium job 的 matrix.suite 列表');
+const ciMatrix = matrixBlock[1]
+	.split('\n')
+	.map((l) => l.replace(/^\s*-\s*/, '').trim())
+	.filter(Boolean);
+assert.equal(ciMatrix.length, suites.length, `chromium matrix 有 ${ciMatrix.length} 项，名单是 ${suites.length} 项`);
 for (const s of suites) {
-	assert.ok(ciOnly.has(s), `chromium job 的 --only 漏了 ${s}（正则是：${onlyMatch[1]}）`);
+	assert.ok(ciMatrix.includes(s), `chromium matrix 漏了 ${s}（实际是：${ciMatrix.join(', ')}）`);
 }
-assert.equal(ciOnly.size, suites.length, 'chromium job 的 --only 与名单长度不一致（多了或少了）');
+
+// 每个成员都要真的被跑到：matrix 里的名字必须出现在 `run: node test/<suite>.mjs` 里
+assert.ok(
+	/run: node test\/\$\{\{\s*matrix\.suite\s*\}\}\.mjs/.test(wf),
+	'chromium job 没有按 matrix.suite 跑对应套件（run 行里找不到 ${{ matrix.suite }}）'
+);
 // ⑤ 排除必须与 --only 叠加，不能二选一。
 //    真实故障：`npm run test:douyin` 是 `--only douyin`，会把 4 个 Chromium 套件
 //    全选进并行批 —— 那正是名单要避免的。判据是源码里那句 skipRe 赋值同时用到

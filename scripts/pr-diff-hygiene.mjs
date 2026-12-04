@@ -45,11 +45,6 @@ export const SCHEMA_UI_ALLOWLIST = new Map([
 	// 「父键 fishSoul 与叶子 dataDir 同行」找，这里必然找不到。它也不能走普通 schema 保存：
 	// 这个值要在 `openDatabase()` **之前**读到，所以真正的读取是 db.js 的 configuredDataDir()。
 	['fishSoul.dataDir', '设置页「记忆存档 → 数据目录」已提供输入框；走 /storage/datadir 而非 schema 保存（必须在建库前读到）'],
-	// 抖音开放 CLI 混合后端（#296）：后端先行 PR，配置与扫码接口已就绪，设置页 CLI 面板在后续 UI PR 补齐；binaryPath / authDir 亦属本机高级路径。
-	['douyin.cli.socialBackend', '抖音 CLI 混合后端开关（browser / hybrid）；后端先行，设置页入口在后续 UI PR 补齐'],
-	['douyin.cli.binaryPath', '自定义 douyin-open-cli 可执行文件路径；本机高级配置，默认走 PATH'],
-	['douyin.cli.authDir', '自定义 douyin-open-cli 凭证目录（绝对路径）；本机高级配置'],
-	['douyin.cli.browseText', '刷抖音时可选调用 CLI video text 补强口播文案；后端先行，设置页入口在后续 UI PR 补齐'],
 ]);
 
 /**

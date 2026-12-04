@@ -504,6 +504,20 @@ try {
 		console.log('✓ 8. 审查回归（带图评论加锁、token_expired 续期、WRITE_NOT_ATTEMPTED 不误锁、非 PNG 拦截）');
 	}
 
+	// 9. 前端设置页 client.douyin.js：CLI 配置回显、扫码路由接线与 hybrid 模式下按钮解禁
+	{
+		const clientSrc = readFileSync(new URL('../lib/client.douyin.js', import.meta.url), 'utf8');
+		assert.ok(clientSrc.includes('抖音开放 CLI'), '设置页应包含「抖音开放 CLI」分组');
+		assert.ok(clientSrc.includes('/douyin/cli/status'), '设置页应接入 /douyin/cli/status');
+		assert.ok(clientSrc.includes('/douyin/cli/login/begin'), '设置页应接入 /douyin/cli/login/begin');
+		assert.ok(clientSrc.includes('/douyin/cli/login/complete'), '设置页应接入 /douyin/cli/login/complete');
+		assert.ok(clientSrc.includes('(!running && !cliHybrid)'), 'hybrid 模式下发视频与回评论按钮不应被 !running 禁用');
+		for (const key of ['socialBackend', 'binaryPath', 'authDir', 'browseText']) {
+			assert.ok(clientSrc.includes(key), `设置页应绑定 douyin.cli.${key}`);
+		}
+		console.log('✓ 9. 设置页 client.douyin.js CLI 面板、扫码路由与 hybrid 按钮联动');
+	}
+
 	console.log('\ndouyin-social-cli ok');
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

@@ -1,0 +1,83 @@
+/**
+ * CI 工作流三条不变量 —— 都是「改的时候觉得对、跑起来才发现错」的地方。
+ *
+ * 为什么要有这个检查（2026-12-04）：
+ *   上一轮（#303）把 4 个 Chromium 套件挪进独立 job，留下三个洞，
+ *   每一个都不会让 CI 变红 —— 只会让 wall-clock 悄悄变长、或者让 PR 卡住：
+ *
+ *   ① **concurrency 挂在 job 级**：连推 PR 时只有 npm-test 被取消，
+ *      chromium / merge-gate 照旧跑完 ⇒ 白跑 4 个 Chromium。
+ *   ② **chromium 没有「纯文档跳过」判断**：只改 README 的 PR 也要开 4 个浏览器。
+ *   ③ **merge-gate 把 skipped 当失败**：②一加上，纯文档 PR 的 chromium 就是 skipped，
+ *      而 merge-gate 只认 success ⇒ 必需 check 永远红，PR 彻底合不进去。
+ *
+ *   ⇒ 凡「跳过某一步」，都要回头看**下游谁在消费它的 result**。
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const root = join(import.meta.dirname, '..');
+const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
+
+// ① concurrency 必须在 workflow 级（顶层缩进），不能挂在 job 下面
+assert.ok(
+	/^concurrency:$/m.test(wf),
+	'concurrency 不在 workflow 顶层 —— 挂 job 级时只取消那一个 job，' +
+		'chromium / merge-gate 照旧跑完（连推 PR 时白跑 4 个 Chromium）'
+);
+assert.ok(
+	!/^ {4}concurrency:$/m.test(wf),
+	'有 job 级的 concurrency —— 必须挪到 workflow 级，否则其余 job 不会被取消'
+);
+// main 永不取消：cancel-in-progress 必须依赖事件类型
+assert.ok(
+	/cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/.test(wf),
+	"cancel-in-progress 必须是 `${{ github.event_name == 'pull_request' }}` —— " +
+		'main 上每个提交都要完整跑过，不能被后一个成功提交盖掉'
+);
+
+// ② chromium job 必须有「纯文档改动」判断，且跑测试那步要认它
+const chromium = wf.match(/\n  chromium:\n([\s\S]*?)(?=\n  [a-z][a-z-]*:\n)/);
+assert.ok(chromium, '找不到 chromium job');
+const chromiumBody = chromium[1];
+assert.ok(
+	/id: docs/.test(chromiumBody),
+	'chromium job 没有「纯文档改动」判断 —— 只改 md 的 PR 也要开 4 个 Chromium'
+);
+assert.ok(
+	/steps\.docs\.outputs\.only != '1'/.test(chromiumBody),
+	'chromium 跑测试那一步没有 `if: steps.docs.outputs.only != \'1\'` —— 判断算出来了却没用'
+);
+
+// ③ merge-gate 必须接受 skipped（纯文档 PR 的 chromium 就是 skipped）
+const gate = wf.match(/\n  merge-gate:\n([\s\S]*)$/);
+assert.ok(gate, '找不到 merge-gate job');
+const gateBody = gate[1];
+// 抓「当成通过」的那个 case 分支：`<状态们>) CH_OK=1`
+const okBranch = gateBody.match(/^\s*([a-z|\s]+)\)\s*CH_OK=1\s*;;?/m);
+assert.ok(okBranch, 'merge-gate 里找不到「判定通过」的 case 分支（形如 `success|skipped) CH_OK=1 ;;`）');
+const okStates = okBranch[1].split('|').map((s) => s.trim()).filter(Boolean);
+
+// ③ skipped 必须在放行名单里 —— 纯文档 PR 的 chromium 就是 skipped
+assert.ok(
+	okStates.includes('skipped'),
+	`merge-gate 的通过分支是「${okStates.join('|')}」，不含 skipped —— ` +
+		'纯文档 PR 的 chromium 是 skipped，必需 check 会永远红，PR 合不进去'
+);
+assert.ok(
+	okStates.includes('success'),
+	`merge-gate 的通过分支是「${okStates.join('|')}」，不含 success`
+);
+
+// ④ 但不能放宽成「除了 failure 都算过」：cancelled 必须拦下
+//    （被取消的 run 没有真的验过代码，放过去等于让任意 PR 靠取消混进来）
+for (const mustFail of ['cancelled', 'failure']) {
+	assert.ok(
+		!okStates.includes(mustFail),
+		`merge-gate 把 ${mustFail} 也算通过了（通过分支是「${okStates.join('|')}」）—— ` +
+			'被取消 / 失败的 run 必须拦下'
+	);
+}
+
+console.log('✓ CI 工作流三条不变量：concurrency 在顶层（main 不取消）/ chromium 跳过纯文档 / merge-gate 认 skipped');

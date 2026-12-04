@@ -12,16 +12,19 @@ on:
     # ⚠️ PR 不能用 paths-ignore：跳过后必需的 "test" check 会一直 pending 卡住合并。
     # 取而代之：job 里 diff 判断，纯文档改动 30 秒内成功退出，check 有结论不卡 PR。
   workflow_dispatch:
+# 同一个 PR 连推时只跑最新的（旧 run 直接取消）。
+# 🔴 main 上永不取消：每个提交都要完整跑过，失败不能被后一个成功提交「盖掉」。
+#    main 用 github.sha 分组，每个提交各自一组，天然不会互相取消。
+# ⚠️ 必须在 workflow 级，不能挂 job 级：挂 job 级时只有那一个 job 会被取消，
+#    chromium / merge-gate 照旧跑完 —— 连推时白跑 4 个 Chromium。
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   npm-test:
     runs-on: ubuntu-latest
-    # 只有 PR 允许取消在跑的旧 run（连推时只看最新结果）；push 到 main 永不取消——
-    # 每个提交都要完整跑过，失败绝不能被后一个成功提交「盖掉」
-    concurrency:
-      group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - name: 判断是否纯文档改动
@@ -166,10 +169,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # 纯文档 PR 不该起浏览器：npm-test 里有同款判断，这里上一轮漏了
+      # ⇒ 只改 README 的 PR 也要白开 4 个 Chromium、跑满 ~110 秒。
+      - name: 判断是否纯文档改动
+        if: github.event_name == 'pull_request'
+        id: docs
+        run: |
+          git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
+          BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
+          if [ -z "$BASE" ]; then echo "::error::取不到与 ${{ github.base_ref }} 的共同祖先"; exit 1; fi
+          CODE=$(git diff --name-only "$BASE" HEAD -- . ':(exclude)**.md' ':(exclude)docs/**')
+          if [ -z "$CODE" ]; then echo "only=1" >> "$GITHUB_OUTPUT"; echo "纯文档改动，不起浏览器"; else echo "有代码改动"; fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: node test/parallel.mjs 4 --all --only "douyin-browser|douyin-music|douyin-video-driver|douyin-wave12-fixes"
+        if: steps.docs.outputs.only != '1'
         env:
           FISH_SOUL_CDP_WAIT_MS: '90000'
 
@@ -186,6 +201,12 @@ jobs:
         run: |
           echo "npm-test: ${{ needs.npm-test.result }}"
           echo "chromium: ${{ needs.chromium.result }}"
-          if [ "${{ needs.npm-test.result }}" != "success" ] || [ "${{ needs.chromium.result }}" != "success" ]; then
+          # chromium 在纯文档 PR 上整段跳过 ⇒ 结果可能是 skipped，那不算失败。
+          # npm-test 从不跳过（它靠步骤级 if 短路，job 本身仍 success）。
+          case "${{ needs.chromium.result }}" in
+            success|skipped) CH_OK=1 ;;
+            *) CH_OK=0 ;;
+          esac
+          if [ "${{ needs.npm-test.result }}" != "success" ] || [ "$CH_OK" != "1" ]; then
             echo "::error::上游没全绿（npm-test=${{ needs.npm-test.result }} chromium=${{ needs.chromium.result }}）"; exit 1;
           fi

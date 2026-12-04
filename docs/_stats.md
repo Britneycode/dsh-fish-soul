@@ -11,18 +11,19 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 127 |
-| `test/` 磁盘 `.mjs` | 303 |
-| 真套件数 | **291**（全部登记在 test 链：289 条） |
+| `test/` 磁盘 `.mjs` | 304 |
+| 真套件数 | **292**（全部登记在 test 链：290 条） |
 | 非套件辅助脚本 | 12（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
-| 日常命令跑的套件数 | 287（= 真套件 − Chromium 批） |
-| HEAD | `6978c2b` |
+| 日常命令跑的套件数 | 288（= 真套件 − Chromium 批） |
+| HEAD | `fbd0946` |
 
 ## 机械约束闸
 
 这些是**已经由工具保证**的规则，文字文档只需引用、不必重复描述：
 
 - `node test/check-chromium-suites.mjs` —— Chromium 套件名单三处一致 —— test/chromium-suites.json 是唯一来源
+- `node test/check-ci-workflow-invariants.mjs` —— CI 工作流三条不变量 —— 都是「改的时候觉得对、跑起来才发现错」的地方
 - `node test/check-client-imports.mjs` —— 静态检查：client 半边（client.js）不能 import 宿主侧模块
 - `node test/check-commit-author-rule.mjs` —— 提交作者检查器（test/check-commit-author.mjs）的测试
 - `node test/check-commit-author-wire.mjs` —— test/check-commit-author.mjs 的接线测试：这个闸门必须真的接进 test 链和 CI

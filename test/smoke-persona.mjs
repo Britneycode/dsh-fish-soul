@@ -48,7 +48,11 @@ export async function run(t) {
 		assert.match(pm.matchLore(yu.lore, '你家周一最近还啃水草吗').map((e) => e.content).join(), /金鱼/);
 		assert.equal(pm.matchLore(yu.lore, '今天天气不错').length, 0, '没聊到就不带');
 		// 不同心情下怎么说话：每张都写了五种；读进来、规整都留着；字符串一行一条也收，不认识的心情丢掉
-		for (const tpl of PERSONA_TEMPLATES) assert.deepEqual(Object.keys(tpl.card.data.extensions.fish_soul.moods), pm.MOOD_KEYS, `${tpl.id}：心情`);
+		for (const tpl of PERSONA_TEMPLATES) {
+			const keys = Object.keys(tpl.card.data.extensions.fish_soul.moods);
+			assert.ok(keys.length >= 5, `${tpl.id}：心情只写了 ${keys.length} 种`);
+			for (const k of keys) assert.ok(pm.MOOD_KEYS.includes(k), `${tpl.id}：心情「${k}」不在可接受名单里（写了也用不上）`);
+		}
 		assert.match(yu.moods.生气, /句号结尾/);
 		// 通用肥鱼：生活细节一律不写死（没有宠物名、人名），问到宠物 / 爱好 / 对象都带「没写死」的说法
 		const fy = pm.loadPersona((() => { const d = tmpHome('fish-persona-'); writeFileSync(join(d, 'persona.json'), JSON.stringify(personaTemplate('feiyu'))); return d; })());

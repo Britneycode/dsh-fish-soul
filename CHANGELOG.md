@@ -1,4 +1,11 @@
 # dsh-fish-soul 变更记录
+- v0.19.31：抖音开放 CLI 混合后端（douyin-open-cli hybrid backend，#296）。
+  - **功能**：新增「抖音开放 CLI」混合驱动。配置 `douyin.cli.socialBackend` 默认 `browser` —— 不配置时**逐字节保持旧行为**，现有安装零影响。切到 `hybrid` 后：发视频走 CLI `video upload/publish`、评论轮询与回复走 CLI `comment` 系列、刷抖音口播文案可选接 CLI `video text`；图文发布、配乐、带图评论（浏览器在线时）等仍走专用浏览器驱动。
+  - **防重发**：CLI 返回 `WRITE_OUTCOME_UNKNOWN` 时落 `WRITE_ATTEMPTED_UNKNOWN`，与 `DouyinPostJobs` 防重发状态机对齐 —— 投稿结果未知不会当作失败重发。CLI 未登录 / 缺 `video.create` 权限时在调付费视频生成**之前**拦截，不白花钱。
+  - **安全与实现**：`execFile` 无 shell 调用（无命令注入面）、临时文件 `finally` 清理、64 位 ID 用 `JSON.parse` reviver 的 `context.source` 保真、`auth login` 二维码只回传 `.png` 且带大小校验。`binaryPath` / `authDir` 可自定义可执行文件与凭证目录。
+  - **后端先行**：本版为后端实现，设置页 CLI 面板（扫码授权入口）在后续 UI PR 补齐；当前可通过 `/douyin/cli/status` 等路由与配置项使用。CLI 侧协议未经真机验证，hybrid 模式需自担风险。
+  - **验证**：新增 `test/douyin-social-cli.mjs`（8 组断言：ID 保真与 JSON 构造 / stdout 分离与 `@FILE` 传参 / 错误分类与 unknown 映射 / hybrid 发视频免锁与防重发 / 评论轮询与回复 / 口播文案补强 / 路由配置回显与路径校验 / 审查回归）。合入前后本地全量 284 套件 + typecheck 通过；CI 全绿。
+
 - v0.19.30：桌面宠物互通端点可选共享密钥鉴权（#262）。
   - **背景**：`/life/context`（返回人格 / 画像 / 最近记忆）与 `/life/interaction`（回传主人互动、写记忆）此前只有 `sameOrigin` 一道闸，而它只认浏览器的 `sec-fetch-site` 头。同机的其他进程（curl、桌宠端、任何本地软件）不带这个头，一律被放行 —— 等于同机任意进程都能读你的记忆、伪造互动。
   - **改动**：新增配置「桌面宠物互通令牌」（`tools.desktopPetToken`）。默认空 = 不启用鉴权，**完全向后兼容**，现有桌宠端不受影响。在设置页「桌面宠物互通令牌」点「生成令牌」后，两个端点都要求 `Authorization: Bearer <令牌>`，不带或带错返回 401。

@@ -341,13 +341,25 @@ try {
 			return out;
 		};
 
+		const fakeBin = join(tmp, 'douyin-open-cli');
+		writeFileSync(fakeBin, '#!/bin/sh\n', 'utf8');
+		const badBinRes = await callRoute('/channels/douyin-config', {
+			cli: { binaryPath: join(tmp, 'does-not-exist-cli') }
+		});
+		assert.equal(badBinRes.data.ok, false);
+		const badAuthDirRes = await callRoute('/channels/douyin-config', {
+			cli: { authDir: 'relative/auth/dir' }
+		});
+		assert.equal(badAuthDirRes.data.ok, false);
+
 		const saveRes = await callRoute('/channels/douyin-config', {
-			cli: { socialBackend: 'hybrid', binaryPath: '/usr/local/bin/douyin-open-cli', browseText: true }
+			cli: { socialBackend: 'hybrid', binaryPath: fakeBin, authDir: join(tmp, 'auth'), browseText: true }
 		});
 		assert.equal(saveRes.data.ok, true);
 		const st = douyinState(deps);
 		assert.equal(st.cli.socialBackend, 'hybrid');
-		assert.equal(st.cli.binaryPath, '/usr/local/bin/douyin-open-cli');
+		assert.equal(st.cli.binaryPath, fakeBin);
+		assert.equal(st.cli.authDir, join(tmp, 'auth'));
 		assert.equal(st.cli.browseText, true);
 
 		const cliStatus = await callRoute('/douyin/cli/status');
@@ -361,7 +373,135 @@ try {
 		const loginDone = await callRoute('/douyin/cli/login/complete');
 		assert.equal(loginDone.data.ok, true);
 		assert.equal(loginDone.data.loggedIn, true);
-		console.log('✓ 7. routes-douyin CLI 配置回显、持久化与扫码路由');
+		console.log('✓ 7. routes-douyin CLI 配置回显、持久化与扫码路由（含路径校验）');
+	}
+
+	// 8. 审查回归：带图评论加浏览器独占锁、token_expired 自动续期、WRITE_NOT_ATTEMPTED 不误锁 unknown、非 PNG 二维码拦截
+	{
+		// 8a. authLoginBegin 拒绝读取非 .png 路径
+		const secretTxt = join(tmp, 'not-a-png.txt');
+		writeFileSync(secretTxt, 'secret-data', 'utf8');
+		const cliSec = new DouyinCli({
+			execFileImpl: async () => ({
+				stdout: JSON.stringify({ ok: true, data: { status: 'pending', qr_image_path: secretTxt } }),
+				stderr: ''
+			})
+		});
+		const secBegin = await cliSec.authLoginBegin();
+		assert.equal(secBegin.ok, true);
+		assert.equal(secBegin.qrDataUrl, '');
+
+		// 8b. checkVideoAuth 遇到 access_token 过期但无需重授权时，通过轻量只读命令触发自动续期
+		let statusCalls = 0;
+		let refreshedByList = false;
+		const cliRefresh = new DouyinCli({
+			execFileImpl: async (_bin, args) => {
+				if (args[0] === 'auth' && args[1] === 'status') {
+					statusCalls++;
+					if (statusCalls === 1) {
+						return { stdout: '{"ok":true,"data":{"logged_in":false,"token_expired":true,"reauthorization_required":false,"missing_scopes":[]}}', stderr: '' };
+					}
+					return { stdout: '{"ok":true,"data":{"logged_in":true,"token_expired":false,"reauthorization_required":false,"missing_scopes":[]}}', stderr: '' };
+				}
+				if (args[0] === 'video' && args[1] === 'list') {
+					refreshedByList = true;
+					return { stdout: '{"ok":true,"data":{"list":[]}}', stderr: '' };
+				}
+				return { stdout: '{"ok":true,"data":{}}', stderr: '' };
+			}
+		});
+		const drvRefresh = douyinSocialCliDriver(cliRefresh);
+		const authRes = await drvRefresh.checkVideoAuth();
+		assert.equal(authRes.ok, true);
+		assert.equal(refreshedByList, true);
+		assert.equal(statusCalls, 2);
+
+		// 8c. videoPublish 返回确定性未提交（AUTH_REQUIRED / WRITE_NOT_ATTEMPTED）不锁死为 unknown，并给 CLI 提示
+		const db8 = openDatabase(join(tmp, 'test8.db'));
+		const mp48 = join(tmp, 'clip8.mp4');
+		writeFileSync(mp48, Buffer.alloc(16, 2));
+		const cliAuthFail = new DouyinCli({
+			execFileImpl: async (_bin, args) => {
+				if (args[0] === 'auth' && args[1] === 'status') return { stdout: '{"ok":true,"data":{"logged_in":true,"missing_scopes":[]}}', stderr: '' };
+				if (args[0] === 'video' && args[1] === 'upload') return { stdout: '{"ok":true,"data":{"video":{"video_id":"v_enc_8"}}}', stderr: '' };
+				if (args[0] === 'video' && args[1] === 'publish') return { stdout: '{"ok":false,"error":{"code":"AUTH_REQUIRED","message":"token revoked"}}', stderr: '' };
+				return { stdout: '{"ok":true,"data":{}}', stderr: '' };
+			}
+		});
+		const notifications = [];
+		const social8 = new DouyinSocial({
+			db: db8,
+			clock: { now: () => Date.now(), getRoleDateParts: () => ({ dateStr: '2026-12-04', hour: 14, minute: 0 }) },
+			host: { running: false, loggedIn: false, exclusive: async () => { throw new Error('unexpected lock'); } },
+			driver: hybridDouyinSocialDriver({
+				browserDriver: { prepareNote: async () => ({ ok: true }), publishNote: async () => ({ ok: true }) },
+				cliDriver: douyinSocialCliDriver(cliAuthFail),
+				getMode: () => 'hybrid',
+				browserReady: () => false
+			}),
+			getConfig: () => ({ enabled: true, video: { enabled: true, perDay: 3, provider: 'volc', apiKey: 'k' }, cli: { socialBackend: 'hybrid' } }),
+			callLlm: async () => '测试确定性失败',
+			notify: (k, msg) => notifications.push({ k, msg }),
+			videoGen: { generate: async () => ({ ok: true, file: mp48 }) },
+			videoPrune: () => {}
+		});
+		const rFail = await social8.post({ force: true, kind: 'video' });
+		assert.equal(rFail.ok, false);
+		assert.equal(social8.postBlockReason('video'), '');
+		assert.ok(notifications.some((n) => n.k === 'douyin.creator' && String(n.msg).includes('douyin-open-cli')));
+
+		// 8d. hybrid 模式下带图评论委托给浏览器接口时必须走 host.exclusive() 独占锁
+		let replyLockCalls = 0;
+		let browserReplyCalls = 0;
+		const stickerDir = join(tmp, 'ws8', '_stickers');
+		writeFileSync(join(tmp, 's8.png'), Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+		const cliImg = new DouyinCli({
+			execFileImpl: async (_bin, args) => {
+				if (args[0] === 'video' && args[1] === 'list') return { stdout: '{"ok":true,"data":{"list":[{"item_id":7381234567890123456,"title":"作品8"}]}}', stderr: '' };
+				if (args[0] === 'comment' && args[1] === 'list') {
+					return { stdout: '{"ok":true,"data":{"comments":[{"comment_id":7389876543210987654,"uid":7380000000000000009,"nickname":"路人丙","text":"发张图看看","create_time":' + Math.floor(Date.now() / 1000) + '}]}}', stderr: '' };
+				}
+				return { stdout: '{"ok":true,"data":{}}', stderr: '' };
+			}
+		});
+		const db8c = openDatabase(join(tmp, 'test8c.db'));
+		setKv(db8c, 'douyin.comments.seeded', true);
+		const social8c = new DouyinSocial({
+			db: db8c,
+			clock: { now: () => Date.now(), getRoleDateParts: () => ({ dateStr: '2026-12-04', hour: 14, minute: 0 }) },
+			host: {
+				running: true,
+				loggedIn: true,
+				exclusive: async (label, fn) => {
+					if (label === '回抖音评论') replyLockCalls++;
+					return fn();
+				}
+			},
+			driver: hybridDouyinSocialDriver({
+				browserDriver: {
+					replyApi: async (payload) => {
+						browserReplyCalls++;
+						assert.ok(payload.images.length > 0);
+						return { ok: true, cid: '7389999999999999999' };
+					}
+				},
+				cliDriver: douyinSocialCliDriver(cliImg),
+				getMode: () => 'hybrid',
+				browserReady: () => true
+			}),
+			getConfig: () => ({ enabled: true, comments: { enabled: true, perHour: 10 }, cli: { socialBackend: 'hybrid' } }),
+			callLlm: async () => '给你看图 ![猫](s8.png)',
+			replyGapMs: 0
+		});
+		social8c.replyImages = async () => ({ text: '给你看图', images: [{ bytes: Buffer.from([1, 2, 3]), format: 'png' }] });
+		const pollImg = await social8c.pollComments();
+		assert.equal(pollImg.ok, true);
+		assert.equal(pollImg.replied, 1);
+		assert.equal(browserReplyCalls, 1);
+		assert.equal(replyLockCalls, 1);
+		db8.close();
+		db8c.close();
+		console.log('✓ 8. 审查回归（带图评论加锁、token_expired 续期、WRITE_NOT_ATTEMPTED 不误锁、非 PNG 拦截）');
 	}
 
 	console.log('\ndouyin-social-cli ok');

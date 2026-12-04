@@ -155,26 +155,37 @@ jobs:
         env:
           FISH_SOUL_CDP_WAIT_MS: '90000'
 
-      - name: 抖音浏览器套件（真启 Chromium，单独跑）
-        if: steps.docs.outputs.only != '1'
-        run: node test/douyin-browser.mjs
+      # 4 个真启 Chromium 的套件挪到独立的 `chromium` job（与 npm-test 并行跑）。
+      # 必需 check 挂在下面的 `merge-gate` 上 —— 主 job 提前结束也能被拦住。
+
+  # 4 个真启 Chromium 的套件：独立 job，与 npm-test 并行跑。
+  # 原来和 npm-test 串在一个 job 里 —— 总共 ~157 秒全在等浏览器冷启动，
+  # 而 npm-test 那个 job 本身 ~90 秒就结束了。独立 job 后 wall-clock 取两者较大值。
+  # 判据：CI 只有 4 vCPU，4 个套件并发 4 刚好打满；再加就互相抢。
+  chromium:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node test/parallel.mjs 4 --all --only "douyin-browser|douyin-music|douyin-video-driver|douyin-wave12-fixes"
         env:
           FISH_SOUL_CDP_WAIT_MS: '90000'
 
-      - name: 抖音配乐套件（也真启 Chromium，单独跑）
-        if: steps.docs.outputs.only != '1'
-        run: node test/douyin-music.mjs
-        env:
-          FISH_SOUL_CDP_WAIT_MS: '90000'
-
-      - name: 抖音视频驱动套件（也真启 Chromium，单独跑）
-        if: steps.docs.outputs.only != '1'
-        run: node test/douyin-video-driver.mjs
-        env:
-          FISH_SOUL_CDP_WAIT_MS: '90000'
-
-      - name: 抖音优化与回归套件（也真启 Chromium，单独跑）
-        if: steps.docs.outputs.only != '1'
-        run: node test/douyin-wave12-fixes.mjs
-        env:
-          FISH_SOUL_CDP_WAIT_MS: '90000'
+  # 🔴 必需 check 挂在这里（不在 npm-test / chromium 上）
+  #    原来必需 check 叫「npm-test」，挪到 merge-gate 后要同步改 ruleset。
+  #    作用：无论 npm-test 和 chromium 谁先绿，merge-gate 都等两个都绿才绿；
+  #    任何一个挂了它都红。这也是「纯文档 PR 能合进去」的那道闸。
+  merge-gate:
+    runs-on: ubuntu-latest
+    needs: [npm-test, chromium]
+    if: always() && !cancelled()
+    steps:
+      - name: 等两个上游都绿
+        run: |
+          echo "npm-test: ${{ needs.npm-test.result }}"
+          echo "chromium: ${{ needs.chromium.result }}"
+          if [ "${{ needs.npm-test.result }}" != "success" ] || [ "${{ needs.chromium.result }}" != "success" ]; then
+            echo "::error::上游没全绿（npm-test=${{ needs.npm-test.result }} chromium=${{ needs.chromium.result }}）"; exit 1;
+          fi

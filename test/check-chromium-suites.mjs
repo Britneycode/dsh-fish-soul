@@ -41,9 +41,10 @@ assert.ok(
 	'parallel.mjs 没有用 chromium-suites.mjs 的 chromiumSkipPattern() —— 名单只是摆设，并行批照样会吃进 Chromium 套件'
 );
 
-// ④ CI 工作流：跳过正则 + 每个成员一个单独步骤
-const workflowPath = join(root, '.github', 'workflows', 'test.yml');
-const wf = readFileSync(workflowPath, 'utf8');
+// ④ CI 工作流：跳过正则 + 每个成员都真的在跑。
+//    以前是「每个成员一个单独 run 步骤」；现在挪到独立 chromium job，
+//    改成「--only 里包含全部成员，且每个成员在 test 链里」（test 链那一条在 ② 已断言）。
+const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
 
 const skipMatch = wf.match(/node test\/parallel\.mjs[^\n]*--skip "([^"]+)"/);
 assert.ok(skipMatch, 'CI 里找不到 `node test/parallel.mjs ... --skip "..."` 这一步');
@@ -59,13 +60,14 @@ for (const s of ciExcluded) {
 	);
 }
 
+// 每个成员都在 chromium job 的 --only 里（那一行是：node test/parallel.mjs 4 --all --only "a|b|c|d"）
+const onlyMatch = wf.match(/--all --only "([^"]+)"/);
+assert.ok(onlyMatch, 'CI 里找不到 chromium job 的 --all --only "..." 那一行');
+const ciOnly = new Set(onlyMatch[1].split('|').map((s) => s.trim()).filter(Boolean));
 for (const s of suites) {
-	assert.ok(
-		wf.includes(`run: node test/${s}.mjs`),
-		`CI 里没有 ${s} 的单独 run 步骤 —— 它被 --skip 排除后就再也不跑了`
-	);
+	assert.ok(ciOnly.has(s), `chromium job 的 --only 漏了 ${s}（正则是：${onlyMatch[1]}）`);
 }
-
+assert.equal(ciOnly.size, suites.length, 'chromium job 的 --only 与名单长度不一致（多了或少了）');
 // ⑤ 排除必须与 --only 叠加，不能二选一。
 //    真实故障：`npm run test:douyin` 是 `--only douyin`，会把 4 个 Chromium 套件
 //    全选进并行批 —— 那正是名单要避免的。判据是源码里那句 skipRe 赋值同时用到

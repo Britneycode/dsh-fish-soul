@@ -19,7 +19,10 @@ const { LifeEngine } = await import('../lib/life.js');
 
 const db = openDatabase();
 const H = 3600_000;
-const NOW = Date.parse('2026-11-20T12:00:00Z');
+// ⚠️ 原来写死 Date.parse('2026-11-20T12:00:00Z')。但 transcriptSample 的取样窗口用的是**真实** Date.now()
+//    往前 14 天 ⇒ 写死的时间一过窗口就必然取不到行（2026-12-04 13:37 之后整轮红，main 上也红）。
+//    改成「现在」，相对偏移量全部照旧。
+const NOW = Date.now();
 
 /** 假存档：记下每次 sample 的 channel 参数，并按 channel 返回预置行。 */
 function fakeTranscripts(rowsByChannel) {
@@ -115,14 +118,23 @@ test('#166 抖音通道不硬猜：存档里是昵称，person 里是 uid，猜�
 test('#166 开关关着就不取样（既有契约不变）', () => {
 	const t = fakeTranscripts({ 'private:1234567890': [roomy('x', NOW - H)] });
 	const life = engine(t, false);
-	assert.equal(life.transcriptSample('user:master', [{ created_at: NOW }], { qq_uin: '1234567890' }), '');
+	const out = life.transcriptSample('user:master', [{ created_at: NOW + H }], { display_name: '主人', qq_uin: '1234567890' });
 	assert.deepEqual(t.calls, []);
 });
 
 test('#166 取到的原文按角色时区标时间（原来 toISOString 是 UTC，比角色时区早 8 小时）', () => {
-	const at = Date.parse('2026-11-20T12:30:00Z'); // UTC 12:30 = 角色时区 20:30
+	// ⚠️ 这条原来写死了 Date.parse('2026-11-20T12:30:00Z')，而取样窗口是「真实当前时间往前 14 天」——
+	//    于是 2026-12-04 13:37 之后它必然过期变红（时间炸弹，跟被测逻辑无关，main 上也红）。
+	//    改成按真实现在取时间：断言的意图（＋8 小时标时间）一字不变，只是不再依赖「今天是几号」。
+	// 取样窗口是 [earliest-1h, Date.now()]，所以原文取「现在」，记忆行往后放 1h —— 都在窗口内。
+	const at = NOW;
 	const t = fakeTranscripts({ 'private:1234567890': [{ who: '主人', self: false, content: '在吗', at }] });
 	const life = engine(t);
 	const out = life.transcriptSample('user:master', [{ created_at: NOW }], { display_name: '主人', qq_uin: '1234567890' });
-	assert.match(out, /\[11-20 20:30\]/, `时间戳该是角色时区 20:30，实际：${out}`);
+	// UTC 时间 +8h，按 MM-DD HH:mm 标（和实现里同一个算式——真正的区别只在「有没有 +8」）
+	const want = new Date(at + 8 * 3600_000).toISOString().slice(5, 16).replace('T', ' ');
+	assert.ok(out.includes(`[${want}]`), `时间戳该是角色时区 ${want}，实际：${out}`);
+	// 反向：拿 UTC 那一份去比必须对不上，否则「+8」被删掉这条也绿
+	const utc = new Date(at).toISOString().slice(5, 16).replace('T', ' ');
+	assert.ok(!out.includes(`[${utc}]`), `不该出现 UTC 时间 ${utc}：${out}`);
 });

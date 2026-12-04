@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import vm from 'node:vm';
 import { DouyinCli, parseCliJson, buildCommentReplyJson } from '../lib/douyin-cli.js';
 import { douyinSocialCliDriver, hybridDouyinSocialDriver } from '../lib/douyin-social-cli.js';
 import { DouyinSocial } from '../lib/douyin-social.js';
@@ -502,6 +503,97 @@ try {
 		db8.close();
 		db8c.close();
 		console.log('✓ 8. 审查回归（带图评论加锁、token_expired 续期、WRITE_NOT_ATTEMPTED 不误锁、非 PNG 拦截）');
+	}
+
+	// 9. 前端设置页 client.douyin.js：vm 真渲染 DouyinPane（不用 grep，与 test/data-dir-panel.mjs 同款）
+	{
+		// 最小 react/ui 运行时（照 data-dir-panel.mjs）：真渲染面板，点按钮看真请求。
+		const cliSource = readFileSync(new URL('../lib/client.douyin.js', import.meta.url), 'utf8');
+		function mkReact() {
+			let idx = 0, dirty = false, slots = [], effects = [];
+			const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+			return {
+				createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+				Fragment: 'Fragment',
+				useState(init) { const i = idx++; if (slots[i] === undefined || slots[i].kind !== 'state') slots[i] = { kind: 'state', value: typeof init === 'function' ? init() : init }; const s = slots[i]; return [s.value, (v) => { s.value = typeof v === 'function' ? v(s.value) : v; dirty = true; }]; },
+				useCallback(fn, deps) { const i = idx++; const p = slots[i]; if (p !== undefined && p.kind === 'memo' && sameDeps(p.deps, deps)) return p.value; slots[i] = { kind: 'memo', deps, value: fn }; return fn; },
+				useEffect(fn, deps) { const i = idx++; const p = slots[i]; if (p !== undefined && p.kind === 'effect' && sameDeps(p.deps, deps)) return; slots[i] = { kind: 'effect', deps }; effects.push(fn); },
+				useRef(v) { const i = idx++; if (slots[i] === undefined || slots[i].kind !== 'ref') slots[i] = { kind: 'ref', value: { current: v } }; return slots[i].value; },
+				useMemo(fn) { return fn(); },
+				begin() { idx = 0; dirty = false; effects = []; },
+				takeEffects() { const e = effects; effects = []; return e; },
+				get dirty() { return dirty; },
+			};
+		}
+		function mkUi() {
+			const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
+			const ui = { h };
+			for (const name of ['Group', 'Row', 'Button', 'Tag', 'Muted', 'Input', 'Num', 'Area', 'Switch', 'Select', 'State', 'Secret', 'Seg', 'Empty', 'Dot', 'Icon', 'IconButton', 'Item']) {
+				ui[name] = (props, ...children) => ({ type: name, props: props !== null && typeof props === 'object' ? props : { value: props }, children });
+			}
+			ui.useConfirm = () => [async () => true, null];
+			ui.useForm = (init) => [init ?? {}, () => {}];
+			return ui;
+		}
+		function loadDouyinPane(react) {
+			let factory;
+			const sandbox = { window: { __ModuleLoader__: { load: (m) => { factory = m.factory; } } }, console, URLSearchParams, Date, JSON, Math, Number, String, Object, Array, Promise, setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {} };
+			vm.createContext(sandbox);
+			vm.runInContext(cliSource, sandbox);
+			if (typeof factory !== 'function') throw new Error('client.douyin.js 没有经 __ModuleLoader__.load 注册');
+			return factory((name) => { if (name === 'react') return react; throw new Error(`意外的 require：${name}`); });
+		}
+		async function settle(react, Component, props) {
+			const expand = (node) => {
+				if (node === null || typeof node !== 'object') return node;
+				if (typeof node.type === 'function') return expand(node.type({ ...node.props, children: node.children }));
+				const kids = (node.children ?? []).map(expand);
+				if (node.type === 'Fragment') return { type: 'Fragment', props: {}, children: kids };
+				return { type: node.type, props: node.props, children: kids };
+			};
+			let tree;
+			for (let i = 0; i < 20; i++) {
+				react.begin();
+				tree = expand(Component(props));
+				for (const fn of react.takeEffects()) { const r = fn(); if (r && typeof r.then === 'function') await r.catch(() => {}); }
+				await new Promise((r) => setImmediate(r));
+				if (!react.dirty) return tree;
+			}
+			throw new Error('渲染一直没稳定（setState 循环）');
+		}
+		const findAll = (node, test, out = []) => { if (node === null || typeof node !== 'object') return out; if (test(node)) out.push(node); for (const c of node.children ?? []) findAll(c, test, out); return out; };
+		const textOf = (node) => { if (node === null || typeof node !== 'object') return String(node ?? ''); return (node.children ?? []).map(textOf).join(''); };
+
+		// hybrid 模式 + 浏览器没跑：这是「(!running && !cliHybrid) 不该禁用按钮」的关键场景。
+		const calls = [];
+		const api = async (method, path, body) => { calls.push({ method, path, body });
+			if (path === '/douyin/uin-candidates') return { ok: true, candidates: [] };
+			if (path === '/douyin/cli/status') return { ok: true, installed: true, loggedIn: false, missingScopes: [] };
+			if (path === '/douyin/cli/login/begin') return { ok: true, session: 's1', qrDataUrl: 'data:image/png;base64,x', expiresAt: Date.now() + 60000 };
+			return { ok: true };
+		};
+		const data = { douyin: { enabled: true, host: { state: 'stopped' }, channel: {}, browse: {}, social: {}, video: { enabled: true }, comments: { enabled: true }, cli: { socialBackend: 'hybrid', binaryPath: '', authDir: '', browseText: true }, recent: [] } };
+		const { DouyinPane } = loadDouyinPane(mkReact());
+		const react9 = mkReact();
+		const tree = await settle(react9, DouyinPane, { data, refresh: () => {}, notify: () => {}, api, relTime: () => 'x', ui: mkUi() });
+
+		// ① 「抖音开放 CLI」分组真渲染出来了（不是名字出现在源码里）。
+		const cliGroup = findAll(tree, (n) => n.type === 'Group' && n.props && n.props.title === '抖音开放 CLI')[0];
+		assert.ok(cliGroup, '设置页应真渲染出「抖音开放 CLI」分组');
+		// ② 社交后端 Seg 绑的是 CLI_BACKENDS 两项（browser / hybrid）。
+		const seg = findAll(cliGroup, (n) => n.type === 'Seg')[0];
+		assert.ok(seg && Array.isArray(seg.props.options) && seg.props.options.length === 2, '社交后端应是 Seg 两项选择');
+		assert.equal(seg.props.value, 'hybrid', 'hybrid 配置应回显到 Seg');
+		// ③ 点「扫码登录」真的发 POST /douyin/cli/login/begin。
+		const loginBtn = findAll(cliGroup, (n) => n.type === 'Button' && textOf(n).includes('扫码登录'))[0];
+		assert.ok(loginBtn, '应渲染出「扫码登录」按钮');
+		await loginBtn.props.onClick();
+		assert.ok(calls.some((c) => c.path === '/douyin/cli/login/begin' && c.method === 'POST'), '点「扫码登录」应发 POST /douyin/cli/login/begin');
+		// ④ hybrid 模式下浏览器没跑（host.state=stopped），「发视频」按钮不被 !running 禁用。
+		const videoBtn = findAll(tree, (n) => n.type === 'Button' && textOf(n).includes('现在发一条视频'))[0];
+		assert.ok(videoBtn, 'hybrid 下应渲染出「现在发一条视频」按钮');
+		assert.equal(videoBtn.props.disabled, false, 'hybrid 模式发视频按钮不应被 !running 禁用');
+		console.log('✓ 9. 设置页 client.douyin.js CLI 面板真渲染、扫码真发请求、hybrid 按钮解禁');
 	}
 
 	console.log('\ndouyin-social-cli ok');

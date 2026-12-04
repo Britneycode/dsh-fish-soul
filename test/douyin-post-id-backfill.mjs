@@ -14,6 +14,8 @@
 //   ③ 人工核实「已发布」那条路也要回填
 //   ④ 读回在**发布那把锁里**做 —— 不能额外占一次 exclusive
 //      （`douyin-video-post` 的「发布阶段才占锁」契约守着这条）
+//   ⑤ hybrid / CLI driver（videoNeedsBrowserLock === false）人工核实「已发布」：
+//      listWorks 走 CLI 不碰浏览器 ⇒ 读 id **不抢浏览器锁**，照样回填
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,9 +28,12 @@ const { DouyinSocial } = await import('../lib/douyin-social.js');
 const db = openDatabase();
 
 /** 造一个最小可用的 DouyinSocial + 可控的 driver。 */
-function makeSocial({ works = [{ id: '7713924450059619618' }], listWorksThrows = false } = {}) {
+function makeSocial({ works = [{ id: '7713924450059619618' }], listWorksThrows = false, cliLike = false } = {}) {
 	let exclusiveCalls = 0;
 	const driver = {
+		// cliLike = true 时模拟 hybrid / CLI driver：视频发布不碰浏览器（videoNeedsBrowserLock === false）。
+		// 默认不挂这个字段（undefined），走「需要浏览器锁」的旧行为 —— ①②③④ 不变。
+		...(cliLike ? { videoNeedsBrowserLock: false } : {}),
 		renderCard: async () => Buffer.from('card'),
 		prepareNote: async () => ({ ok: true }),
 		listRecommendedMusic: async () => ({ ok: true, songs: ['歌'] }),
@@ -99,6 +104,26 @@ const lastPost = () => db.prepare("SELECT platform, post_id, content FROM social
 	assert.ok(row, '③ 应有 social_post 行');
 	assert.equal(row.post_id, '7713924450059619618', '③ 人工核实那条也要回填 id');
 	console.log('✓ ③ 人工核实「已发布」⇒ 也回填 post_id');
+}
+
+// ⑤ hybrid / CLI driver：人工核实「已发布」不抢浏览器锁，照样回填 post_id
+{
+	db.exec("DELETE FROM social_post");
+	const first = makeSocial({ cliLike: true }).social;
+	const jobId = first.beginPost('hybrid 人工核实的这条', '2026-11-30', 'note');
+	first.postJobs.submitting(jobId);
+	const { social, getExclusiveCalls } = makeSocial({ cliLike: true });
+	const pending = social.postJobs.pending();
+	assert.equal(pending?.status, 'unknown', '⑤ 前置：重启后任务应处于 unknown');
+	const r = await social.resolvePost(pending.id, 'published');
+	assert.equal(r.ok, true, `⑤ 核实应成功：${r.error}`);
+	const row = lastPost();
+	assert.ok(row, '⑤ 应有 social_post 行');
+	assert.equal(row.post_id, '7713924450059619618', '⑤ hybrid 人工核实也要回填 id');
+	// 关键契约：CLI 的 listWorks 不碰浏览器，读 id 绝不能去抢 host.exclusive
+	// （以前无条件 exclusive，hybrid 下浏览器可能没启动，会白白等锁 90s 甚至卡死）。
+	assert.equal(getExclusiveCalls(), 0, '⑤ hybrid 读 id 不该抢浏览器锁');
+	console.log('✓ ⑤ hybrid 人工核实「已发布」⇒ 免浏览器锁回填 post_id');
 }
 
 db.close();

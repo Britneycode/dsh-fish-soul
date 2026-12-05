@@ -165,7 +165,7 @@ try {
 		assert.equal(picked[0].id, '900000000000000002', 'httpScroll 应优先挑选兴趣匹配的烘焙视频而非排在前面的代练视频');
 		const watched = await browser.httpWatch(picked[0], true, false);
 		assert.equal(watched.skipped, false);
-		assert.ok(promptSeen.includes('你最近偏爱看：烘焙'), `刷视频提示词应注入兴趣摘要：${promptSeen}`);
+		assert.ok(!promptSeen.includes('你最近偏爱看'), `单条视频决策提示词不应注入历史偏好以防跨视频串味：${promptSeen}`);
 		db.close();
 		console.log('✓ 3. DouyinBrowser.httpScroll + httpWatch 兴趣排序与闭环学习端到端通过');
 	}

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DouyinHttp, classifyHttpResponse } from '../lib/douyin-http.js';
+import { DouyinHttp, classifyHttpResponse, registerDouyinBrowserProvider, notifyDouyinLogin } from '../lib/douyin-http.js';
 import { DouyinHost } from '../lib/channels/douyin-host.js';
 import { openDatabase, setActiveDataDir } from '../lib/db.js';
 
@@ -125,10 +125,10 @@ try {
 		let releaseFirst;
 		const firstGate = new Promise((r) => { releaseFirst = r; });
 
-		const p1 = host.exclusive('占位任务', async () => { order.push('first-start'); await firstGate; order.push('first-end'); }, { priority: 0 });
-		const pLow = host.exclusive('刷视频', async () => { order.push('low-browse'); }, { priority: 0 });
-		const pMid = host.exclusive('读私信', async () => { order.push('mid-poll'); }, { priority: 5 });
-		const pHigh = host.exclusive('发私信', async () => { order.push('high-send'); }, { priority: 10 });
+		const p1 = host.exclusive('占位任务', async () => { order.push('first-start'); await firstGate; order.push('first-end'); });
+		const pLow = host.exclusive('刷视频', async () => { order.push('low-browse'); });
+		const pMid = host.exclusive('读私信', async () => { order.push('mid-poll'); });
+		const pHigh = host.exclusive('发私信', async () => { order.push('high-send'); });
 		releaseFirst();
 		await Promise.all([p1, pLow, pMid, pHigh]);
 		assert.deepEqual(order, ['first-start', 'first-end', 'high-send', 'mid-poll', 'low-browse'], `优先级调度顺序错误：${order.join(',')}`);
@@ -190,6 +190,26 @@ try {
 		assert.equal(fallbackRes, 'fallback-ok');
 		db.close();
 		console.log('✓ 3. DouyinHost.withWorkTab 双标签页隔离、回收与透明降级');
+	}
+
+	// ── 4. 同端口浏览器提供者自动复用与登录态同步通知 ──
+	{
+		setActiveDataDir(join(tmp, 'h4'));
+		const testPort = 49876;
+		let synced = 0;
+		registerDouyinBrowserProvider(testPort, () => ({
+			cookies: async () => {
+				synced++;
+				return [{ name: 'sessionid', value: 'auto_synced_sid', domain: '.douyin.com' }];
+			}
+		}));
+		const autoHttp = new DouyinHttp({ cdpPort: testPort });
+		notifyDouyinLogin(testPort);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(synced, 1);
+		assert.equal(autoHttp.jar.get('sessionid'), 'auto_synced_sid');
+		registerDouyinBrowserProvider(testPort, null);
+		console.log('✓ 4. 同端口浏览器提供者自动复用与登录态同步通知');
 	}
 
 	console.log('\ndouyin-phase2-stability ok');

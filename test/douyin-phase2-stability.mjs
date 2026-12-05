@@ -113,7 +113,42 @@ try {
 		assert.equal(fastFail.ok, false);
 		assert.equal(fastFail.circuitOpen, true);
 		assert.equal(riskCalls, 3, '熔断期间不应再发真实 HTTP 请求');
-		console.log('✓ 1. DouyinHttp 响应分类、动态真实指纹、single-flight 刷新与风控熔断器');
+
+		// 1e. 半开单发探测：熔断到期后 5 路并发 feed() 只放行 1 路探测，其余 4 路快失败；探测成功后全开闸
+		let halfOpenFetches = 0;
+		let probeFail = false;
+		const httpHalf = new DouyinHttp({
+			circuitOpenMs: 1000,
+			fetchImpl: async () => {
+				halfOpenFetches++;
+				await new Promise((r) => setTimeout(r, 25));
+				if (probeFail) return { status: 403, ok: false, text: async () => 'blocked' };
+				return { status: 200, ok: true, text: async () => JSON.stringify({ status_code: 0, aweme_list: [{ aweme_id: 'ok1' }] }) };
+			}
+		});
+		httpHalf.jar = new Map([['sessionid', 's1'], ['UIFID', 'u1']]);
+		httpHalf.loaded = true;
+		// 模拟刚触发熔断且窗口恰好到期进入半开态
+		httpHalf._riskFailures = 3;
+		httpHalf._circuitHalfOpen = true;
+		httpHalf._circuitUntil = Date.now() - 1;
+		const burst = await Promise.all([httpHalf.feed(5), httpHalf.feed(5), httpHalf.feed(5), httpHalf.feed(5), httpHalf.feed(5)]);
+		assert.equal(halfOpenFetches, 1, `熔断到期半开态 5 路并发应只放行 1 路探测，实际=${halfOpenFetches}`);
+		assert.equal(burst.filter((r) => r.ok).length, 1);
+		assert.equal(burst.filter((r) => r.raw?.circuitOpen === true).length, 4);
+		assert.equal(httpHalf.health().circuitHalfOpen, false, '探测成功后应彻底退出半开并全开闸');
+		const afterOpen = await Promise.all([httpHalf.feed(5), httpHalf.feed(5)]);
+		assert.equal(halfOpenFetches, 3, '全开闸后并发请求应正常放行');
+		assert.equal(afterOpen.every((r) => r.ok), true);
+
+		// 半开探测失败时应立刻重新合闸
+		probeFail = true;
+		httpHalf._circuitHalfOpen = true;
+		httpHalf._circuitUntil = Date.now() - 1;
+		const failedProbe = await httpHalf.feed(5);
+		assert.equal(failedProbe.ok, false);
+		assert.equal(httpHalf.health().circuitOpen, true, '半开探测失败必须重新合闸');
+		console.log('✓ 1. DouyinHttp 响应分类、动态真实指纹、single-flight 刷新与风控熔断器（含半开单发探测）');
 	}
 
 	// ── 2. DouyinHost.exclusive 优先级调度、AbortSignal 取消与防死锁宽限释放 ──

@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { DouyinCli, parseCliJson, buildCommentReplyJson } from '../lib/douyin-cli.js';
+import { DouyinCli, parseCliJson, buildCommentReplyJson, parseHelpCommands } from '../lib/douyin-cli.js';
 import { douyinSocialCliDriver, hybridDouyinSocialDriver } from '../lib/douyin-social-cli.js';
 import { DouyinSocial } from '../lib/douyin-social.js';
 import { DouyinBrowser } from '../lib/douyin-browse.js';
@@ -568,13 +568,13 @@ try {
 		const calls = [];
 		const api = async (method, path, body) => { calls.push({ method, path, body });
 			if (path === '/douyin/uin-candidates') return { ok: true, candidates: [] };
-			if (path === '/douyin/cli/status') return { ok: true, installed: true, loggedIn: false, missingScopes: [] };
+			if (path === '/douyin/cli/status') return { ok: true, installed: true, loggedIn: false, missingScopes: [], version: '1.0.0', capabilities: { videoList: true, videoText: true, videoPublish: true, comments: true } };
 			if (path === '/douyin/cli/login/begin') return { ok: true, session: 's1', qrDataUrl: 'data:image/png;base64,x', expiresAt: Date.now() + 60000 };
 			return { ok: true };
 		};
 		const data = { douyin: { enabled: true, host: { state: 'stopped' }, channel: {}, browse: {}, social: {}, video: { enabled: true }, comments: { enabled: true }, cli: { socialBackend: 'hybrid', binaryPath: '', authDir: '', browseText: true }, recent: [] } };
-		const { DouyinPane } = loadDouyinPane(mkReact());
 		const react9 = mkReact();
+		const { DouyinPane } = loadDouyinPane(react9);
 		const tree = await settle(react9, DouyinPane, { data, refresh: () => {}, notify: () => {}, api, relTime: () => 'x', ui: mkUi() });
 
 		// ① 「抖音开放 CLI」分组真渲染出来了（不是名字出现在源码里）。
@@ -593,7 +593,82 @@ try {
 		const videoBtn = findAll(tree, (n) => n.type === 'Button' && textOf(n).includes('现在发一条视频'))[0];
 		assert.ok(videoBtn, 'hybrid 下应渲染出「现在发一条视频」按钮');
 		assert.equal(videoBtn.props.disabled, false, 'hybrid 模式发视频按钮不应被 !running 禁用');
-		console.log('✓ 9. 设置页 client.douyin.js CLI 面板真渲染、扫码真发请求、hybrid 按钮解禁');
+		// ⑤ v1.0.12 只读版（videoPublish=false, comments=false）且浏览器未运行时，发视频按钮应保持禁用并展示只读提示。
+		const apiRo = async (_m, path) => {
+			if (path === '/douyin/uin-candidates') return { ok: true, candidates: [] };
+			if (path === '/douyin/cli/status') return { ok: true, loggedIn: true, missingScopes: [], version: '1.0.12', capabilities: { videoList: true, videoText: true, videoPublish: false, comments: false } };
+			return { ok: true };
+		};
+		const react9b = mkReact();
+		const { DouyinPane: DouyinPaneRo } = loadDouyinPane(react9b);
+		const treeRo = await settle(react9b, DouyinPaneRo, { data, refresh: () => {}, notify: () => {}, api: apiRo, relTime: () => 'x', ui: mkUi() });
+		const videoBtnRo = findAll(treeRo, (n) => n.type === 'Button' && textOf(n).includes('现在发一条视频'))[0];
+		assert.equal(videoBtnRo.props.disabled, true, 'v1.0.12 只读 CLI 下浏览器未运行时发视频按钮应保持禁用');
+		console.log('✓ 9. 设置页 client.douyin.js CLI 面板真渲染、扫码真发请求、hybrid 按钮与只读版联动');
+	}
+
+	// 10. douyin-open-cli v1.0.12 只读版能力探测、自动回退浏览器与登录协议兼容（status=success / AUTH_DEVICE_UNAVAILABLE）
+	{
+		const v1012RootHelp = 'Available Commands:\n  auth        登录\n  help        Help\n  self        更新\n  user        收藏\n  video       作品\n\nFlags:\n  -h, --help\n';
+		const v1012VideoHelp = 'Available Commands:\n  list        List published videos\n  parse       Get video text\n  text        Get video text\n\nFlags:\n  -h, --help\n';
+		assert.equal(parseHelpCommands(v1012RootHelp).has('comment'), false);
+		assert.equal(parseHelpCommands(v1012VideoHelp).has('text'), true);
+		assert.equal(parseHelpCommands(v1012VideoHelp).has('publish'), false);
+
+		const cli1012 = new DouyinCli({
+			execFileImpl: async (_bin, args) => {
+				if (args[0] === '--version') return { stdout: 'douyin-open-cli version 1.0.12\n', stderr: '' };
+				if (args[0] === '-h') return { stdout: v1012RootHelp, stderr: '' };
+				if (args[0] === 'video' && args[1] === '-h') return { stdout: v1012VideoHelp, stderr: '' };
+				if (args[0] === 'auth' && args[1] === 'login' && args.includes('--begin')) {
+					return { stdout: '{"ok":true,"data":{"status":"success","open_id":"open_1012"}}', stderr: '' };
+				}
+				if (args[0] === 'auth' && args[1] === 'login' && args.includes('--complete')) {
+					return { stdout: '{"ok":true,"data":{"status":"success","open_id":"open_1012"}}', stderr: '' };
+				}
+				if (args[0] === 'auth' && args[1] === 'status') {
+					return { stdout: '{"ok":false,"error":{"code":"AUTH_DEVICE_UNAVAILABLE","message":"device sdk failed"}}', stderr: '' };
+				}
+				return { stdout: '{"ok":true,"data":{}}', stderr: '' };
+			}
+		});
+		const cap = await cli1012.probeCapabilities();
+		assert.equal(cap.ok, true);
+		assert.equal(cap.version, '1.0.12');
+		assert.equal(cap.capabilities.videoText, true);
+		assert.equal(cap.capabilities.videoList, true);
+		assert.equal(cap.capabilities.videoPublish, false);
+		assert.equal(cap.capabilities.comments, false);
+
+		let browserVideoCalled = 0;
+		let browserWorksCalled = 0;
+		const hybrid1012 = hybridDouyinSocialDriver({
+			browserDriver: {
+				prepareVideo: async () => { browserVideoCalled++; return { ok: true }; },
+				publishVideo: async () => ({ ok: true }),
+				listWorks: async () => { browserWorksCalled++; return []; }
+			},
+			cliDriver: douyinSocialCliDriver(cli1012),
+			getMode: () => 'hybrid',
+			browserReady: () => true
+		});
+		assert.equal(hybrid1012.videoNeedsBrowserLock, true);
+		assert.equal(hybrid1012.commentsNeedBrowserLock, true);
+		assert.equal(hybrid1012.cliActive, false);
+		await hybrid1012.prepareVideo({ title: 't', text: 't', file: 'x.mp4' });
+		await hybrid1012.listWorks(3);
+		assert.equal(browserVideoCalled, 1);
+		assert.equal(browserWorksCalled, 1);
+
+		const bRes = await cli1012.authLoginBegin();
+		assert.equal(bRes.alreadyLoggedIn, true);
+		const cRes = await cli1012.authLoginComplete();
+		assert.equal(cRes.loggedIn, true);
+		const sRes = await cli1012.authStatus();
+		assert.equal(sRes.ok, false);
+		assert.equal(sRes.code, 'AUTH_DEVICE_UNAVAILABLE');
+		assert.ok(sRes.error.includes('设备身份采集失败'));
+		console.log('✓ 10. douyin-open-cli v1.0.12 只读版能力探测、自动回退浏览器与登录协议兼容');
 	}
 
 	console.log('\ndouyin-social-cli ok');

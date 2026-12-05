@@ -33,7 +33,8 @@ try {
 		setActiveDataDir(join(tmp, 'p3_1'));
 		const db = openDatabase();
 		const kws = extractKeywords('深夜探店手工拉面馆，汤底太香了 #美食探店 https://v.douyin.com/abc');
-		assert.ok(kws.includes('深夜探店手工') || kws.length > 0, '应提取有效中文关键词');
+		const kws2 = extractKeywords('周末探店拉面真的好吃');
+		assert.ok(kws.some((k) => kws2.includes(k)), `跨视频中文关键词应能命中交集：${kws.join(',')} vs ${kws2.join(',')}`);
 
 		const t0 = 1_760_000_000_000;
 		// 正反馈：喜欢猫咪 + 咖啡；负反馈：划走理财广告
@@ -104,7 +105,9 @@ try {
 		assert.ok(pText.includes('反问/提问开头') && pText.includes('收到 5 条评论'), '抖音发文提示词应自动注入 Phase 3 闭环参考');
 
 		// 验证 SocialBase.record 在 platform='douyin' 时自动回流评论计数
+		social.record({ id: 'w_1002:cid:991', title: '今天出门买了杯水', name: '路人甲', content: '我也刚买' }, 'failed', '');
 		social.record({ id: 'w_1002:cid:991', title: '今天出门买了杯水', name: '路人甲', content: '我也刚买' }, 'replied', '哈哈同款');
+		social.record({ id: 'w_1002:cid:992', title: '今天出门买了杯水', name: '路人乙', content: '旧评论' }, 'stale', '');
 		const guidance2 = buildCreationGuidance(db);
 		assert.ok(guidance2.includes('反问/提问开头'), '回流新评论不应覆盖更高分的历史最佳作品');
 		db.close();

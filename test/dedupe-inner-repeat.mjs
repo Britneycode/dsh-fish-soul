@@ -6,8 +6,11 @@
  *
  * 修法：跨段去重之前先对每段做 collapseInnerRepeat ——
  *   ① 相邻整句复读（归一化相等 / bigramDice ≥ 0.9）→ 只留一句；
- *   ② 整段「前半 == 后半」无标点拼接（A A）→ 折成一半。
- * 保守原则：只在真能折时改文本，正常排比原样保留。
+ *   ② 整段「前半 == 后半」无标点拼接（A A）→ 折成一半，但只在归一化后
+ *      半长 ≥ 8 才折（独立审查 P1）：比这短的「前半==后半」基本是中文正常
+ *      叠词/重复强调（好好/嗯嗯/我走我走/知道了知道了，半长 1~3），折了语气全变；
+ *      issue 报的整句复读（来吧…睡吧，半长 10）不受影响。
+ * 保守原则：只在真能折时改文本，正常排比/叠词原样保留。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,16 +50,27 @@ test('相似但不相同的相邻句（Dice < 0.9）不折', () => {
 	assert.equal(collapseInnerRepeat(src), src);
 });
 
-test('无标点的 A A 直接拼接被折成一半', () => {
-	assert.equal(collapseInnerRepeat('啦啦啦啦'), '啦啦');
-	assert.equal(collapseInnerRepeat('晚安晚安'), '晚安');
+test('段落中间的非相邻复读不折（保守：只折相邻的）', () => {
+	const src = '早点睡。路上小心。早点睡。';
+	assert.equal(collapseInnerRepeat(src), src, '隔了一句的不算相邻复读，不动');
 });
 
-test('无标点 A A 中间夹空白也折（归一化后前半==后半）', () => {
-	assert.equal(collapseInnerRepeat('晚安 晚安'), '晚安 ');
+// ── 路径②：半长 ≥ 8 门槛（独立审查 P1：叠词不能折半） ────────
+
+test('路径②：整段「前半==后半」且半长 ≥ 8 才折半', () => {
+	// 无句末标点（路径①切不出两句），靠路径②对半折；「来吧…睡吧」归一化 10 字、半长 10 ≥ 8
+	assert.equal(collapseInnerRepeat('来吧，往里挪了地方　睡吧来吧，往里挪了地方　睡吧'), '来吧，往里挪了地方　睡吧');
+	// 恰好卡门槛：「明天晚上一起吃饭」8 字、半长 8，仍折
+	assert.equal(collapseInnerRepeat('明天晚上一起吃饭明天晚上一起吃饭'), '明天晚上一起吃饭');
 });
 
-test('奇数长度 / 前后对不上时原样返回', () => {
+test('路径②：中文正常叠词/重复强调原样保留（半长 1~3 < 8 不折半）', () => {
+	for (const src of ['好好', '嗯嗯', '我走我走', '知道了知道了', '晚安晚安', '啦啦啦啦', '晚安 晚安']) {
+		assert.equal(collapseInnerRepeat(src), src, `${src} 是叠词/重复强调，不能被折半`);
+	}
+});
+
+test('路径②：奇数长度 / 前后对不上时原样返回', () => {
 	assert.equal(collapseInnerRepeat('啦啦啦'), '啦啦啦');
 	assert.equal(collapseInnerRepeat('晚安早安'), '晚安早安');
 });
@@ -64,11 +78,6 @@ test('奇数长度 / 前后对不上时原样返回', () => {
 test('空串和单句原样返回', () => {
 	assert.equal(collapseInnerRepeat(''), '');
 	assert.equal(collapseInnerRepeat('就一句话。'), '就一句话。');
-});
-
-test('段落中间的非相邻复读不折（保守：只折相邻的）', () => {
-	const src = '早点睡。路上小心。早点睡。';
-	assert.equal(collapseInnerRepeat(src), src, '隔了一句的不算相邻复读，不动');
 });
 
 // ── dedupeParagraphs 接线层 ──────────────────────────────────

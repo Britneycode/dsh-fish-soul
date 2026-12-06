@@ -4,62 +4,69 @@ The plugin ID is `dsh-fish-soul`, scoped under `.fs` and `.fs-page-shell` inside
 
 ## 1. Visual Theme & Atmosphere
 
-The interface pairs cold architectural silver-gray minimalism with optical liquid glass. It sits at a balanced daily-application density (`6` on a `1` to `10` scale), restrained layout variance (`4` on a `1` to `10` scale), and fluid CSS and Web Animations API motion (`6` on a `1` to `10` scale).
+The interface pairs **Warm Paper & Koi Terracotta** (`暖纸陶红`) — unbleached cotton paper in light mode, warm sumi charcoal in dark mode, and an editorial multi-role palette inspired by Claude Desktop, Japanese stationery, and native macOS controls — with crystal-clear neutral Tip 010 optical liquid glass. It sits at a balanced daily-application density (`6` on a `1` to `10` scale), restrained layout variance (`4` on a `1` to `10` scale), and fluid CSS and Web Animations API motion (`6` on a `1` to `10` scale).
 
-The plugin runs inside DeepSeek Harness in two host slots that share the same visual rules: a settings modal view (`.fs.fs-settings`) and a standalone main workspace (`.fs-page-shell > .fs-page-scroll > .fs.fs-standalone`) capped at `1180px` wide with a centered `800px` task column. Signed-distance-field (SDF) optical liquid glass appears exclusively on hero blocks and floating elements over solid neutral backgrounds.
+The plugin runs inside DeepSeek Harness in two host slots that share the same visual rules: a settings modal view (`.fs.fs-settings`) and a standalone main workspace (`.fs-page-shell > .fs-page-scroll > .fs.fs-standalone`) capped at `1180px` wide with a centered `800px` task column. Instead of painting buttons, switches, charts, and tags one monotonous blue, each role carries its own quiet signal: Sumi Ink anchors primary CTAs and selected metrics, Pine Green marks active switches, Warm Koi Terracotta signs the fish mark, level-1 navigation, and focus outlines, and Warm Stone / Parchment grounds resting chart columns, info badges, and chat bubbles.
 
-Theme polarity follows the host automatically. Dark mode is the default when no host theme attribute is present, and light mode activates under `html[data-ds-theme-source] body:not([data-ds-dark-theme])`.
+Theme polarity follows the host automatically. Dark mode is the default when no host theme attribute is present, and light mode activates under `html[data-ds-theme-source] body:not([data-ds-dark-theme])`. Non-Chromium browsers degrade cleanly to pure-CSS frosted glass, and `@media (prefers-reduced-transparency: reduce)` collapses translucent layers (`--bg-surface`, `--bg-sidebar`, `--fs-surface-elevated`) to solid surfaces automatically with zero extra user toggles.
 
 ## 2. Color Palette & Roles
 
-Every color token comes from `lib/panel.css` and enforces a single neutral-contrast accent with zero blue brand hues.
+Every color token comes from `lib/panel.css`, eliminates heavy blue-washed controls, and enforces `#4d6bfe` suppression.
 
 ### Dark mode palette (default)
 
 | Descriptive name | Exact value | CSS token | Functional role |
 |---|---|---|---|
-| Obsidian Slate Canvas | `#0b0c0e` | `--bg-window` | Standalone outer viewport background (`.fs-page-shell`) |
-| Deep Graphite Rail | `#111215` | `--bg-sidebar` | Root workbench frame, sticky header base, and report code blocks |
-| Elevated Charcoal Container | `#17181c` | `--bg-surface` | Setting group cards (`.fs-group`), onboarding container, and life settings card |
-| Lifted Slate Layer | `#1e2025` | `--fs-surface-elevated` | QuickJump and confirm dialogs, open persona cards, and toast container base |
-| Recessed Control Well | `#101114` | `--bg-control` | Inputs, numeric steppers, select triggers, segmented tracks, and inverted accent ink (`--fg-on-accent`, `--fs-switch-thumb-on`) |
-| Frosted Silver Ink | `#f3f4f6` | `--fg-primary` | Primary labels, headings, active counters, and input values |
-| Cool Ash Text | `#9ca1ac` | `--fg-secondary` | Resting tabs, unit annotations, descriptions, and diagnostic copy |
-| Muted Pewter Text | `#6c727f` | `--fg-tertiary` | Group titles, row metadata, placeholders, chart ticks, and idle status dots |
-| Brushed Platinum Accent | `#e4e6eb` | `--accent` | Primary fallback buttons, active switches, progress fills, and focus rings (`color-mix(in srgb, var(--accent) 22%, transparent)`); hovers to `#ffffff` (`--accent-hover`), micro-accent `#d4d8e0` (`--fs-micro-accent`) |
-| Dark Hairline Border | `rgba(255, 255, 255, 0.075)` | `--border-hairline` | `1px` row dividers and group borders (`--fs-line`) |
-| Dark Subtle Border | `rgba(255, 255, 255, 0.14)` | `--border-subtle` | Input strokes, workbench frame border, and strong dividers (`--fs-line-strong`) |
-| Dark Interactive Wash | `rgba(255, 255, 255, 0.055)` / `rgba(255, 255, 255, 0.095)` | `--bg-hover` / `--bg-active` | Hover and pressed control backgrounds |
-| Emerald Mist Status | `#45b884` | `--status-success` | Healthy connection dots, completed onboarding checks, and long-term storage bars |
-| Warm Amber Status | `#e2a44c` | `--status-warn` | Stale indexes, available update dots, and warning quota thresholds |
-| Coral Crimson Status | `#e05d52` | `--status-error` | Error alerts, destructive buttons, failed chart bars, and danger quota states |
+| Sumi Ink Canvas | `#151412` | `--bg-window` | Standalone outer viewport background (`.fs-page-shell`) |
+| Warm Charcoal Rail | `#1b1917` | `--bg-sidebar` | Root workbench frame, sticky header base, and report code blocks |
+| Hearth Charcoal Card | `#22201d` | `--bg-surface` | Setting group cards (`.fs-group`), onboarding container, and solid fallback panels |
+| Lifted Umber Slate | `#292622` | `--fs-surface-elevated` | High-contrast fallback dialogs, open persona cards, and reduced-transparency popovers |
+| Deep Espresso Well | `#171513` | `--bg-control` | Inputs, numeric steppers, select triggers, and segmented tracks |
+| Warm Cotton Text | `#f2eee7` | `--fg-primary` | Primary labels, headings, active counters, and input values |
+| Sand Ash Text | `#aba498` | `--fg-secondary` | Resting tabs, unit annotations, descriptions, and diagnostic copy |
+| Weathered Stone Text | `#8e867a` | `--fg-tertiary` | Group titles, row metadata, placeholders, chart ticks, and idle status dots |
+| Warm Ivory CTA | `#efeae1` | `--accent` | Solid primary buttons, progress tracks, pinned chart day pills, and focus fallback; hovers to `#ffffff` (`--accent-hover`), inverted ink `#161513` (`--fg-on-accent`) |
+| Warm Koi Terracotta | `#e07e5c` | `--fs-micro-accent` | Brand fish mark (`.fs-brand-mark`), level-1 active tab bar/icon, focus outlines, and info toast dot |
+| Pine Leaf Switch | `#46ac82` | `--fs-switch-on` | Enabled switch tracks pairing with crisp `#ffffff` `--fs-switch-thumb-on` |
+| Parchment Bubble Well | `#2e2b26` | `--fs-bubble-me-bg` | User speech bubbles in persona examples |
+| Warm Ivory Hairline | `rgba(244, 238, 228, 0.08)` | `--border-hairline` | `1px` row dividers and group borders (`--fs-line`) |
+| Warm Ivory Subtle | `rgba(244, 238, 228, 0.145)` | `--border-subtle` | Input strokes, workbench frame border, and strong dividers (`--fs-line-strong`) |
+| Warm Neutral Wash | `rgba(244, 238, 228, 0.055)` / `rgba(244, 238, 228, 0.095)` | `--bg-hover` / `--bg-active` | Hover and pressed control backgrounds plus neutral `.fs-tag[data-tone=info]` fills |
+| Sage Moss Status | `#4cb387` | `--status-success` | Healthy connection dots, completed onboarding checks, and long-term storage bars |
+| Ochre Wheat Status | `#dda34f` | `--status-warn` | Stale indexes and warning quota thresholds |
+| Terracotta Red Status | `#df685d` | `--status-error` | Error alerts, destructive buttons, failed chart bars, danger quotas, and `.fs-update-dot` |
 
-Dark optical glass tokens use `--fs-glass-bg` (`linear-gradient(180deg, rgba(28, 30, 36, 0.68), rgba(17, 18, 22, 0.60))`), `--fs-glass-wash` (`radial-gradient(95% 80% at 14% 0%, rgba(226, 232, 240, 0.065), transparent 58%), radial-gradient(75% 70% at 90% 0%, rgba(255, 255, 255, 0.035), transparent 55%)`), `--fs-glass-border` (`rgba(255, 255, 255, 0.15)`), `--fs-glass-sep` (`rgba(255, 255, 255, 0.08)`), `--fs-fresnel-tl` (`rgba(255, 255, 255, 0.36)`), `--fs-fresnel-edge` (`rgba(255, 255, 255, 0.13)`), `--fs-fresnel-br` (`rgba(255, 255, 255, 0.16)`), `--fs-rim-top` (`rgba(255, 255, 255, 0.085)`), and `--fs-rim-soft` (`rgba(255, 255, 255, 0.05)`).
+Dark neutral glass and matte stone chart tokens use `--fs-ambient-1` (`rgba(255, 250, 240, 0.035)`), `--fs-ambient-2` (`rgba(235, 226, 210, 0.025)`), `--fs-ambient-3` (`rgba(255, 252, 245, 0.018)`), `--fs-glass-bg` (`rgba(34, 31, 28, 0.58)`), `--fs-glass-bar-bg` (`rgba(26, 24, 22, 0.68)`), `--fs-glass-modal-bg` (`rgba(32, 29, 26, 0.84)`), `--fs-glass-bright` (`0.95`), `--fs-glass-wash` (`linear-gradient(180deg, rgba(255, 252, 245, 0.07) 0%, transparent 52%)`), `--fs-glass-border` (`rgba(244, 238, 228, 0.13)`), `--fs-glass-sep` (`rgba(244, 238, 228, 0.08)`), `--fs-glass-rim` (`inset 1px 1px 0 rgba(255, 252, 245, 0.20), inset -1px -1px 0 rgba(255, 252, 245, 0.06)`), `--fs-glass-shadow` (`0 10px 28px -12px rgba(0, 0, 0, 0.58)`), resting stone chart bars (`#b8b0a3` to `#877f73`), and active ivory chart bars (`#f2ece2` to `#d0c9bc`).
 
 ### Light mode palette (host theme override)
 
 | Descriptive name | Exact value | CSS token | Functional role |
 |---|---|---|---|
-| Alabaster Mist Canvas | `#f5f6f8` | `--bg-window` | Standalone outer viewport background |
-| Cool Vapor Rail | `#edeff3` | `--bg-sidebar` | Root workbench frame, sticky header base, and report code blocks |
-| Crisp Porcelain Container | `#ffffff` | `--bg-surface` | Cards, elevated dialogs (`--fs-surface-elevated`), inactive switch thumbs, and inverted button text (`--fg-on-accent`, `--fs-switch-thumb-on`) |
-| Cloud Control Well | `#f2f4f7` | `--bg-control` | Inputs, numeric boxes, selects, and segmented control tracks |
-| Deep Carbon Ink | `#14161a` | `--fg-primary` | Primary labels, headings, active metrics, and hover accent (`--accent-hover`) |
-| Slate Graphite Text | `#4e5460` | `--fg-secondary` | Resting tabs, unit labels, and secondary descriptions |
-| Cool Quartz Text | `#767d8b` | `--fg-tertiary` | Group headers, metadata, placeholders, and chart axis ticks |
-| Anthracite Charcoal Accent | `#272a30` | `--accent` | Active toggles, primary fallback buttons, progress bars, and focus rings; micro-accent `#181a1f` (`--fs-micro-accent`) |
-| Slate Hairline Border | `rgba(15, 23, 42, 0.075)` | `--border-hairline` | `1px` row dividers and subtle separators (`--fs-line`) |
-| Slate Subtle Border | `rgba(15, 23, 42, 0.135)` | `--border-subtle` | Input outlines and container strokes (`--fs-line-strong`) |
-| Slate Interactive Wash | `rgba(15, 23, 42, 0.045)` / `rgba(15, 23, 42, 0.085)` | `--bg-hover` / `--bg-active` | Hover and pressed state washes |
-| Forest Jade Status | `#1f8a5e` | `--status-success` | Healthy states and completed checklist indicators |
-| Burnished Ochre Status | `#b86e14` | `--status-warn` | Warnings, non-renewable auth tags, and threshold alerts |
-| Vermilion Brick Status | `#cc3e36` | `--status-error` | Errors, destructive confirmations, and failure bars |
+| Unbleached Cotton Paper | `#f5f2eb` | `--bg-window` | Standalone outer viewport background |
+| Oatmeal Paper Rail | `#ede9e0` | `--bg-sidebar` | Root workbench frame, sticky header base, and report code blocks |
+| Soft Washi Card | `#fcfbf8` | `--bg-surface` | Section cards (`.fs-group`), onboarding container, and neutral segmented indicator |
+| Parchment Well | `#f2eee6` | `--bg-control` | Inputs, numeric boxes, selects, and segmented control tracks |
+| Sumi Charcoal Ink | `#1f1d1a` | `--fg-primary` | Primary labels, headings, and active metrics |
+| Warm Umber Graphite | `#5a554c` | `--fg-secondary` | Resting tabs, unit labels, and secondary descriptions |
+| Muted Taupe Ink | `#736d62` | `--fg-tertiary` | Group headers, metadata, placeholders, and chart axis ticks |
+| Sculptural Sumi CTA | `#22201d` | `--accent` | Solid primary buttons (`--accent-hover` `#12110f`), progress bars, pinned day pills, and `--fg-on-accent` `#ffffff` contrast |
+| Terracotta Signature | `#c2593a` | `--fs-micro-accent` | Brand fish mark, level-1 active navigation line/icon, focus outlines, and info toast dot |
+| Forest Pine Switch | `#2f8a64` | `--fs-switch-on` | Enabled switch tracks with crisp `#ffffff` `--fs-switch-thumb-on` |
+| Warm Linen Bubble | `#ebe5d8` | `--fs-bubble-me-bg` | User speech bubbles in persona examples |
+| Crisp Pure White | `#ffffff` | `--fs-surface-elevated` / `--fg-on-accent` | Elevated fallback dialogs and white ink on controls |
+| Earthy Hairline Border | `rgba(42, 36, 28, 0.085)` | `--border-hairline` | `1px` row dividers and subtle separators (`--fs-line`) |
+| Earthy Subtle Border | `rgba(42, 36, 28, 0.15)` | `--border-subtle` | Input outlines and container strokes (`--fs-line-strong`) |
+| Paper Interactive Wash | `rgba(42, 36, 28, 0.048)` / `rgba(42, 36, 28, 0.085)` | `--bg-hover` / `--bg-active` | Hover, pressed, and neutral tag washes |
+| Forest Pine Status | `#2f8a64` | `--status-success` | Healthy states and completed checklist indicators |
+| Warm Ochre Status | `#c0781b` | `--status-warn` | Warnings, non-renewable auth tags, and threshold alerts |
+| Cinnabar Stamp Status | `#c4473d` | `--status-error` | Errors, destructive confirmations, failure bars, and `.fs-update-dot` |
 
-Light optical glass tokens use `--fs-glass-bg` (`linear-gradient(180deg, rgba(255, 255, 255, 0.86), rgba(246, 248, 251, 0.70))`), `--fs-glass-wash` (`radial-gradient(95% 80% at 14% 0%, rgba(255, 255, 255, 0.72), transparent 58%), radial-gradient(75% 70% at 92% 0%, rgba(148, 163, 184, 0.08), transparent 55%)`), `--fs-glass-border` (`rgba(15, 23, 42, 0.11)`), `--fs-glass-sep` (`rgba(15, 23, 42, 0.075)`), `--fs-fresnel-tl` (`rgba(255, 255, 255, 0.98)`), `--fs-fresnel-edge` (`rgba(255, 255, 255, 0.72)`), `--fs-fresnel-br` (`rgba(15, 23, 42, 0.09)`), `--fs-rim-top` (`rgba(255, 255, 255, 0.96)`), and `--fs-rim-soft` (`rgba(255, 255, 255, 0.92)`).
+Light paper ambient, stone chart, and crystal waterglass tokens use `--fs-ambient-1` (`rgba(255, 255, 255, 0.60)`), `--fs-ambient-2` (`rgba(225, 216, 200, 0.28)`), `--fs-ambient-3` (`rgba(255, 253, 248, 0.40)`), `--fs-glass-bg` (`rgba(255, 254, 251, 0.62)`), `--fs-glass-bar-bg` (`rgba(246, 243, 236, 0.72)`), `--fs-glass-modal-bg` (`rgba(253, 252, 249, 0.88)`), `--fs-glass-bright` (`1.03`), `--fs-glass-wash` (`linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, transparent 56%)`), `--fs-glass-border` (`rgba(42, 36, 28, 0.10)`), `--fs-glass-sep` (`rgba(42, 36, 28, 0.075)`), `--fs-glass-rim` (`inset 1px 1px 0 rgba(255, 255, 255, 0.92), inset -1px -1px 0 rgba(42, 36, 28, 0.04)`), `--fs-glass-shadow` (`0 1px 3px rgba(42, 36, 28, 0.05), 0 10px 26px -10px rgba(42, 36, 28, 0.10)`), resting stone chart bars (`#918a7e` to `#6e685e`), and active charcoal chart bars (`#36322d` to `#1f1d1a`).
 
-### Zero-blue and single-accent discipline
+### Multi-role restraint and legacy hex ban
 
-`#4d6bfe` is strictly banned in `lib/panel.css` and enforced by `test/client-lint.mjs`. Interactive focus, active selection, and primary action contrast rely solely on the neutral `--accent` (`#e4e6eb` dark, `#272a30` light). Semantic status colors (`--status-success`, `--status-warn`, `--status-error`) appear only on status dots, error banners, threshold bars, toast indicators, and failure chart bars.
+`#4d6bfe` and `#4663f3` remain strictly banned in `lib/panel.css` (enforced by `test/client-lint.mjs`), and heavy blue washes are removed across all UI surfaces. Primary CTAs use Sumi Ink / Warm Ivory, switches use Pine Green, brand/nav/focus uses Warm Koi Terracotta, tags and bubbles stay neutral warm stone/linen, and Tip 010 liquid glass stays neutrally transparent.
 
 ## 3. Typography Rules
 
@@ -95,9 +102,9 @@ The baseline reset rule in `lib/panel.css` MUST stay at `(0,0,0)` specificity us
 
 ### SDF optical liquid glass (hero and floating elements only)
 
-`LiquidGlassFilters` generates two PNG displacement maps via `buildSdfDisplacementMap` (`220x60` with `30px` radius, `18px` bevel, and scale `14` for `#fs-lg-pill`; `360x180` with `18px` radius, `22px` bevel, and scale `10` for `#fs-lg-card`) with R/G/B channel dispersion ratios (`1.12`, `1.0`, `0.88`). It mounts once with module refcounting so duplicate SVG filter IDs do not occur when standalone and settings panels coexist.
+`LiquidGlassFilters` generates three thick-slab PNG displacement maps via `buildSdfDisplacementMap` using the Tip 010 `1.1 * rim * (1 - d / rim)^2.6` rim lens (`300x48` with `24px` radius, `16px` rim, scale `20` for `#fs-lg-pill`; `380x140` with `14px` radius, `24px` rim, scale `24` for `#fs-lg-card`; `760x86` with `14px` radius, `28px` rim, scale `28` for `#fs-lg-bar`) with subtle R/G/B channel dispersion ratios (`1.14`, `1.0`, `0.86`). It checks `CSS.supports("backdrop-filter", "url(#a)")`, decodes every map via `Image.decode()` before adding `fs-lg-url` on `document.documentElement`, and mounts once with module refcounting so duplicate SVG filter IDs do not occur when standalone and settings panels coexist.
 
-CSS pairs `backdrop-filter: url(#fs-lg-card)` or `url(#fs-lg-pill)` with a `1px` Fresnel rim (`::after` diagonal gradient masked to `1px` padding). Apply liquid glass only to hero summary blocks (`.fs-life-overview`, `.fs-usage-kpis`, `.fs-usage-daily`, `.fs-person-hero`, `.fs-persona-hero`) and floating chrome (`.fs-side::before`, `.fs-tab-ind`, `.fs-toast`). Standard form groups remain solid flat cards (`--bg-surface`).
+CSS pairs base frosted filtering (`blur(...) saturate(180%) brightness(var(--fs-glass-bright))`) with `url(#fs-lg-...)` appended LAST under `html.fs-lg-url` so blur and color fold in one pass while rim bending stays crisp. Apply liquid glass exclusively to hero summary blocks (`.fs-life-overview`, `.fs-usage-kpis`, `.fs-usage-daily`, `.fs-person-hero`, `.fs-persona-hero`) and floating chrome (`.fs-side::before`, `.fs-tab-ind`, `.fs-toast`, `.fs-qj-dialog`, `.fs-confirm-dialog`, `.fs-tip-pop`), while standard `.fs-group` form cards remain solid stationery surfaces (`--bg-surface`). `@media (prefers-reduced-transparency: reduce)` disables `backdrop-filter` and ambient gradients automatically, collapsing all glass surfaces to `--bg-surface`, `--bg-sidebar`, and `--fs-surface-elevated`.
 
 ### Buttons, choice controls, and confirmations (Tips 001 and 020)
 
@@ -136,7 +143,7 @@ CSS pairs `backdrop-filter: url(#fs-lg-card)` or `url(#fs-lg-pill)` with a `1px`
 
 1. **No emojis anywhere in UI labels, docs, or status badges.** Use `1.8px`-stroke geometric SVG icons (`Icon`, `FishSoulPanelIcon`) and `StateDot`.
 2. **No `#4d6bfe`, `#4663f3`, or purple-blue neon glows.** `test/client-lint.mjs` fails if `#4d6bfe` appears in `lib/panel.css`.
-3. **No pure black (`#000000`) fills.** Use `#0b0c0e` (`--bg-window`), `#111215` (`--bg-sidebar`), and `#17181c` (`--bg-surface`).
+3. **No pure black (`#000000`) fills.** Use `#151412` (`--bg-window`), `#1b1917` (`--bg-sidebar`), and `#22201d` (`--bg-surface`).
 4. **No fabricated metrics or placeholder filler.** Every counter, timestamp, and quota bar binds to live `/api/plugins/fish-soul/*` payloads or renders an explicit empty or error state.
 5. **No native-only `title` attributes hiding critical warnings.** Place essential safety, billing, or syntax guidance inline via `Row({ hint })` (`.fs-row-hint`) and secondary help inside focusable `.fs-tip-wrap` popovers.
 6. **No blank `return null` loading voids.** Async panes render dimension-matched `Skeleton` layouts or an actionable error notice with a `"重试"` button.

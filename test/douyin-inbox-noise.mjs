@@ -157,6 +157,7 @@ function renderPane(data) {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     Fragment: 'Fragment',
     useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
+    useRef: (v) => ({ current: v }),
     useEffect: () => {},
     useCallback: (fn) => fn,
     useMemo: (fn) => fn(),

@@ -89,6 +89,15 @@ try {
 		assert.equal(r2.ok, false);
 		assert.equal(r2.code, 'WRITE_UNKNOWN');
 		assert.equal(r2.writeState, WRITE_ATTEMPTED_UNKNOWN);
+
+		// win32 下 spawn 一个不可执行的 binary 会抛 EFTYPE；它属于「未执行」，与 EACCES 同分支
+		const cliEftype = new DouyinCli({
+			execFileImpl: async () => { const e = new Error('spawn EFTYPE'); e.code = 'EFTYPE'; throw e; }
+		});
+		const r3 = await cliEftype.videoPublish({ videoId: 'enc_vid_eftype', title: '测试' });
+		assert.equal(r3.ok, false);
+		assert.equal(r3.code, 'CLI_NOT_EXECUTABLE', 'EFTYPE 应归类为未执行，不得落入 WRITE_UNKNOWN');
+		assert.equal(r3.writeState, 'NOT_ATTEMPTED', 'EFTYPE 是 spawn-failed 语义，必须保持 NOT_ATTEMPTED 防误锁');
 		console.log('✓ 3. CLI 错误分类与 WRITE_OUTCOME_UNKNOWN 映射');
 	}
 
@@ -348,6 +357,10 @@ try {
 			cli: { binaryPath: join(tmp, 'does-not-exist-cli') }
 		});
 		assert.equal(badBinRes.data.ok, false);
+		const relBinRes = await callRoute('/channels/douyin-config', {
+			cli: { binaryPath: 'package.json' }
+		});
+		assert.equal(relBinRes.data.ok, false, '相对路径的现有文件必须被 isAbsolute 拦截');
 		const badAuthDirRes = await callRoute('/channels/douyin-config', {
 			cli: { authDir: 'relative/auth/dir' }
 		});
@@ -450,6 +463,70 @@ try {
 		assert.equal(rFail.ok, false);
 		assert.equal(social8.postBlockReason('video'), '');
 		assert.ok(notifications.some((n) => n.k === 'douyin.creator' && String(n.msg).includes('douyin-open-cli')));
+
+		// 8c-2. videoPublish 遇到非结构化崩溃（非零退出且无 JSON）或 SIGKILL 时必须 fail-closed 判 WRITE_ATTEMPTED_UNKNOWN 并锁住防重发
+		const cliCrash = new DouyinCli({
+			execFileImpl: async () => {
+				const e = new Error('Command failed: panic');
+				e.code = 1;
+				e.stdout = '';
+				e.stderr = 'fatal panic';
+				throw e;
+			}
+		});
+		const crashRes = await cliCrash.videoPublish({ videoId: 'enc_vid_crash', title: '测试崩溃' });
+		assert.equal(crashRes.ok, false);
+		assert.equal(crashRes.code, 'WRITE_UNKNOWN');
+		assert.equal(crashRes.writeState, WRITE_ATTEMPTED_UNKNOWN);
+
+		const cliSigkill = new DouyinCli({
+			execFileImpl: async () => {
+				const e = new Error('killed');
+				e.signal = 'SIGKILL';
+				e.stdout = '';
+				throw e;
+			}
+		});
+		const killRes = await cliSigkill.videoPublish({ videoId: 'enc_vid_kill', title: '测试强杀' });
+		assert.equal(killRes.ok, false);
+		assert.equal(killRes.code, 'WRITE_UNKNOWN');
+		assert.equal(killRes.writeState, WRITE_ATTEMPTED_UNKNOWN);
+
+		const db8Crash = openDatabase(join(tmp, 'test8crash.db'));
+		const mp48Crash = join(tmp, 'clip8crash.mp4');
+		writeFileSync(mp48Crash, Buffer.alloc(16, 3));
+		const cliSocialCrash = new DouyinCli({
+			execFileImpl: async (_bin, args) => {
+				if (args[0] === 'auth' && args[1] === 'status') return { stdout: '{"ok":true,"data":{"logged_in":true,"missing_scopes":[]}}', stderr: '' };
+				if (args[0] === 'video' && args[1] === 'upload') return { stdout: '{"ok":true,"data":{"video":{"video_id":"v_enc_crash"}}}', stderr: '' };
+				if (args[0] === 'video' && args[1] === 'publish') {
+					const e = new Error('Command failed');
+					e.code = 2;
+					e.stdout = 'not-json-panic';
+					throw e;
+				}
+				return { stdout: '{"ok":true,"data":{}}', stderr: '' };
+			}
+		});
+		const social8Crash = new DouyinSocial({
+			db: db8Crash,
+			clock: { now: () => Date.now(), getRoleDateParts: () => ({ dateStr: '2026-12-06', hour: 14, minute: 0 }) },
+			host: { running: false, loggedIn: false, exclusive: async () => { throw new Error('unexpected lock'); } },
+			driver: hybridDouyinSocialDriver({
+				browserDriver: { prepareNote: async () => ({ ok: true }), publishNote: async () => ({ ok: true }) },
+				cliDriver: douyinSocialCliDriver(cliSocialCrash),
+				getMode: () => 'hybrid',
+				browserReady: () => false
+			}),
+			getConfig: () => ({ enabled: true, video: { enabled: true, perDay: 3, provider: 'volc', apiKey: 'k' }, cli: { socialBackend: 'hybrid' } }),
+			callLlm: async () => '测试非结构化崩溃防重发',
+			videoGen: { generate: async () => ({ ok: true, file: mp48Crash }) },
+			videoPrune: () => {}
+		});
+		const rCrashPost = await social8Crash.post({ force: true, kind: 'video' });
+		assert.equal(rCrashPost.ok, false);
+		assert.ok(social8Crash.postBlockReason('video') !== '', 'CLI 投稿非结构化崩溃必须落账 unknown 挡住自动重发');
+		db8Crash.close();
 
 		// 8d. hybrid 模式下带图评论委托给浏览器接口时必须走 host.exclusive() 独占锁
 		let replyLockCalls = 0;

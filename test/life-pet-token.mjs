@@ -107,8 +107,14 @@ function makeHarness(initialConfig = {}) {
 
 	const wrongCtx = await call('GET', '/life/context', undefined, bearer('wrong-token'));
 	assert.equal(wrongCtx.code, 401, '错 token 必须 401');
+	const sameLenWrong = 'pet-token-test-124';
+	assert.equal(sameLenWrong.length, TOKEN.length);
+	const sameLenCtx = await call('GET', '/life/context', undefined, bearer(sameLenWrong));
+	assert.equal(sameLenCtx.code, 401, '等长错 token 必须 401（timingSafeEqual 等长路径）');
 	const wrongAct = await call('POST', '/life/interaction', { type: 'click' }, bearer('wrong-token'));
 	assert.equal(wrongAct.code, 401, 'POST 错 token 也必须 401');
+	const sameLenAct = await call('POST', '/life/interaction', { type: 'click' }, bearer(sameLenWrong));
+	assert.equal(sameLenAct.code, 401, 'POST 等长错 token 也必须 401');
 
 	const okCtx = await call('GET', '/life/context', undefined, bearer(TOKEN));
 	assert.equal(okCtx.code, 200, 'Bearer 正确 token 必须 200');

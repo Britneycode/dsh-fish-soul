@@ -26,7 +26,8 @@ const chain = [...String(pkg.scripts.test).matchAll(/node\s+(test\/[\w.-]+\.mjs)
 
 // test/ 下真套件 = 磁盘全部 - check-test-chain 显式排除的辅助脚本
 const SUITE_EXCLUDE = new Set([
-	'_tmp.mjs', '_wire.mjs', 'check-test-chain.mjs', 'parallel.mjs', 'bench-retrieval.mjs',
+	'_tmp.mjs', '_wire.mjs', '_wire-limits-fixture.mjs', 'parallel.mjs', 'bench-retrieval.mjs',
+	'chromium-suites.mjs', 'affected-suites.mjs',
 	'smoke-v05.mjs', 'smoke-v06.mjs', 'smoke-v07.mjs', 'smoke-v08.mjs', 'smoke-v09.mjs',
 	'smoke-persona.mjs', 'smoke-social.mjs'
 ]);

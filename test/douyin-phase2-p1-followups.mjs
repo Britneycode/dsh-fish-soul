@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DouyinHttp } from '../lib/douyin-http.js';
+import { DouyinHttp, registerDouyinBrowserProvider, notifyDouyinLogin } from '../lib/douyin-http.js';
 import { DouyinHost } from '../lib/channels/douyin-host.js';
 import { openDatabase, setActiveDataDir } from '../lib/db.js';
 
@@ -58,18 +58,23 @@ try {
 		assert.equal(empty.circuitOpen, false, '空列表不能误标 circuitOpen=true');
 		console.log('✓ P1-1 熔断期 feed() 透传 circuitOpen=true；空列表 circuitOpen=false（区分）');
 	}
-	// ── P1-2 refreshCookies 负缓存 ──────────────────────────────────────────
+	// ── P1-2 refreshCookies 负缓存 + 登录通知绕过冷却 ───────────────────────
 	{
 		setActiveDataDir(join(tmp, 'h-b'));
+		const testPort = 49877;
 		let cookieCaptureCount = 0;
+		let loggedInNow = false;
 		const fakeBrowser = {
 			cookies: async () => {
 				cookieCaptureCount++;
-				return []; // 始终抓不到登录态，simulate「掉登录」
+				if (!loggedInNow) return []; // 掉登录期抓不到
+				return [{ name: 'sessionid', value: 'relogin_sid', domain: '.douyin.com' }];
 			},
 			eval: async () => ({ ua: 'Mozilla/5.0 Chrome/131', platform: 'MacIntel', w: 1728, h: 1117, aw: 1728, ah: 1080, iw: 1440, ih: 900, cores: 10, mem: 16 }),
 		};
+		registerDouyinBrowserProvider(testPort, () => fakeBrowser);
 		const http = new DouyinHttp({
+			cdpPort: testPort,
 			browserProvider: () => fakeBrowser,
 			circuitOpenMs: 60_000,
 			fetchImpl: async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ status_code: 8, status_msg: '用户未登录' }) }),
@@ -82,17 +87,26 @@ try {
 		await http.feed(12).catch(() => {});
 		// 关键断言：负缓存让顺序调用不再反复探 CDP（P1-2）
 		assert.equal(cookieCaptureCount, 1, `负缓存后顺序 3 次读应只抓 1 次 CDP，实际 ${cookieCaptureCount}`);
-		console.log('✓ P1-2 掉登录时 3 次顺序读只抓 1 次 CDP（负缓存生效）');
+		// 登录恢复后调用 notifyDouyinLogin 必须立即绕过 60s 负缓存并同步新 cookie
+		loggedInNow = true;
+		notifyDouyinLogin(testPort);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(cookieCaptureCount, 2, 'notifyDouyinLogin 必须绕过 60s 负缓存立即刷新');
+		assert.equal(http.jar.get('sessionid'), 'relogin_sid', '登录通知后 jar 应同步新 sessionid');
+		registerDouyinBrowserProvider(testPort, null);
+		console.log('✓ P1-2 掉登录时负缓存防重探 + notifyDouyinLogin 绕过冷却立即同步');
 	}
 
-	// ── P1-3 锁超时僵尸任务：写类拒绝、读类放行、status 暴露 ──────────────────
+	// ── P1-3 锁超时僵尸任务：写类拒绝、读类放行、收尾/关浏览器恢复写能力 ──────
 	{
 		const db = openDatabase(join(tmp, 'h-c.db'));
 		const host = new DouyinHost({ db, log: () => {}, getConfig: () => ({}) });
-		// 制造一个僵尸：读类任务永不收尾，超时 + 宽限耗尽 → 强制放锁记 _zombieCount
+		// 制造一个僵尸：读类任务挂起，超时 + 宽限耗尽 → 强制放锁记 _zombieCount
+		let finishZombie;
+		const zombieGate = new Promise((r) => { finishZombie = r; });
 		let aFinished = false;
 		const aPromise = host.exclusive('读私信', async () => {
-			await new Promise((r) => setTimeout(r, 500)); // 远超 maxMs+abandonAfterMs
+			await zombieGate;
 			aFinished = true;
 			return 'done';
 		}, { maxMs: 20, abandonAfterMs: 20 });
@@ -114,12 +128,35 @@ try {
 		const readRes = await host.exclusive('读私信', async () => 'read-ok', { maxMs: 200, abandonAfterMs: 200 });
 		assert.equal(readRes, 'read-ok', '读类任务应照常排队放行');
 		// status() 暴露 zombies
-		const st = host.status();
-		assert.equal(st.zombies, 1, 'status() 必须暴露 zombies 观测字段（P1-3）');
-		// 等僵尸真收尾
+		assert.equal(host.status().zombies, 1, 'status() 必须暴露 zombies 观测字段（P1-3）');
+
+		// 僵尸任务最终收尾后，计数必须归零并恢复写类任务
+		finishZombie();
 		await aPromise.catch(() => {});
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(host._zombieCount, 0, '僵尸收尾后 _zombieCount 必须归零');
+		assert.equal(host.status().zombies, 0, '僵尸收尾后 status().zombies 必须归零');
+		const recoveredWrite = await host.exclusive('发私信', async () => 'write-recovered', { maxMs: 200 });
+		assert.equal(recoveredWrite, 'write-recovered', '僵尸收尾后写类任务必须恢复可用');
+
+		// 另一个挂死僵尸在调用 quitBrowser() 时也必须清零（避免重启浏览器后永久卡死）
+		let finishStuck2;
+		const stuckGate2 = new Promise((r) => { finishStuck2 = r; });
+		const p2 = host.exclusive('读私信', async () => { await stuckGate2; }, { maxMs: 20, abandonAfterMs: 20 });
+		p2.catch(() => {});
+		await new Promise((r) => setTimeout(r, 60));
+		assert.equal(host._zombieCount, 1);
+		await host.quitBrowser();
+		assert.equal(host._zombieCount, 0, 'quitBrowser() 必须清空残留僵尸计数');
+		const writeAfterQuit = await host.exclusive('发私信', async () => 'after-quit-ok', { maxMs: 200 });
+		assert.equal(writeAfterQuit, 'after-quit-ok', 'quitBrowser() 后写类任务必须恢复可用');
+		finishStuck2();
+		await p2.catch(() => {});
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(host._zombieCount, 0, '旧任务在 quitBrowser 之后才收尾也不得把计数减成负数');
+
 		db.close?.();
-		console.log('✓ P1-3 僵尸任务记数、status 暴露、写类拒绝、读类放行');
+		console.log('✓ P1-3 僵尸任务记数、status 暴露、写类拒绝、读类放行与收尾/关浏览器恢复');
 	}
 
 	console.log('douyin-phase2-p1-followups ok');

@@ -192,6 +192,89 @@ try {
 		console.log('✓ 3. 付费视频断点续传（零重复扣费）与 pruneVideos 保护机制');
 	}
 
+	// ── 4. 连续多次失败续传 + 人工核实已发布：不得遗留旧 failed 任务导致重复投稿 ──
+	{
+		setActiveDataDir(join(tmp, 's2'));
+		const db = openDatabase();
+		const videoDir = join(tmp, 'videos2');
+		const mp4 = join(tmp, 'videos2', 'paid-multi.mp4');
+		let genCalls = 0;
+		let publishMode = 'fail_prepare';
+		let lastPreparedCaption = '';
+
+		const social = new DouyinSocial({
+			db, clock,
+			host: { running: true, loggedIn: true, exclusive: async (_label, fn) => fn() },
+			driver: {
+				videoNeedsBrowserLock: false,
+				checkVideoAuth: async () => ({ ok: true }),
+				prepareVideo: async ({ text }) => {
+					lastPreparedCaption = text;
+					if (publishMode === 'fail_prepare') return { ok: false, code: 'UPLOAD_FAILED', error: '上传失败' };
+					return { ok: true };
+				},
+				publishVideo: async ({ beforeSubmit }) => {
+					beforeSubmit?.();
+					if (publishMode === 'unknown') return { ok: false, error: 'gateway timeout' };
+					return { ok: true, workId: '7429182736451829991' };
+				},
+				listWorks: async () => [{ id: '7429182736451829991' }]
+			},
+			getConfig: () => ({
+				enabled: true,
+				video: { enabled: true, provider: 'volc', apiKey: 'k', model: 'm', perDay: 2, durationSec: 5, aspectRatio: '9:16' }
+			}),
+			callLlm: async () => '初始配文甲',
+			videoGen: {
+				generate: async (_cfg, { outDir }) => {
+					genCalls++;
+					mkdirSync(outDir, { recursive: true });
+					writeFileSync(mp4, Buffer.alloc(64, 7));
+					return { ok: true, file: mp4 };
+				}
+			},
+			videoPrune: () => {},
+			persona: () => ({ name: '肥鱼', brief: '' })
+		});
+		social.videoDir = videoDir;
+
+		// 第 1 次：生成后上传失败
+		const a1 = await social.post({ force: true, kind: 'video', text: '初始配文甲' });
+		assert.equal(a1.ok, false);
+		assert.equal(genCalls, 1);
+
+		// 第 2 次：带着新文案续传，再次在准备阶段失败
+		const a2 = await social.post({ force: true, kind: 'video', text: '重跑文案乙' });
+		assert.equal(a2.ok, false);
+		assert.equal(genCalls, 1, '第 2 次续传不得重新生成');
+		assert.equal(lastPreparedCaption, '初始配文甲', '第 2 次续传应沿用初始配文');
+
+		// 第 3 次：带着新文案续传，终于发布成功 → 必须清掉第 1、2 次的 failed 路径持有
+		publishMode = 'ok';
+		const a3 = await social.post({ force: true, kind: 'video', text: '重跑文案丙' });
+		assert.equal(a3.ok, true);
+		assert.equal(genCalls, 1);
+		assert.equal(lastPreparedCaption, '初始配文甲', '连续失败后第 3 次续传仍应保留初始配文');
+		assert.equal(social.postJobs.resumableVideo(), null, '发布成功后不得遗留旧 failed 任务可被再次续传');
+
+		// 补充路径：若第 2 次走成 unknown 且用户人工核实为已发布，也不得遗留旧 failed 任务
+		const mp4b = join(tmp, 'videos2', 'paid-resolve.mp4');
+		writeFileSync(mp4b, Buffer.alloc(64, 8));
+		const j1 = social.postJobs.begin('核实文案', '2026-12-06', 'video');
+		social.postJobs.prepared(j1, mp4b, '');
+		social.postJobs.fail(j1, '上传失败');
+		const j2 = social.postJobs.begin('核实文案', '2026-12-06', 'video');
+		social.postJobs.adoptVideo(j2, mp4b, '核实文案');
+		social.postJobs.submitting(j2);
+		social.postJobs.fail(j2, '超时');
+		assert.equal(social.postJobs.pending('video')?.id, j2);
+		const resolved = await social.resolvePost(j2, 'published');
+		assert.equal(resolved.ok, true);
+		assert.equal(social.postJobs.resumableVideo(), null, '人工核实已发布后不得遗留同路径旧 failed 任务');
+		db.close();
+		console.log('✓ 4. 连续多次失败续传与人工核实已发布均不再遗留旧 failed 任务');
+	}
+
 	console.log('\ndouyin-phase1-quality-resume ok');
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

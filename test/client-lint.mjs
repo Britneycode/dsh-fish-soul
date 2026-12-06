@@ -53,7 +53,7 @@ console.log('  ✓ 窄容器：顶部导航吸顶、单行并可横向滚动');
 // 插件使用暖纸陶红 × 多角色克制语义 × Tip 010 纯透液态玻璃调色板，仅随宿主深浅模式切换；数值与进度条沿用统一规则。
 assert.match(css, /--bg-window:#151412;--bg-sidebar:#1b1917;--bg-surface:#22201d;--bg-control:#171513/);
 assert.match(css, /--border-hairline:rgba\(244,238,228,\.08\);--border-subtle:rgba\(244,238,228,\.145\)/);
-assert.match(css, /html\[data-ds-theme-source\] body:not\(\[data-ds-dark-theme\]\) :is\(\.fs,\.fs-page-shell\)\{[^}]*--bg-window:#f5f2eb;[^}]*--accent:#22201d/);
+assert.match(css, /html\[data-ds-theme-source\] body:not\(\[data-ds-dark-theme\]\) :is\(\.fs,\.fs-page-shell\)\{[^}]*--bg-window:#ffffff;[^}]*--accent:#22201d/);
 assert.match(css, /--accent:#efeae1/);
 assert.match(css, /--fs-micro-accent:#e07e5c/);
 assert.doesNotMatch(css, /#4d6bfe/i);

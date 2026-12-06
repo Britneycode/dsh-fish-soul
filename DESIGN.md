@@ -4,7 +4,7 @@ The plugin ID is `dsh-fish-soul`, scoped under `.fs` and `.fs-page-shell` inside
 
 ## 1. Visual Theme & Atmosphere
 
-The interface pairs **Warm Paper & Koi Terracotta** (`暖纸陶红`) — unbleached cotton paper in light mode, warm sumi charcoal in dark mode, and an editorial multi-role palette inspired by Claude Desktop, Japanese stationery, and native macOS controls — with crystal-clear neutral Tip 010 optical liquid glass. It sits at a balanced daily-application density (`6` on a `1` to `10` scale), restrained layout variance (`4` on a `1` to `10` scale), and fluid CSS and Web Animations API motion (`6` on a `1` to `10` scale).
+The interface pairs **Crisp Gallery White** in light mode and **Warm Sumi Charcoal** in dark mode with **Koi Terracotta** (`陶红`) — an editorial multi-role palette inspired by Claude Desktop, Japanese stationery, and native macOS controls that blends seamlessly into DeepSeek Harness light settings and workspaces — plus crystal-clear neutral Tip 010 optical liquid glass. It sits at a balanced daily-application density (`6` on a `1` to `10` scale), restrained layout variance (`4` on a `1` to `10` scale), and fluid CSS and Web Animations API motion (`6` on a `1` to `10` scale).
 
 The plugin runs inside DeepSeek Harness in two host slots that share the same visual rules: a settings modal view (`.fs.fs-settings`) and a standalone main workspace (`.fs-page-shell > .fs-page-scroll > .fs.fs-standalone`) capped at `1180px` wide with a centered `800px` task column. Instead of painting buttons, switches, charts, and tags one monotonous blue, each role carries its own quiet signal: Sumi Ink anchors primary CTAs and selected metrics, Pine Green marks active switches, Warm Koi Terracotta signs the fish mark, level-1 navigation, and focus outlines, and Warm Stone / Parchment grounds resting chart columns, info badges, and chat bubbles.
 
@@ -43,26 +43,26 @@ Dark neutral glass and matte stone chart tokens use `--fs-ambient-1` (`rgba(255,
 
 | Descriptive name | Exact value | CSS token | Functional role |
 |---|---|---|---|
-| Unbleached Cotton Paper | `#f5f2eb` | `--bg-window` | Standalone outer viewport background |
-| Oatmeal Paper Rail | `#ede9e0` | `--bg-sidebar` | Root workbench frame, sticky header base, and report code blocks |
-| Soft Washi Card | `#fcfbf8` | `--bg-surface` | Section cards (`.fs-group`), onboarding container, and neutral segmented indicator |
-| Parchment Well | `#f2eee6` | `--bg-control` | Inputs, numeric boxes, selects, and segmented control tracks |
-| Sumi Charcoal Ink | `#1f1d1a` | `--fg-primary` | Primary labels, headings, and active metrics |
-| Warm Umber Graphite | `#5a554c` | `--fg-secondary` | Resting tabs, unit labels, and secondary descriptions |
-| Muted Taupe Ink | `#736d62` | `--fg-tertiary` | Group headers, metadata, placeholders, and chart axis ticks |
+| Gallery White Canvas | `#ffffff` | `--bg-window` | Standalone outer viewport background |
+| Neutral Ash Rail | `#f6f6f7` | `--bg-sidebar` | Root workbench frame, sticky header base, and report code blocks |
+| Pure White Card | `#ffffff` | `--bg-surface` | Section cards (`.fs-group`), onboarding container, and neutral segmented indicator |
+| Cool Stone Well | `#f1f2f4` | `--bg-control` | Inputs, numeric boxes, selects, and segmented control tracks |
+| Carbon Ink | `#1a1a1c` | `--fg-primary` | Primary labels, headings, and active metrics |
+| Graphite Slate Ink | `#555558` | `--fg-secondary` | Resting tabs, unit labels, and secondary descriptions |
+| Neutral Ash Ink | `#6e6e73` | `--fg-tertiary` | Group headers, metadata, placeholders, and chart axis ticks |
 | Sculptural Sumi CTA | `#22201d` | `--accent` | Solid primary buttons (`--accent-hover` `#12110f`), progress bars, pinned day pills, and `--fg-on-accent` `#ffffff` contrast |
 | Terracotta Signature | `#b0492c` | `--fs-micro-accent` | Brand fish mark, level-1 active navigation line/icon, focus outlines, and info toast dot |
 | Forest Pine Switch | `#2f8a64` | `--fs-switch-on` | Enabled switch tracks with crisp `#ffffff` `--fs-switch-thumb-on` |
-| Warm Linen Bubble | `#ebe5d8` | `--fs-bubble-me-bg` | User speech bubbles in persona examples |
+| Soft Mist Bubble | `#eef0f3` | `--fs-bubble-me-bg` | User speech bubbles in persona examples |
 | Crisp Pure White | `#ffffff` | `--fs-surface-elevated` / `--fg-on-accent` | Elevated fallback dialogs and white ink on controls |
-| Earthy Hairline Border | `rgba(42, 36, 28, 0.085)` | `--border-hairline` | `1px` row dividers and subtle separators (`--fs-line`) |
-| Earthy Subtle Border | `rgba(42, 36, 28, 0.15)` | `--border-subtle` | Input outlines and container strokes (`--fs-line-strong`) |
-| Paper Interactive Wash | `rgba(42, 36, 28, 0.048)` / `rgba(42, 36, 28, 0.085)` | `--bg-hover` / `--bg-active` | Hover, pressed, and neutral tag washes |
+| Neutral Hairline Border | `rgba(0, 0, 0, 0.075)` | `--border-hairline` | `1px` row dividers and subtle separators (`--fs-line`) |
+| Neutral Subtle Border | `rgba(0, 0, 0, 0.135)` | `--border-subtle` | Input outlines and container strokes (`--fs-line-strong`) |
+| Neutral Interactive Wash | `rgba(0, 0, 0, 0.042)` / `rgba(0, 0, 0, 0.078)` | `--bg-hover` / `--bg-active` | Hover, pressed, and neutral tag washes |
 | Forest Pine Status | `#237352` | `--status-success` | Healthy states and completed checklist indicators |
 | Warm Ochre Status | `#8f5a10` | `--status-warn` | Warnings, non-renewable auth tags, and threshold alerts |
 | Cinnabar Stamp Status | `#b3382e` | `--status-error` | Errors, destructive confirmations, failure bars, and `.fs-update-dot` |
 
-Light paper ambient, stone chart, and crystal waterglass tokens use `--fs-ambient-1` (`rgba(255, 255, 255, 0.60)`), `--fs-ambient-2` (`rgba(225, 216, 200, 0.28)`), `--fs-ambient-3` (`rgba(255, 253, 248, 0.40)`), `--fs-glass-bg` (`rgba(255, 254, 251, 0.62)`), `--fs-glass-bar-bg` (`rgba(246, 243, 236, 0.72)`), `--fs-glass-modal-bg` (`rgba(253, 252, 249, 0.88)`), `--fs-glass-bright` (`1.03`), `--fs-glass-wash` (`linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, transparent 56%)`), `--fs-glass-border` (`rgba(42, 36, 28, 0.10)`), `--fs-glass-sep` (`rgba(42, 36, 28, 0.075)`), `--fs-glass-rim` (`inset 1px 1px 0 rgba(255, 255, 255, 0.92), inset -1px -1px 0 rgba(42, 36, 28, 0.04)`), `--fs-glass-shadow` (`0 1px 3px rgba(42, 36, 28, 0.05), 0 10px 26px -10px rgba(42, 36, 28, 0.10)`), resting stone chart bars (`#918a7e` to `#6e685e`), and active charcoal chart bars (`#36322d` to `#1f1d1a`).
+Light ambient, stone chart, and crystal waterglass tokens use `--fs-ambient-1` (`rgba(255, 255, 255, 0.70)`), `--fs-ambient-2` (`rgba(226, 227, 230, 0.24)`), `--fs-ambient-3` (`rgba(250, 250, 251, 0.45)`), `--fs-glass-bg` (`rgba(255, 255, 255, 0.68)`), `--fs-glass-bar-bg` (`rgba(246, 246, 247, 0.76)`), `--fs-glass-modal-bg` (`rgba(255, 255, 255, 0.90)`), `--fs-glass-bright` (`1.03`), `--fs-glass-wash` (`linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, transparent 56%)`), `--fs-glass-border` (`rgba(0, 0, 0, 0.09)`), `--fs-glass-sep` (`rgba(0, 0, 0, 0.07)`), `--fs-glass-rim` (`inset 1px 1px 0 rgba(255, 255, 255, 0.94), inset -1px -1px 0 rgba(0, 0, 0, 0.04)`), `--fs-glass-shadow` (`0 1px 3px rgba(0, 0, 0, 0.045), 0 10px 26px -10px rgba(0, 0, 0, 0.09)`), resting neutral chart bars (`#9a9aa0` to `#717177`), and active charcoal chart bars (`#343438` to `#18181b`).
 
 ### Multi-role restraint and legacy hex ban
 

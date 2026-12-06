@@ -89,6 +89,15 @@ try {
 		assert.equal(r2.ok, false);
 		assert.equal(r2.code, 'WRITE_UNKNOWN');
 		assert.equal(r2.writeState, WRITE_ATTEMPTED_UNKNOWN);
+
+		// win32 下 spawn 一个不可执行的 binary 会抛 EFTYPE；它属于「未执行」，与 EACCES 同分支
+		const cliEftype = new DouyinCli({
+			execFileImpl: async () => { const e = new Error('spawn EFTYPE'); e.code = 'EFTYPE'; throw e; }
+		});
+		const r3 = await cliEftype.videoPublish({ videoId: 'enc_vid_eftype', title: '测试' });
+		assert.equal(r3.ok, false);
+		assert.equal(r3.code, 'CLI_NOT_EXECUTABLE', 'EFTYPE 应归类为未执行，不得落入 WRITE_UNKNOWN');
+		assert.equal(r3.writeState, 'NOT_ATTEMPTED', 'EFTYPE 是 spawn-failed 语义，必须保持 NOT_ATTEMPTED 防误锁');
 		console.log('✓ 3. CLI 错误分类与 WRITE_OUTCOME_UNKNOWN 映射');
 	}
 

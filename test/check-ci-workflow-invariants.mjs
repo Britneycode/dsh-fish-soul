@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseUndefDiagnostics } from '../scripts/check-no-undef.mjs';
 
 const root = join(import.meta.dirname, '..');
 const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
@@ -80,4 +81,51 @@ for (const mustFail of ['cancelled', 'failure']) {
 	);
 }
 
-console.log('✓ CI 工作流三条不变量：concurrency 在顶层（main 不取消）/ chromium 跳过纯文档 / merge-gate 认 skipped');
+// ⑤ 新增增量与静态门禁不得退化：pr-diff-hygiene 须覆盖 push、new-export-gate 须带 --strict、check-no-undef 须接入
+const npmTest = wf.match(/\n  npm-test:\n([\s\S]*?)(?=\n  chromium:\n)/);
+assert.ok(npmTest, '找不到 npm-test job');
+const npmTestBody = npmTest[1];
+
+const hygieneStep = npmTestBody.match(/      - name: PR 增量卫生[\s\S]*?(?=\n      - name: |\n  [a-z])/);
+assert.ok(hygieneStep, 'npm-test 里找不到 PR 增量卫生步骤');
+assert.match(
+	hygieneStep[0],
+	/github\.event_name == 'push'/,
+	'PR 增量卫生必须同时在 push 到 main 时执行（不能只限制在 pull_request）'
+);
+assert.match(
+	hygieneStep[0],
+	/github\.event\.before/,
+	'push 事件下的 PR 增量卫生必须使用 github.event.before 作为对比基准'
+);
+
+assert.match(
+	npmTestBody,
+	/node scripts\/new-export-gate\.mjs[^\n]*--strict/,
+	'CI 中的 new-export-gate 必须启用 --strict 硬闸'
+);
+assert.match(
+	npmTestBody,
+	/node scripts\/check-no-undef\.mjs/,
+	'CI 的 npm-test 必须运行 scripts/check-no-undef.mjs'
+);
+
+// check-no-undef 诊断过滤单元测试
+{
+	const sample = [
+		'lib/a.js(10,5): error TS2304: Cannot find name \'FOO\'.',
+		'lib/b.js(20,3): error TS2552: Cannot find name \'bar\'. Did you mean \'baz\'?',
+		'lib/c.js(30,1): error TS2339: Property \'x\' does not exist on type \'y\'.',
+		'lib/d.js(40,1): error TS2554: Expected 1 arguments, but got 2.'
+	].join('\n');
+	assert.deepEqual(
+		parseUndefDiagnostics(sample),
+		[
+			'lib/a.js(10,5): error TS2304: Cannot find name \'FOO\'.',
+			'lib/b.js(20,3): error TS2552: Cannot find name \'bar\'. Did you mean \'baz\'?'
+		],
+		'parseUndefDiagnostics 应只筛选 TS2304 / TS2552，忽略无关 TS 类型报错'
+	);
+}
+
+console.log('✓ CI 工作流不变量（concurrency / chromium / merge-gate / push hygiene / export --strict / no-undef）全部通过');

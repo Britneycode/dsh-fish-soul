@@ -108,7 +108,10 @@ const ok = (msg) => console.log('✓', msg);
 		Item: (p, ...c) => h('div', p, ...c),
 		useForm: (_data, init) => {
 			let cur = init();
-			return [cur, () => {}, (delta) => { cur = { ...cur, ...delta }; }];
+			// form 用 getter 代理，让 save 闭包每次读都拿最新值（模拟真实 re-render）。
+			const form = new Proxy({}, { get: (_, k) => cur[k] });
+			const patch = (delta) => { cur = { ...cur, ...delta }; };
+			return [form, () => {}, patch];
 		},
 		useConfirm: () => [async () => true, null]
 	};
@@ -139,14 +142,21 @@ const ok = (msg) => console.log('✓', msg);
 	assert.equal(flatOm.find((n) => n.type === 'select' && n.props['aria-label'] === '分辨率'), undefined, 'OpenMotion 不应渲染分辨率');
 	assert.equal(flatOm.find((n) => n.type === 'input' && n.props['aria-label'] === '视频接口地址'), undefined, 'OpenMotion 合法地址默认折叠');
 
-	const legacyData = { douyin: { ...baseDouyin, video: { ...baseDouyin.video, provider: 'openai-compat', baseURL: 'http://127.0.0.1:3425/v1' } } };
+	const legacyData = { douyin: { ...baseDouyin, video: { ...baseDouyin.video, provider: 'volc', baseURL: 'https://openai.example.com/v1' } } };
 	const flatLegacy = walkTree(plugin.DouyinPane({ data: legacyData, refresh: () => {}, notify: () => {}, api, relTime: () => '', ui }));
 	const provSelect = flatLegacy.find((n) => n.type === 'select' && n.props['aria-label'] === '视频服务商');
 	sent.length = 0;
 	provSelect.props.onChange({ target: { value: 'openmotion' } });
 	const switchCall = sent.find((x) => x.path === '/channels/douyin-config');
 	assert.equal(switchCall?.body?.video?.provider, 'openmotion');
-	assert.equal(switchCall?.body?.video?.baseURL, '', '切到 openmotion 时自动清空 /v1 残留地址');
+	assert.equal(switchCall?.body?.video?.baseURL, '', '切到 openmotion 时自动清空残留地址');
+
+	// 再从 openmotion 切回 volc：之前 volc 的 baseURL 要恢复，而不是被留在空串上（回归保护）。
+	sent.length = 0;
+	provSelect.props.onChange({ target: { value: 'volc' } });
+	const backCall = sent.find((x) => x.path === '/channels/douyin-config');
+	assert.equal(backCall?.body?.video?.provider, 'volc');
+	assert.equal(backCall?.body?.video?.baseURL, 'https://openai.example.com/v1', '切回 volc 时恢复之前保存的 baseURL');
 
 	const badOmData = { douyin: { ...baseDouyin, video: { ...baseDouyin.video, baseURL: 'http://127.0.0.1:3425/v1' } } };
 	const flatBad = walkTree(plugin.DouyinPane({ data: badOmData, refresh: () => {}, notify: () => {}, api, relTime: () => '', ui }));

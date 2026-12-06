@@ -92,7 +92,9 @@ export function looksLikeLogic(decl) {
  */
 export function addedExports(diff) {
 	const out = [];
+	const movedNames = new Set();
 	let file = "";
+	let srcFile = "";
 	let pending = "";
 	let depth = 0;
 	const take = (decl) => {
@@ -105,8 +107,19 @@ export function addedExports(diff) {
 	const balance = (s) => (s.match(/[([{]/g) ?? []).length - (s.match(/[)\]}]/g) ?? []).length;
 
 	for (const raw of String(diff ?? "").split("\n")) {
+		if (raw.startsWith("diff --git ")) { file = ""; srcFile = ""; pending = ""; depth = 0; continue; }
+		const srcMatch = raw.match(/^--- (?:a\/(.+)|\/dev\/null)$/);
+		if (srcMatch) { srcFile = srcMatch[1] ?? ""; pending = ""; depth = 0; continue; }
 		const fileMatch = raw.match(/^\+\+\+ b\/(.+)$/);
 		if (fileMatch) { file = fileMatch[1]; pending = ""; depth = 0; continue; }
+		if (raw.startsWith("-") && !raw.startsWith("---")) {
+			pending = ""; depth = 0;
+			if (/^(?:lib|scripts)\/.+\.(?:js|mjs)$/.test(srcFile)) {
+				const rmMatch = raw.slice(1).match(/^(?:export\s+)?(?:async\s+)?(?:function|class|const|let)\s+(\w+)/);
+				if (rmMatch) movedNames.add(rmMatch[1]);
+			}
+			continue;
+		}
 		if (!raw.startsWith("+") || raw.startsWith("+++")) { pending = ""; depth = 0; continue; }
 		const line = raw.slice(1);
 
@@ -131,7 +144,7 @@ export function addedExports(diff) {
 		take(line);
 	}
 	if (pending !== "") take(pending);
-	return out;
+	return out.filter((e) => !movedNames.has(e.name));
 }
 
 /** 从 diff 里抽出「改动到的 test/*.mjs」及其新增内容文本（用来查名字有没有被提到）。 */

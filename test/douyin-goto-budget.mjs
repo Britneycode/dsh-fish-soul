@@ -14,6 +14,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Browser } from '../lib/channels/vendor/douyin-bridge/browser.mjs'
 import { douyinSocialDriver, PAGE_TIMING } from '../lib/douyin-social.js'
+import { pickNoteMusic } from '../lib/douyin-social-music.js'
 
 // 挂一个非 unref 的定时器把事件循环钉住（2026-11-15 commit 897dd42 同款）：
 // 没有永远 pending 的 promise 时不需要，但页面卡死的用例里有。
@@ -234,4 +235,9 @@ test('真机事故回归：导航 >8s 但页面成功时，settle 不该被预�
   const spent = Date.now() - t
   // 9 秒导航 + 2500 后等 + 4500 settle = 16000，24 秒预算内必须返回成功。
   assert.ok(spent < PAGE_TIMING.gotoTimeoutMs, `实际 ${spent}ms，不该超过预算 ${PAGE_TIMING.gotoTimeoutMs}ms`)
+})
+
+test('pickNoteMusic 省略 timing 参数时回退 inject.PAGE_TIMING（不抛 ReferenceError）', async () => {
+  const r = await pickNoteMusic({ PAGE_TIMING }, {}, '')
+  assert.deepEqual(r, { ok: false, error: '模型没有选出推荐歌曲' })
 })

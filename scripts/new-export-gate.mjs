@@ -92,6 +92,17 @@ export function looksLikeLogic(decl) {
  */
 export function addedExports(diff) {
 	const out = [];
+	// movedNames is a diff-level GLOBAL set of removed top-level export names: names deleted
+	// anywhere in this diff are pooled together and later matched purely by NAME against the
+	// added exports, with no "source file -> destination file" pairing (by design — a cheap
+	// "did this symbol move?" heuristic, not a per-file tracker).
+	//
+	// Known boundary (documented, accepted): if lib/a.js removes `function foo` while lib/b.js
+	// adds a semantically DIFFERENT `export function foo` in the SAME diff, the shared name makes
+	// the gate treat the addition as a "move" and wrongly exempt it. The window is deliberately
+	// narrow: same name + same diff + different logic must all hold. Probe evidence: under the
+	// `node scripts/safe-patch.mjs` path, a synthetic diff of that shape made addedExports()
+	// return [] (the fake addition was filtered out as a "move").
 	const movedNames = new Set();
 	let file = "";
 	let srcFile = "";
@@ -144,6 +155,9 @@ export function addedExports(diff) {
 		take(line);
 	}
 	if (pending !== "") take(pending);
+	// Exemption by NAME only, against the diff-global movedNames set documented above: an added
+	// export whose name was removed ANYWHERE in this diff is skipped. No file pairing, so the
+	// documented same-name + same-diff + different-logic false positive lands HERE.
 	return out.filter((e) => !movedNames.has(e.name));
 }
 

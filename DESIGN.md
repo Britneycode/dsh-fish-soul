@@ -51,16 +51,16 @@ Dark neutral glass and matte stone chart tokens use `--fs-ambient-1` (`rgba(255,
 | Warm Umber Graphite | `#5a554c` | `--fg-secondary` | Resting tabs, unit labels, and secondary descriptions |
 | Muted Taupe Ink | `#736d62` | `--fg-tertiary` | Group headers, metadata, placeholders, and chart axis ticks |
 | Sculptural Sumi CTA | `#22201d` | `--accent` | Solid primary buttons (`--accent-hover` `#12110f`), progress bars, pinned day pills, and `--fg-on-accent` `#ffffff` contrast |
-| Terracotta Signature | `#c2593a` | `--fs-micro-accent` | Brand fish mark, level-1 active navigation line/icon, focus outlines, and info toast dot |
+| Terracotta Signature | `#b0492c` | `--fs-micro-accent` | Brand fish mark, level-1 active navigation line/icon, focus outlines, and info toast dot |
 | Forest Pine Switch | `#2f8a64` | `--fs-switch-on` | Enabled switch tracks with crisp `#ffffff` `--fs-switch-thumb-on` |
 | Warm Linen Bubble | `#ebe5d8` | `--fs-bubble-me-bg` | User speech bubbles in persona examples |
 | Crisp Pure White | `#ffffff` | `--fs-surface-elevated` / `--fg-on-accent` | Elevated fallback dialogs and white ink on controls |
 | Earthy Hairline Border | `rgba(42, 36, 28, 0.085)` | `--border-hairline` | `1px` row dividers and subtle separators (`--fs-line`) |
 | Earthy Subtle Border | `rgba(42, 36, 28, 0.15)` | `--border-subtle` | Input outlines and container strokes (`--fs-line-strong`) |
 | Paper Interactive Wash | `rgba(42, 36, 28, 0.048)` / `rgba(42, 36, 28, 0.085)` | `--bg-hover` / `--bg-active` | Hover, pressed, and neutral tag washes |
-| Forest Pine Status | `#2f8a64` | `--status-success` | Healthy states and completed checklist indicators |
-| Warm Ochre Status | `#c0781b` | `--status-warn` | Warnings, non-renewable auth tags, and threshold alerts |
-| Cinnabar Stamp Status | `#c4473d` | `--status-error` | Errors, destructive confirmations, failure bars, and `.fs-update-dot` |
+| Forest Pine Status | `#237352` | `--status-success` | Healthy states and completed checklist indicators |
+| Warm Ochre Status | `#8f5a10` | `--status-warn` | Warnings, non-renewable auth tags, and threshold alerts |
+| Cinnabar Stamp Status | `#b3382e` | `--status-error` | Errors, destructive confirmations, failure bars, and `.fs-update-dot` |
 
 Light paper ambient, stone chart, and crystal waterglass tokens use `--fs-ambient-1` (`rgba(255, 255, 255, 0.60)`), `--fs-ambient-2` (`rgba(225, 216, 200, 0.28)`), `--fs-ambient-3` (`rgba(255, 253, 248, 0.40)`), `--fs-glass-bg` (`rgba(255, 254, 251, 0.62)`), `--fs-glass-bar-bg` (`rgba(246, 243, 236, 0.72)`), `--fs-glass-modal-bg` (`rgba(253, 252, 249, 0.88)`), `--fs-glass-bright` (`1.03`), `--fs-glass-wash` (`linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, transparent 56%)`), `--fs-glass-border` (`rgba(42, 36, 28, 0.10)`), `--fs-glass-sep` (`rgba(42, 36, 28, 0.075)`), `--fs-glass-rim` (`inset 1px 1px 0 rgba(255, 255, 255, 0.92), inset -1px -1px 0 rgba(42, 36, 28, 0.04)`), `--fs-glass-shadow` (`0 1px 3px rgba(42, 36, 28, 0.05), 0 10px 26px -10px rgba(42, 36, 28, 0.10)`), resting stone chart bars (`#918a7e` to `#6e685e`), and active charcoal chart bars (`#36322d` to `#1f1d1a`).
 
@@ -108,7 +108,7 @@ CSS pairs base frosted filtering (`blur(...) saturate(180%) brightness(var(--fs-
 
 ### Buttons, choice controls, and confirmations (Tips 001 and 020)
 
-* **Buttons (Tip 001).** Fallback `.fs-btn` (`height: 28px`, `border-radius: 6px`) pairs a `1px` top highlight and bottom shadow with `:active:not(:disabled)` tactile press (`translateY(1px) scale(0.985)`). Host `.fs-native-btn` adds only `:active:not(:disabled){transform:scale(0.97)}` and never overrides host primary fill. Destructive confirm actions use `.fs-btn-danger-fill` (`background: var(--status-error); color: #ffffff`) or `.fs-native-danger`. `IconButton` merges `extra.className` rather than overwriting base classes.
+* **Buttons (Tip 001).** Fallback `.fs-btn` (`height: 28px`, `border-radius: 6px`) pairs a `1px` top highlight and bottom shadow with `:active:not(:disabled)` tactile press (`translateY(1px) scale(0.985)`). Host `.fs-native-btn` adds only `:active:not(:disabled){transform:scale(0.97)}` and never overrides host primary fill. Destructive confirm actions use `.fs-btn-danger-fill` (`background: var(--fs-danger-fill)` — `#b83c32` in dark, `var(--status-error)` in light — with `#ffffff` text) or `.fs-native-danger`. `IconButton` merges `extra.className` rather than overwriting base classes.
 * **Choice controls (Tip 020).** Use `Seg` (`role="radiogroup"`, roving `tabIndex`, Arrow, Home, and End keyboard support, and a sliding `.fs-seg-ind`) for `2` to `4` short mutually exclusive options (such as retrieval fusion or QQ reply target). Use `Switch` (`30x18px` pill) for binary toggles. Use `Select` (`primitives.Menu` popover or native `<select>` with a fallback label for unmatched values) for longer or grouped lists. Password fields (`Secret`) include an `eye` and `eye-off` visibility button with `aria-pressed`.
 * **Confirmations.** Every `useConfirm()` call MUST render `confirmNode` in the calling component's returned element tree (`test/client-lint.mjs` rule #82). Re-entering `useConfirm()` resolves prior pending promises as `false`. When `primitives.Modal` is unavailable, `useConfirm()` falls back to a styled in-DOM modal (`.fs-confirm-backdrop` and `.fs-confirm-dialog`) with `Esc` and backdrop dismissal.
 

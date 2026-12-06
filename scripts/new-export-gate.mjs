@@ -92,7 +92,20 @@ export function looksLikeLogic(decl) {
  */
 export function addedExports(diff) {
 	const out = [];
+	// movedNames is a diff-level GLOBAL set of removed top-level export names: names deleted
+	// anywhere in this diff are pooled together and later matched purely by NAME against the
+	// added exports, with no "source file -> destination file" pairing (by design — a cheap
+	// "did this symbol move?" heuristic, not a per-file tracker).
+	//
+	// Known boundary (documented, accepted): if lib/a.js removes `function foo` while lib/b.js
+	// adds a semantically DIFFERENT `export function foo` in the SAME diff, the shared name makes
+	// the gate treat the addition as a "move" and wrongly exempt it. The window is deliberately
+	// narrow: same name + same diff + different logic must all hold. Probe evidence: under the
+	// `node scripts/safe-patch.mjs` path, a synthetic diff of that shape made addedExports()
+	// return [] (the fake addition was filtered out as a "move").
+	const movedNames = new Set();
 	let file = "";
+	let srcFile = "";
 	let pending = "";
 	let depth = 0;
 	const take = (decl) => {
@@ -105,8 +118,19 @@ export function addedExports(diff) {
 	const balance = (s) => (s.match(/[([{]/g) ?? []).length - (s.match(/[)\]}]/g) ?? []).length;
 
 	for (const raw of String(diff ?? "").split("\n")) {
+		if (raw.startsWith("diff --git ")) { file = ""; srcFile = ""; pending = ""; depth = 0; continue; }
+		const srcMatch = raw.match(/^--- (?:a\/(.+)|\/dev\/null)$/);
+		if (srcMatch) { srcFile = srcMatch[1] ?? ""; pending = ""; depth = 0; continue; }
 		const fileMatch = raw.match(/^\+\+\+ b\/(.+)$/);
 		if (fileMatch) { file = fileMatch[1]; pending = ""; depth = 0; continue; }
+		if (raw.startsWith("-") && !raw.startsWith("---")) {
+			pending = ""; depth = 0;
+			if (/^(?:lib|scripts)\/.+\.(?:js|mjs)$/.test(srcFile)) {
+				const rmMatch = raw.slice(1).match(/^(?:export\s+)?(?:async\s+)?(?:function|class|const|let)\s+(\w+)/);
+				if (rmMatch) movedNames.add(rmMatch[1]);
+			}
+			continue;
+		}
 		if (!raw.startsWith("+") || raw.startsWith("+++")) { pending = ""; depth = 0; continue; }
 		const line = raw.slice(1);
 
@@ -131,7 +155,10 @@ export function addedExports(diff) {
 		take(line);
 	}
 	if (pending !== "") take(pending);
-	return out;
+	// Exemption by NAME only, against the diff-global movedNames set documented above: an added
+	// export whose name was removed ANYWHERE in this diff is skipped. No file pairing, so the
+	// documented same-name + same-diff + different-logic false positive lands HERE.
+	return out.filter((e) => !movedNames.has(e.name));
 }
 
 /** 从 diff 里抽出「改动到的 test/*.mjs」及其新增内容文本（用来查名字有没有被提到）。 */

@@ -155,4 +155,47 @@ const mkDiff = (...lines) => lines.join('\n');
 	console.log('✓ ⑨ 弱覆盖单列（不拦），完全没出现才拦');
 }
 
+// ⑩ 重构搬移/提升已有声明时不误报；但非 lib/scripts 或缩进局部变量删减不能豁免新导出
+{
+	// 场景 A：把 lib/a.js 内部顶层声明搬出成 lib/b.js 的导出
+	const movedDiff = mkDiff(
+		'diff --git a/lib/a.js b/lib/a.js',
+		'--- a/lib/a.js',
+		'+++ b/lib/a.js',
+		'-function helper() {}',
+		'-const arrowFn = (x) => x;',
+		'diff --git a/lib/b.js b/lib/b.js',
+		'--- /dev/null',
+		'+++ b/lib/b.js',
+		'+export function helper() {}',
+		'+export const arrowFn = (x) => x;'
+	);
+	const rMoved = decide(movedDiff, { readTest: () => '', testFiles: ['test/a.mjs'] });
+	assert.deepEqual(rMoved.added, [], '⑩a 已有顶层声明搬出为 export 不算全新逻辑，不应误报');
+
+	// 场景 B：仅删了 test/ 里的函数，或仅删了函数体内的缩进局部变量，不能豁免 lib/ 里的新导出
+	const nonExemptDiff = mkDiff(
+		'diff --git a/test/x.mjs b/test/x.mjs',
+		'--- a/test/x.mjs',
+		'+++ b/test/x.mjs',
+		'-function fromTest() {}',
+		'diff --git a/lib/a.js b/lib/a.js',
+		'--- a/lib/a.js',
+		'+++ b/lib/a.js',
+		'-  const localVar = 1;',
+		'diff --git a/lib/b.js b/lib/b.js',
+		'--- a/lib/b.js',
+		'+++ b/lib/b.js',
+		'+export function fromTest() {}',
+		'+export function localVar() {}'
+	);
+	const rNonExempt = decide(nonExemptDiff, { readTest: () => '', testFiles: ['test/a.mjs'] });
+	assert.deepEqual(
+		rNonExempt.uncovered.map((u) => u.name),
+		['fromTest', 'localVar'],
+		'⑩b test/ 删减或缩进局部变量不能豁免 lib/ 新增导出'
+	);
+	console.log('✓ ⑩ 重构搬移声明不误报；test/ 删减与缩进局部变量不豁免新导出');
+}
+
 console.log('\nnew-export-gate ok');

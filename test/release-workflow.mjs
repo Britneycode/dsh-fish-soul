@@ -1,9 +1,28 @@
 // 发版 workflow 的 shell 在隔离 git 仓库和假 registry / gh / npm 下执行；绝不访问或发布到线上。
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
+
+function resolveBash() {
+	if (process.platform !== 'win32') return 'bash';
+	// Prefer Git's usr/bin/bash.exe over bin/bash.exe: the bin wrapper prepends /ucrt64/bin:/usr/bin
+	// before caller PATH, shadowing mock curl/gh/npm scripts with real Git tools.
+	const candidates = [
+		process.env.GIT_BASH,
+		'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+		'C:\\Program Files (x86)\\Git\\usr\\bin\\bash.exe'
+	].filter(Boolean);
+	for (const entry of (process.env.PATH ?? '').split(delimiter)) {
+		if (!entry || /system32|windowsapps/i.test(entry)) continue;
+		candidates.push(join(entry, '..', 'usr', 'bin', 'bash.exe'), join(entry, 'bash.exe'));
+	}
+	candidates.push('C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe');
+	return candidates.find((p) => existsSync(p)) ?? 'bash';
+}
+const bashBin = resolveBash();
+const bashDir = process.platform === 'win32' && bashBin !== 'bash' ? `${delimiter}${dirname(bashBin)}` : '';
 const yaml = readFileSync('.github/workflows/release.yml', 'utf8');
 function step(name) {
  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -29,7 +48,7 @@ try {
  writeFileSync(join(repo,'package.json'),'{"version":"1.2.3"}\n');writeFileSync(join(repo,'README.md'),'版本 **1.2.3**\n');
  execFileSync('git',['-C',repo,'add','.']);execFileSync('git',['-C',repo,'commit','-qm','fixture']);
  const sha=execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
- const run=(script,overrides={})=>{writeFileSync(output,'');writeFileSync(log,''); const env={...process.env,PATH:`${bin}:${process.env.PATH}`,GITHUB_OUTPUT:output,GITHUB_SHA:sha,GITHUB_RUN_ID:'123',GITHUB_RUN_ATTEMPT:'1',MOCK_CODE:'404',MOCK_RELEASE:'available',MOCK_LOG:log,ACTIONS_ID_TOKEN_REQUEST_URL:'https://token.actions.githubusercontent.example/',...overrides}; const r=spawnSync('bash',['-e','-o','pipefail','-c',script],{cwd:repo,env,encoding:'utf8'}); return {...r,out:readFileSync(output,'utf8'),calls:readFileSync(log,'utf8')};};
+ const run=(script,overrides={})=>{writeFileSync(output,'');writeFileSync(log,''); const env={...process.env,PATH:`${bin}${bashDir}${delimiter}${process.env.PATH ?? ''}`,GITHUB_OUTPUT:output,GITHUB_SHA:sha,GITHUB_RUN_ID:'123',GITHUB_RUN_ATTEMPT:'1',MOCK_CODE:'404',MOCK_RELEASE:'available',MOCK_LOG:log,ACTIONS_ID_TOKEN_REQUEST_URL:'https://token.actions.githubusercontent.example/',...overrides}; const r=spawnSync(bashBin,['-e','-o','pipefail','-c',script],{cwd:repo,env,encoding:'utf8'}); return {...r,out:readFileSync(output,'utf8'),calls:readFileSync(log,'utf8')};};
  let r=run(classify);assert.equal(r.status,0,'无 tag、无 npm：允许创建 Release');assert(!r.out.includes('skip=1'));assert(!r.out.includes('existing_tag=1'));
  r=run(classify,{MOCK_CODE:'200'});assert.notEqual(r.status,0,'无 tag 但 npm 版本已存在，禁止重新建指向不同提交的 tag');
  r=run(classify,{MOCK_CODE:'503'});assert.notEqual(r.status,0,'registry 异常不能当作 404');
@@ -51,7 +70,7 @@ try {
  copyFileSync('scripts/release.sh',join(manual,'scripts','release.sh'));writeFileSync(join(manual,'package.json'),'{"version": "1.2.3"}\n');writeFileSync(join(manual,'README.md'),'版本 **1.2.3**\n');writeFileSync(notes,'测试说明\n');
  git('add','.');git('commit','-qm','initial');git('push','-q','origin','main');
  add('python', 'if [ "$#" -ge 2 ]; then exec python3 "$@"; fi\ncat >/dev/null\nprintf "mock GitHub Release\\n"');
- const runManual=()=>spawnSync('bash',['scripts/release.sh','1.2.3',notes],{cwd:manual,encoding:'utf8',env:{...process.env,PATH:`${bin}:${process.env.PATH}`,GITHUB_TOKEN_BRITNEYCODE:'fake-test-token'}});
+ const runManual=()=>spawnSync(bashBin,['scripts/release.sh','1.2.3',notes],{cwd:manual,encoding:'utf8',env:{...process.env,PATH:`${bin}${bashDir}${delimiter}${process.env.PATH ?? ''}`,GITHUB_TOKEN_BRITNEYCODE:'fake-test-token'}});
  r=runManual();assert.notEqual(r.status,0,'main 未变化时拒绝手动发版，避免错过触发');assert.match(r.stderr,/main 已推送/);
  assert.equal(git('tag','--list','v1.2.3').trim(),'');
  writeFileSync(join(manual,'change.txt'),'release');git('add','change.txt');git('commit','-qm','release');

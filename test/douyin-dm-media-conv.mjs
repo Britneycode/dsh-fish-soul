@@ -335,9 +335,10 @@ test('#169 发送快路径：给了 since 就只能认这个时间点之后的�
 test('注入筛选只认明确的 fromMe === false（未知不注入）', async () => {
   const { readFileSync } = await import('node:fs')
   const src = readFileSync(new URL('../lib/channels/douyin.js', import.meta.url), 'utf8')
-  // normalizeDouyinMessage：只有明确 fromMe === true 才拒（纯函数，输入可能没有 fromMe）
+  const pureSrc = readFileSync(new URL('../lib/channels/douyin-pure.js', import.meta.url), 'utf8')
+  // normalizeDouyinMessage（已抽至 douyin-pure.js）：只有明确 fromMe === true 才拒（纯函数，输入可能没有 fromMe）
   assert.ok(
-    /if \(!m \|\| m\.fromMe === true \|\| m\.system \|\| m\.unsupported\) return null;/.test(src),
+    /if \(!m \|\| m\.fromMe === true \|\| m\.system \|\| m\.unsupported\) return null;/.test(pureSrc),
     'normalizeDouyinMessage 要按 fromMe === true 拒绝（保持纯函数契约）',
   )
   // 注入筛选

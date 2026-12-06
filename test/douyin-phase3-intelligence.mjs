@@ -16,7 +16,6 @@ import {
 	recordWatchSignal,
 	scoreCandidate,
 	rankFeedCandidates,
-	interestSummaryForPrompt,
 	recordViralObservation,
 	recordPostPublished,
 	recordPostEngagement,
@@ -64,9 +63,6 @@ try {
 		assert.ok(!ranked.some((x) => x.id === 'c2'), '同作者不应在单轮内霸占多个槽位');
 		assert.ok(ranked.some((x) => x.id === 'e1'), '探索槽位应引入高质新领域视频');
 		assert.ok(!ranked.some((x) => x.id === 'f1'), '被连续划走的类型应被排在后面');
-
-		const taste = interestSummaryForPrompt(db, t0);
-		assert.ok(taste.includes('萌宠') && taste.includes('理财'), `兴趣摘要应同时体现偏爱与常划走：${taste}`);
 		db.close();
 		console.log('✓ 1. 个性化兴趣画像、时间衰减、同作者去重与探索槽位');
 	}

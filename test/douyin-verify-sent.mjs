@@ -89,6 +89,7 @@ test('读到会话、自己发的消息里有这条正文 → found 带 messageI
 	assert.deepEqual(calls.exclusive, ['回读核验'], '要跟轮询抢同一把浏览器锁');
 	assert.equal(calls.read.length, 1);
 	assert.equal(calls.read[0].opts.expectConvId, CONV, '读的时候要把期望会话 ID 带给驱动');
+	assert.equal(calls.read[0].opts.minCacheAt, now - 500, 'sinceMs > 0 时必须带 minCacheAt，绕过 8 秒陈旧读缓存防假 absent');
 	assert.equal(calls.sendText, 0, '核验是只读的，绝不能碰发送');
 	db.close();
 });
@@ -175,6 +176,7 @@ test('不传 convId（空串）时按「读到的会话」算，不带身份校�
 	const r = await ch.verifySent('某人', '', '正文', 0);
 	assert.equal(r.state, 'found');
 	assert.equal(calls.read[0].opts.expectConvId, '', '空 convId 就原样传给驱动');
+	assert.equal(calls.read[0].opts.minCacheAt, undefined, 'sinceMs === 0 时不带 minCacheAt');
 	db.close();
 });
 

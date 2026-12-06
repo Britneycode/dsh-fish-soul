@@ -45,6 +45,9 @@ export const SCHEMA_UI_ALLOWLIST = new Map([
 	// 「父键 fishSoul 与叶子 dataDir 同行」找，这里必然找不到。它也不能走普通 schema 保存：
 	// 这个值要在 `openDatabase()` **之前**读到，所以真正的读取是 db.js 的 configuredDataDir()。
 	['fishSoul.dataDir', '设置页「记忆存档 → 数据目录」已提供输入框；走 /storage/datadir 而非 schema 保存（必须在建库前读到）'],
+	// 桌面宠物互通令牌（v0.19.30，#262）：设置页「模型与工具 → 桌面宠物互通令牌」已提供生成/重新生成/撤销入口，
+	// 但明文只在生成当次展示一次，走 POST /desktop/pet-token 与 /models/state 的 desktopPet 掩码字段，不经普通 schema 表单读写。
+	['fishSoul.tools.desktopPetToken', '设置页「模型与工具 → 桌面宠物互通令牌」已提供生成/重新生成/撤销入口；走 /desktop/pet-token 专用路由而非普通 schema 表单'],
 ]);
 
 /**

@@ -164,3 +164,165 @@ const ok = (msg) => console.log('✓', msg);
 	assert.ok(flatBad.find((n) => n.type === 'input' && n.props['aria-label'] === '视频接口地址'), '非法残留地址应自动展开接口地址框');
 	ok('DouyinPane OpenMotion 面板：隐藏无关项、自动清理 /v1 残留、提供恢复默认按钮');
 }
+
+// 4. 冷挂载水合与失焦保存同步回归：首帧 data=null 后再加载出 baseURLs，切服务商与失焦改地址都不能丢持久化映射
+{
+	const src = readFileSync(new URL('../lib/client.douyin.js', import.meta.url), 'utf8');
+	const states = [];
+	const refs = [];
+	let stateCursor = 0;
+	let refCursor = 0;
+	let plugin = null;
+	const statefulReact = {
+		Fragment: Symbol('Fragment'),
+		useState: (init) => {
+			const idx = stateCursor++;
+			if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+			return [states[idx], (v) => { states[idx] = typeof v === 'function' ? v(states[idx]) : v; }];
+		},
+		useRef: (init) => {
+			const idx = refCursor++;
+			if (!(idx in refs)) refs[idx] = { current: init };
+			return refs[idx];
+		},
+		useCallback: (fn) => fn,
+		useEffect: () => {}
+	};
+	const sandbox = {
+		window: { __ModuleLoader__: { load(def) { plugin = def.factory(() => statefulReact); } } },
+		setInterval, clearInterval, setTimeout, clearTimeout, Date, Number, String, Array, Boolean, Object, Math, JSON, URL, RegExp, Promise
+	};
+	vm.runInNewContext(src, sandbox);
+
+	const h = (type, props, ...children) => ({
+		type, props: props ?? {},
+		children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false)
+	});
+	const Switch = Symbol('Switch');
+	const Secret = Symbol('Secret');
+	const Seg = Symbol('Seg');
+	let formBacking = null;
+	const formProxy = new Proxy({}, { get: (_, k) => formBacking?.[k] });
+	const ui = {
+		h, Switch, Secret, Seg,
+		Skeleton: () => h('div', { class: 'skeleton' }),
+		Button: (p, ...c) => h('button', p, ...c),
+		IconButton: (icon, label, onClick, p) => h('button', { ...p, 'aria-label': label, onClick }, icon),
+		State: (kind, text) => h('span', { kind }, text),
+		Tag: (text) => h('span', {}, text),
+		Muted: (text) => h('span', {}, text),
+		Row: (p, ...c) => h('div', p, ...c),
+		Group: (p, ...c) => h('section', p, ...c),
+		Input: (p) => h('input', p),
+		Num: (p) => h('input', { ...p, type: 'number' }),
+		Area: (p) => h('textarea', p),
+		Select: (p, ...c) => h('select', p, ...c),
+		Item: (p, ...c) => h('div', p, ...c),
+		useForm: (dataArg, initFn) => {
+			if (!dataArg || dataArg.ok === false) return [null, () => {}, () => {}];
+			if (!formBacking) formBacking = initFn();
+			return [formProxy, () => {}, (delta) => { formBacking = { ...formBacking, ...delta }; }];
+		},
+		useConfirm: () => [async () => true, null]
+	};
+	const walkTree = (root) => {
+		const out = [];
+		const walk = (n) => {
+			if (!n || typeof n !== 'object') return;
+			if (Array.isArray(n)) { n.forEach(walk); return; }
+			out.push(n);
+			if (Array.isArray(n.children)) n.children.forEach(walk);
+		};
+		walk(root);
+		return out;
+	};
+	const sent = [];
+	const api = async (method, path, body) => { sent.push({ method, path, body }); return { ok: true }; };
+	const renderPane = (dataArg) => {
+		stateCursor = 0;
+		refCursor = 0;
+		return walkTree(plugin.DouyinPane({ data: dataArg, refresh: () => {}, notify: () => {}, api, relTime: () => '', ui }));
+	};
+
+	// 第 1 拍：data=null 冷挂载（骨架屏早退）
+	renderPane(null);
+
+	// 第 2 拍：服务端返回已保存的 baseURLs（当前选中 openmotion，云端 volc 地址保存在 baseURLs 里）
+	const hydratedData = {
+		ok: true,
+		douyin: {
+			enabled: true,
+			host: { state: 'running', loggedIn: true, browsers: [] },
+			channel: {}, browse: {}, post: { enabled: true, perDay: 1 },
+			video: {
+				enabled: true, provider: 'openmotion', baseURL: '',
+				baseURLs: { volc: 'https://ark.custom.example/api/v3', openmotion: '' },
+				model: '', durationSec: 5, aspectRatio: '9:16', resolution: '768P', perDay: 1,
+				hasApiKey: false, apiKeyMasked: ''
+			},
+			comments: {}, social: {}
+		}
+	};
+	const tree2 = renderPane(hydratedData);
+	const provSelect = tree2.find((n) => n.type === 'select' && n.props['aria-label'] === '视频服务商');
+	sent.length = 0;
+	provSelect.props.onChange({ target: { value: 'volc' } });
+	const switchToVolc = sent.find((x) => x.path === '/channels/douyin-config');
+	assert.equal(switchToVolc?.body?.video?.provider, 'volc');
+	assert.equal(switchToVolc?.body?.video?.baseURL, 'https://ark.custom.example/api/v3', '冷挂载后切回 volc 必须恢复持久化的 baseURL');
+	assert.equal(switchToVolc?.body?.video?.baseURLs?.volc, 'https://ark.custom.example/api/v3', '冷挂载后切服务商不得把 baseURLs.volc 抹成空串');
+
+	// 第 3 拍：改写 volc 接口地址并失焦保存，必须同步进 savedBaseURLs 与 POST body.video.baseURLs
+	const tree3 = renderPane(hydratedData);
+	const urlInput = tree3.find((n) => n.type === 'input' && n.props['aria-label'] === '视频接口地址');
+	assert.ok(urlInput, '切到 volc 后应显示视频接口地址输入框');
+	sent.length = 0;
+	urlInput.props.onChange({ target: { value: 'https://updated-volc.example/v3' } });
+	await urlInput.props.onBlur();
+	const blurSave = sent.find((x) => x.path === '/channels/douyin-config');
+	assert.equal(blurSave?.body?.video?.baseURL, 'https://updated-volc.example/v3');
+	assert.equal(blurSave?.body?.video?.baseURLs?.volc, 'https://updated-volc.example/v3', '失焦保存必须把新地址同步进 video.baseURLs[provider]');
+
+	// 第 4 拍：再切到 openmotion 又切回 volc，必须恢复刚刚失焦保存过的新地址
+	const tree4 = renderPane(hydratedData);
+	const provSelect4 = tree4.find((n) => n.type === 'select' && n.props['aria-label'] === '视频服务商');
+	provSelect4.props.onChange({ target: { value: 'openmotion' } });
+	sent.length = 0;
+	const tree5 = renderPane(hydratedData);
+	tree5.find((n) => n.type === 'select' && n.props['aria-label'] === '视频服务商').props.onChange({ target: { value: 'volc' } });
+	const backToVolc = sent.find((x) => x.path === '/channels/douyin-config');
+	assert.equal(backToVolc?.body?.video?.baseURL, 'https://updated-volc.example/v3', '再次切回 volc 必须恢复失焦更新后的新地址');
+	ok('DouyinPane 冷挂载水合与失焦保存同步：不丢持久化 baseURLs');
+}
+
+// 5. 服务端路由 /channels/douyin-config 同步：只传 video.baseURL 不传 baseURLs 时，也必须同步更新 baseURLs[provider]
+{
+	let saved = null;
+	const handled = await handleDouyinRoute({
+		method: 'POST',
+		path: '/channels/douyin-config',
+		req: {},
+		send: () => {},
+		readBody: async () => JSON.stringify({ video: { provider: 'volc', baseURL: 'https://new-volc.example/v3' } }),
+		sameOrigin: () => true,
+		deps: {
+			getConfig: () => ({
+				douyin: {
+					video: {
+						provider: 'volc',
+						baseURL: 'https://old.example',
+						baseURLs: { volc: 'https://old.example', minimax: 'https://mm.example' }
+					}
+				}
+			}),
+			saveConfig: (patch) => { saved = patch; },
+			douyin: { start() {}, stop() {} },
+			douyinHost: { running: false }
+		}
+	});
+	assert.equal(handled, true);
+	assert.equal(saved?.douyin?.video?.baseURL, 'https://new-volc.example/v3');
+	assert.equal(saved?.douyin?.video?.baseURLs?.volc, 'https://new-volc.example/v3', '未带 baseURLs 时也应同步更新当前 provider 记忆');
+	assert.equal(saved?.douyin?.video?.baseURLs?.minimax, 'https://mm.example', '其它服务商记忆不得被冲掉');
+	ok('/channels/douyin-config 路由：单改 video.baseURL 时同步更新 baseURLs[provider]');
+}

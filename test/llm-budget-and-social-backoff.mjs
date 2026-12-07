@@ -55,6 +55,7 @@ try {
 			boolean: () => makeNode(false),
 			array: () => makeNode([]),
 			dict: () => makeNode({}),
+			record: () => makeNode({}),
 			any: () => makeNode(null)
 		};
 		const schema = fishSoulConfigSchema(fakeZ);

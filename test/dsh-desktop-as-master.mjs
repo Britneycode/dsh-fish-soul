@@ -4,30 +4,14 @@
 // 修法：加 tools.desktopAsMaster（默认 true 保持现行为），false 时 dsh 会话保持 UNKNOWN_OWNER。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createStrictSchemastery } from './check-schemastery-contract.mjs';
 
 const ok = (msg) => console.log('✓', msg);
 
 // 1. config-schema：tools.desktopAsMaster 存在且默认 true（不配置 = 现行为不变）
 {
 	const { fishSoulConfigSchema } = await import('../lib/config-schema.js');
-	const makeNode = (def, shape = null) => new Proxy({ __def: def, __shape: shape }, {
-		get(target, prop) {
-			if (prop in target) return target[prop];
-			if (prop === 'default') return (v) => makeNode(v, target.__shape);
-			return () => makeNode(target.__def, target.__shape);
-		}
-	});
-	const fakeZ = {
-		object: (shape) => makeNode({}, shape),
-		string: () => makeNode(''),
-		number: () => makeNode(0),
-		boolean: () => makeNode(false),
-		array: () => makeNode([]),
-		dict: () => makeNode({}),
-		record: () => makeNode({}),
-		any: () => makeNode(null)
-	};
-	const schema = fishSoulConfigSchema(fakeZ);
+	const schema = fishSoulConfigSchema(createStrictSchemastery());
 	assert.ok(schema.__shape.tools, 'schema 必须包含 tools');
 	assert.ok(schema.__shape.tools.__shape.desktopAsMaster, 'tools 里必须有 desktopAsMaster 字段');
 	assert.equal(schema.__shape.tools.__shape.desktopAsMaster.__def, true, 'desktopAsMaster 默认必须是 true（#57 现行为不变）');

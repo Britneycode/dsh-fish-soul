@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { tmpHome } from './_tmp.mjs';
+import { createStrictSchemastery } from './check-schemastery-contract.mjs';
 
 const home = tmpHome('dsh-llm-budget-');
 const prevHome = process.env.DSH_HOME;
@@ -41,24 +42,7 @@ const makeRouter = (localDb, script, { cfg = {}, host = null, now } = {}) => {
 try {
 	// 1. config-schema 默认 llmBudget 全为 0（不限）
 	{
-		const makeNode = (def, shape = null) => new Proxy({ __def: def, __shape: shape }, {
-			get(target, prop) {
-				if (prop in target) return target[prop];
-				if (prop === 'default') return (v) => makeNode(v, target.__shape);
-				return () => makeNode(target.__def, target.__shape);
-			}
-		});
-		const fakeZ = {
-			object: (shape) => makeNode({}, shape),
-			string: () => makeNode(''),
-			number: () => makeNode(0),
-			boolean: () => makeNode(false),
-			array: () => makeNode([]),
-			dict: () => makeNode({}),
-			record: () => makeNode({}),
-			any: () => makeNode(null)
-		};
-		const schema = fishSoulConfigSchema(fakeZ);
+		const schema = fishSoulConfigSchema(createStrictSchemastery());
 		assert.ok(schema.__shape.llmBudget, 'schema 必须包含 llmBudget');
 		assert.deepEqual(schema.__shape.llmBudget.__def, {}, 'llmBudget 默认为空对象');
 		assert.equal(schema.__shape.llmBudget.__shape.dailyCalls.__def, 0);

@@ -6,17 +6,17 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 0.19.39 |
+| 版本 | 0.19.40 |
 | Node engines | >=22.5.0 |
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 129 |
-| `test/` 磁盘 `.mjs` | 320 |
-| 真套件数 | **306**（全部登记在 test 链：306 条） |
+| `test/` 磁盘 `.mjs` | 322 |
+| 真套件数 | **308**（全部登记在 test 链：308 条） |
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
-| 日常命令跑的套件数 | 302（= 真套件 − Chromium 批） |
-| HEAD | `861f9b4` |
+| 日常命令跑的套件数 | 304（= 真套件 − Chromium 批） |
+| HEAD | `a7151d5` |
 
 ## 机械约束闸
 
@@ -42,6 +42,8 @@
 - `node test/check-release-version.mjs` —— 静态检查：发版三处版本号必须一致 —— package.json / CHANGELOG.md / README.md
 - `node test/check-rings.mjs` —— 发版四环校验（scripts/check-rings.mjs）
 - `node test/check-route-guard.mjs` —— 静态检查：写操作路由（POST/PUT/DELETE/PATCH）必须有 sameOrigin 校验
+- `node test/check-schemastery-contract-rule.mjs` —— Schemastery 契约检查器（test/check-schemastery-contract.mjs）的单元测试
+- `node test/check-schemastery-contract.mjs` —— 宿主 @deepseek-ai/schemastery 契约检查，防 z.record 等 Zod 幻觉方法与测试假桩污染
 - `node test/check-secrets-nickname.mjs` —— 昵称扫描器的切分/粘连回归测试
 - `node test/check-secrets.mjs` —— 静态检查：真实身份标识符（QQ 号 / 抖音 uid / B站 uid）不进仓库
 - `node test/check-silent-catch-rule.mjs` —— 静默吞异常检查器（test/check-silent-catch.mjs）的测试

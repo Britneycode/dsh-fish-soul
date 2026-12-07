@@ -69,7 +69,7 @@ try {
 	// ── ② record() 接线：cacheReadTokens / peak 真的进桶 ──
 
 	const makeRouter = (now) => {
-		const ctx = { get: (n) => (n === 'llm' ? { listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }], listModels: async () => [{ id: 'deepseek-chat', name: 'DS' }], listConfigurableProviders: () => [{ provider: 'deepseek', defaultBaseURL: 'https://api.deepseek.com/anthropic' }] } : undefined) };
+		const ctx = { get: (n) => (n === 'llm' ? { listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }], stream: () => {}, listModels: async () => [{ id: 'deepseek-chat', name: 'DS' }], listConfigurableProviders: () => [{ provider: 'deepseek', defaultBaseURL: 'https://api.deepseek.com/anthropic' }] } : undefined) };
 		return new LlmRouter({ ctx, db, getConfig: () => ({}), now });
 	};
 
@@ -100,7 +100,7 @@ try {
 	const cfgWithPrice = { modelPrices: { 'deepseek-chat': { in: 3, out: 9, cacheIn: 0.05 } } };
 	const router2 = makeRouter(() => peakMs);
 	// 重新构造带配置的 router：getConfig 换成有价格的
-	const ctx2 = { get: (n) => (n === 'llm' ? { listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }], listModels: async () => [{ id: 'deepseek-chat', name: 'DS' }], listConfigurableProviders: () => [{ provider: 'deepseek', defaultBaseURL: 'https://api.deepseek.com/anthropic' }] } : undefined) };
+	const ctx2 = { get: (n) => (n === 'llm' ? { listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }], stream: () => {}, listModels: async () => [{ id: 'deepseek-chat', name: 'DS' }], listConfigurableProviders: () => [{ provider: 'deepseek', defaultBaseURL: 'https://api.deepseek.com/anthropic' }] } : undefined) };
 	const router3 = new LlmRouter({ ctx: ctx2, db, getConfig: () => cfgWithPrice, now: () => peakMs });
 	const usage = router3.usage(7);
 	const bm = usage.byModel['deepseek-chat'];
@@ -114,7 +114,7 @@ try {
 	ok('usage()：手填价优先，缓存命中价算进花费');
 
 	// 内置价兜底：没手填时按内置表 + 峰谷算（deepseek-chat 内置 { in:2, out:8, cacheIn:0.04, off:{in:1,out:4,cacheIn:0.02} }）
-	const ctx3 = { get: (n) => (n === 'llm' ? { listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }], listModels: async () => [{ id: 'deepseek-chat', name: 'DS' }], listConfigurableProviders: () => [{ provider: 'deepseek', defaultBaseURL: 'https://api.deepseek.com/anthropic' }] } : undefined) };
+	const ctx3 = { get: (n) => (n === 'llm' ? { listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }], stream: () => {}, listModels: async () => [{ id: 'deepseek-chat', name: 'DS' }], listConfigurableProviders: () => [{ provider: 'deepseek', defaultBaseURL: 'https://api.deepseek.com/anthropic' }] } : undefined) };
 	const router4 = new LlmRouter({ ctx: ctx3, db, getConfig: () => ({}), now: () => peakMs });
 	const usage2 = router4.usage(7);
 	const bm2 = usage2.byModel['deepseek-chat'];

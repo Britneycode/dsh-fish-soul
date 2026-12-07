@@ -45,7 +45,19 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, SCHEMA_UI_ALLOW
 	].join(String.fromCharCode(10));
 	const keys2 = extractSchemaKeys(src2, 'lib/config-platforms.js').map((k) => k.path);
 	assert.ok(keys2.includes('douyin.top.perDay'), `①域前缀要跟着函数名走，实际：${keys2.join(',')}`);
-	console.log('✓ ① schema 键提取（嵌套路径 + 域前缀）');
+
+	const srcDict = [
+		'export function douyinConfigSchema(z) {',
+		'\treturn z.object({',
+		'\t\tvideo: z.object({',
+		'\t\t\tbaseURLs: z.dict(z.string()).default({}),',
+		'\t\t}).default({}),',
+		'\t});',
+		'}'
+	].join('\n');
+	const keysDict = extractSchemaKeys(srcDict, 'lib/config-platforms.js').map((k) => k.path);
+	assert.ok(keysDict.includes('douyin.video.baseURLs'), `①应能提取 z.dict 叶子键 douyin.video.baseURLs，实际：${keysDict.join(',')}`);
+	console.log('✓ ① schema 键提取（嵌套路径 + 域前缀 + z.dict）');
 }
 
 // ② 新增键无 UI → 报

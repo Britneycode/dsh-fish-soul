@@ -3,7 +3,7 @@
  * pr-diff-hygiene.mjs —— PR 增量的两条硬约束（2026-11-30，#250 引出）。
  *
  * 为什么要有这两条：
- *   ① #250 给 `bili.browse.playback` 加了完整 zod schema，但设置页没有任何
+ *   ① #250 给 `bili.browse.playback` 加了完整 schemastery schema，但设置页没有任何
  *      入口 —— 用户开了也关不掉，只能改 JSON。schema 是承诺，UI 才是兑现。
  *   ② #250 的 `lib/life.js` import 区被 Prettier 风格整段重排 —— 与 main
  *      上其他在途改动必然冲突，还把 `git blame` 变成噪音。纯格式改动必须
@@ -82,7 +82,7 @@ export function extractSchemaKeys(src, file) {
 			while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop();
 		}
 		// 叶子键：`foo: z.xxx(...)`
-		const leaf = line.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*z\.(string|number|boolean|array|enum|union|literal|record|any|unknown)/);
+		const leaf = line.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*z\.(string|number|boolean|array|dict|union|const|any|natural|percent|date|regExp|tuple)/);
 		if (leaf) {
 			const path = [domain, ...stack.map((s) => s.name), leaf[1]].filter((x) => x !== '').join('.');
 			keys.push({ path, file });

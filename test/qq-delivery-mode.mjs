@@ -11,6 +11,7 @@ process.env.DSH_HOME = tmpHome('qq-delivery-mode-');
 const { openDatabase } = await import('../lib/db.js');
 const { registerRoutes } = await import('../lib/routes.js');
 const { ChatGateway } = await import('../lib/gateway.js');
+const { normalizeDeliveryMode } = await import('../lib/gateway-util.js');
 
 const db = openDatabase();
 
@@ -71,6 +72,14 @@ const db = openDatabase();
 	const r3 = await call('POST', '/channels/qq-config', JSON.stringify({ deliveryMode: 'invalid-mode' }));
 	assert.equal(r3.payload.ok, true);
 	assert.equal(configFile.qq?.deliveryMode, 'followup', '非法值应归一为 followup');
+}
+
+// ── 归一：schema / qqConfig / 路由回显 / 路由保存共用同一处（非法值与老配置缺键都回 followup）──
+{
+	assert.equal(normalizeDeliveryMode('steer'), 'steer');
+	assert.equal(normalizeDeliveryMode('followup'), 'followup');
+	assert.equal(normalizeDeliveryMode('invalid-mode'), 'followup', '非法值归一成 followup');
+	assert.equal(normalizeDeliveryMode(undefined), 'followup', '老配置缺键归一成 followup');
 }
 
 // ── ②③ 网关投递与边界保护测试 ──
@@ -194,7 +203,7 @@ const mkQq = (messageId, text, chatType = 'private', targetId = '10001') => ({
 	assert.equal(steers.length, 1);
 }
 
-// 同轮内 steer 进来且不含语音时，保留已有 st.voicePaths
+// 同轮 steer 保留语音授权，但换通道必须清空（issue-101 的契约）
 {
 	const { gw } = makeGw({ deliveryMode: 'steer' });
 	const sid = 'sess-voice-keep';
@@ -203,9 +212,36 @@ const mkQq = (messageId, text, chatType = 'private', targetId = '10001') => ({
 	gw.onSessionEvent({ id: sid }, { type: 'user/message', data: { id: 'msg-v1', source: { kind: 'fish-soul/qq', channelId: 'private:30003' } } });
 	assert.deepEqual(gw.turnState(sid).voicePaths, ['/tmp/v1.wav']);
 
-	// 第二条 steer 进来的普通文本消息不应清空同一轮已授权的 voicePaths
+	// 同通道第二条（steer 进来的普通文本）：保留
 	gw.onSessionEvent({ id: sid }, { type: 'user/message', data: { id: 'msg-v2', source: { kind: 'fish-soul/qq', channelId: 'private:30003' } } });
-	assert.deepEqual(gw.turnState(sid).voicePaths, ['/tmp/v1.wav'], '同轮 steer 新消息不应清掉已有 voicePaths');
+	assert.deepEqual(gw.turnState(sid).voicePaths, ['/tmp/v1.wav'], '同轮同通道 steer 新消息不应清掉已有 voicePaths');
+
+	// 换通道的自有消息：必须清空（跨通道不得继承 sound_read 的语音授权）
+	gw.onSessionEvent({ id: sid }, { type: 'user/message', data: { id: 'msg-v3', source: { kind: 'fish-soul/bili', channelId: 'bili:2' } } });
+	assert.deepEqual(gw.turnState(sid).voicePaths, [], '换通道必须清空 voicePaths');
+
+	// 清空后同通道再来消息也不该把旧路径复活
+	gw.onSessionEvent({ id: sid }, { type: 'user/message', data: { id: 'msg-v4', source: { kind: 'fish-soul/qq', channelId: 'private:30003' } } });
+	assert.deepEqual(gw.turnState(sid).voicePaths, [], '清空后同通道也不应复活旧路径');
+}
+
+// steer 提交后这一轮结束仍没被吸收 → 留一条 note（宿主不给回执，见 runtime-types 的 steer 注释）
+{
+	const { gw, steers } = makeGw({ deliveryMode: 'steer' });
+	const notes = [];
+	gw.note = (kind, payload) => notes.push({ kind, payload });
+	await gw.dispatch('private:40004', [mkQq(20, '插一句', 'private', '40004')]);
+	assert.equal(steers.length, 1);
+	// 被吸收：这一轮里出现了这条消息 → 销账，不该误报
+	gw.onSessionEvent({ id: steers[0].id }, { type: 'user/message', data: steers[0].msg });
+	gw.onSessionEvent({ id: steers[0].id }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+	assert.equal(notes.filter((n) => n.kind === 'steer').length, 0, '被吸收的 steer 不应误报');
+
+	// 没被吸收：直接 turn/end → 必须留痕
+	await gw.dispatch('private:40004', [mkQq(21, '插第二句', 'private', '40004')]);
+	assert.equal(steers.length, 2);
+	gw.onSessionEvent({ id: steers[1].id }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+	assert.equal(notes.filter((n) => n.kind === 'steer').length, 1, '没被吸收的 steer 要留痕');
 }
 
 console.log('✓ qq-delivery-mode: 路由往返 / QQ steer 投递 / 旧宿主降级 / 跨通道保护 / voicePaths 保留全过');

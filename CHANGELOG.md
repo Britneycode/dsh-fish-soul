@@ -1,4 +1,7 @@
 # dsh-fish-soul 变更记录
+- v0.19.40：修复 v0.19.39 启动加载失败（`z.record` 不兼容宿主 `@deepseek-ai/schemastery`），并加装 Schemastery 契约门禁。
+  - **修复插件启动时无法加载**（v0.19.39 引入）：`lib/config-platforms.js` 中 `douyin.video.baseURLs` 误用了 Zod 的 `z.record(z.string(), z.string())`，而宿主注入的 `@deepseek-ai/schemastery` 只有单参数 `z.dict`，导致顶层导入阶段直接抛出 `TypeError: z.record is not a function`。现改为 `z.dict(z.string()).default({})`，并在 `lib/config-platforms.js` 与 `lib/config-schema.js` 顶部标明宿主 API 为 `@deepseek-ai/schemastery`。
+  - **加装宿主 Schemastery 契约门禁防再犯**：新增 `test/check-schemastery-contract.mjs` 与 `test/check-schemastery-contract-rule.mjs` 并接入 CI 快速闸，按真实宿主 API 白名单拦截 `z.record` / `z.enum` / `.optional()` 及双参数 `z.dict`，同时静态审计测试桩禁止向 `fakeZ` 注入 Zod 专有方法；`test/dsh-desktop-as-master.mjs` 与 `test/llm-budget-and-social-backoff.mjs` 统一改用共享严格桩 `createStrictSchemastery()`；`scripts/pr-diff-hygiene.mjs` 补齐 `z.dict` 键提取并移除 Zod 专有键（配套回归断言进 `test/check-pr-hygiene.mjs`）。
 - v0.19.39：修复 QQ「群里回复挂引用」开关弹回关闭 + 切换视频服务商后云端接口地址刷新丢失 + OpenMotion 探测误报。
   - **修复 QQ「群里回复挂引用」开关永远弹回关闭**（v0.19.36 引入）。这个键在配置 schema、消息分发和设置页三处都有，唯独服务端保存与读出两处白名单漏了 —— 面板点开关 → 保存被静默忽略 → 刷新弹回；手动改配置文件后，保存任意其它 QQ 设置也会把它抹掉。现在两处白名单补齐，开关正常保存与回显。
   - **修复切换视频服务商后，云端接口地址刷新丢失**。切到 OpenMotion 会把当前生效的接口地址写空覆盖，导致切回云端服务商时原地址已丢。现在各家服务商的接口地址按「服务商 → 地址」分存持久记忆，切回即恢复。

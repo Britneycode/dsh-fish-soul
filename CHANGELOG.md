@@ -1,4 +1,7 @@
 # dsh-fish-soul 变更记录
+- v0.19.41：修复抖音设置页冷挂载丢失已保存 `baseURLs` 及失焦保存不同步问题。
+  - **修复冷挂载水合丢失记忆**：`lib/client.douyin.js` 中 `savedBaseURLs` 改在 `data` 首次就绪时水合（位于所有早退 return 之前），解决首次打开面板时因 `data=null` 被固定为空对象、从 OpenMotion 切回云端服务商时丢失并覆盖已保存地址的问题。
+  - **修复失焦改地址同步**：输入框失焦触发 `save()` 与服务端路由 `POST /channels/douyin-config`（`lib/routes-douyin.js`）现在同步更新当前服务商对应的 `video.baseURLs[provider]`，同时保留其它服务商地址；补充 `test/douyin-openmotion-panel.mjs` 冷挂载水合与路由同步回归测试。
 - v0.19.40：修复 v0.19.39 启动加载失败（`z.record` 不兼容宿主 `@deepseek-ai/schemastery`），并加装 Schemastery 契约门禁。
   - **修复插件启动时无法加载**（v0.19.39 引入）：`lib/config-platforms.js` 中 `douyin.video.baseURLs` 误用了 Zod 的 `z.record(z.string(), z.string())`，而宿主注入的 `@deepseek-ai/schemastery` 只有单参数 `z.dict`，导致顶层导入阶段直接抛出 `TypeError: z.record is not a function`。现改为 `z.dict(z.string()).default({})`，并在 `lib/config-platforms.js` 与 `lib/config-schema.js` 顶部标明宿主 API 为 `@deepseek-ai/schemastery`。
   - **加装宿主 Schemastery 契约门禁防再犯**：新增 `test/check-schemastery-contract.mjs` 与 `test/check-schemastery-contract-rule.mjs` 并接入 CI 快速闸，按真实宿主 API 白名单拦截 `z.record` / `z.enum` / `.optional()` 及双参数 `z.dict`，同时静态审计测试桩禁止向 `fakeZ` 注入 Zod 专有方法；`test/dsh-desktop-as-master.mjs` 与 `test/llm-budget-and-social-backoff.mjs` 统一改用共享严格桩 `createStrictSchemastery()`；`scripts/pr-diff-hygiene.mjs` 补齐 `z.dict` 键提取并移除 Zod 专有键（配套回归断言进 `test/check-pr-hygiene.mjs`）。

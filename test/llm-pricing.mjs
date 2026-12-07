@@ -91,7 +91,8 @@ try {
 	const bucket2 = getKv(db, dayKey, {})?.dream;
 	assert.equal(bucket2.offIn, 800, '空闲进 offIn');
 	assert.equal(bucket2.offOut, 400, '空闲进 offOut');
-	assert.equal(bucket2.cacheRead, 300, 'cacheRead 累加');
+	assert.equal(bucket2.cacheRead, 200, 'cacheRead 只记高峰');
+	assert.equal(bucket2.offCacheRead, 100, 'offCacheRead 记空闲');
 	ok('record()：cacheReadTokens / peak 真的进桶（接线断言）');
 
 	// ── ③ usage() 花费公式：高峰 + 空闲 + 缓存命中混在一起时算对 ──
@@ -107,10 +108,10 @@ try {
 	assert.ok(bm, 'byModel 有 deepseek-chat');
 	// 高峰 1000*3 + 500*9 + 缓存 200*0.05；空闲 800*3 + 400*9 + 缓存 100*0.05
 	// 手填价没有 off，所以 offIn/offOut 也按平价算（off 缺失时 offInPrice=peakIn=3, offOutPrice=peakOut=9）
-	const expected = ((1000 * 3 + 500 * 9) + (800 * 3 + 400 * 9) + 300 * 0.05) / 1e6;
+	const expected = ((1000 * 3 + 500 * 9) + (800 * 3 + 400 * 9) + 200 * 0.05 + 100 * 0.05) / 1e6;
 	assert.ok(Math.abs(bm.cost - expected) < 1e-9, `手填价花费 ${bm.cost} ≈ ${expected}`);
 	assert.equal(bm.costSource, 'manual', '手填优先标记');
-	assert.equal(bm.cacheRead, 300, 'byModel cacheRead 汇总');
+	assert.equal(bm.cacheRead, 200, 'byModel cacheRead 汇总');
 	ok('usage()：手填价优先，缓存命中价算进花费');
 
 	// 内置价兜底：没手填时按内置表 + 峰谷算（deepseek-chat 内置 { in:2, out:8, cacheIn:0.04, off:{in:1,out:4,cacheIn:0.02} }）
@@ -119,7 +120,7 @@ try {
 	const usage2 = router4.usage(7);
 	const bm2 = usage2.byModel['deepseek-chat'];
 	// 高峰部分 1000*2 + 500*8；空闲部分 800*1 + 400*4；缓存 300*0.04（不分峰谷，用高峰缓存价）
-	const expectedBuiltin = ((1000 * 2 + 500 * 8) + (800 * 1 + 400 * 4) + 300 * 0.04) / 1e6;
+	const expectedBuiltin = ((1000 * 2 + 500 * 8) + (800 * 1 + 400 * 4) + 200 * 0.04 + 100 * 0.02) / 1e6;
 	assert.ok(Math.abs(bm2.cost - expectedBuiltin) < 1e-9, `内置价花费 ${bm2.cost} ≈ ${expectedBuiltin}`);
 	assert.equal(bm2.costSource, 'builtin', '内置价标记');
 	ok('usage()：内置价兜底 + DeepSeek 峰谷价算对');

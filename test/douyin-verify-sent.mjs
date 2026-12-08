@@ -180,4 +180,16 @@ test('不传 convId（空串）时按「读到的会话」算，不带身份校�
 	db.close();
 });
 
+test('#337 整个会话读空了（一条消息都没有）→ unknown，不是 absent（可能还没渲染）', async () => {
+	const { ch, db } = makeChannel({
+		readResult: { ok: true, convId: CONV, messages: [] },
+	});
+	const r = await ch.verifySent('某人', CONV, '刚发的那句', 0);
+	// 一条都没读到 ≠ 这条没发到：刚进会话气泡可能还没渲染。unknown 让上层走补发冷却重试，
+	// 而不是 absent ⇒ 立即补发 ⇒ 已发的那条被再发一遍（刷屏）。
+	assert.equal(r.state, 'unknown', '读空了必须 unknown，不能按 absent 误报触发立即补发');
+	assert.match(r.reason, /一条消息都没读到/);
+	db.close();
+});
+
 console.log('douyin-verify-sent: all assertions passed');

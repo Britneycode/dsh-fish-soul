@@ -19,6 +19,12 @@ const SELF = '1234567890123456789';
 const PEER = '9876543210987654321';
 const CONV = `0:1:${SELF}:${PEER}`;
 
+// CI 4 vCPU 被真启 Chromium 的套件抢满时，事件循环认为没事可做直接结束，
+// 本测试的 await 永不 resolve（unref timer 挡不住）。挂一个非 unref 的
+// keep-alive 钉住事件循环，让结论只取决于代码逻辑（同 douyin-send-target.mjs）。
+const keepAlive = setInterval(() => {}, 1000);
+test.after(() => clearInterval(keepAlive));
+
 // ── ① cannotEnterChat 纯函数判据 ───────────────────────────────────────────
 test('cannotEnterChat：进不去会话类错误判 true', () => {
 	for (const e of [

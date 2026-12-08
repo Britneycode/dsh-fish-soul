@@ -1,4 +1,7 @@
 // 版本检查：版本号比较、npm 优先 / GitHub 兜底 / 都失败、有新版时给出更新命令、结果存 kv、路由。
+//
+// ⚠️ 本套件钉的是 **preview 渠道**（= 加渠道之前的老行为）：查 /latest、npm 挂了用 GitHub 兜底。
+//    stable 渠道（查 /stable、stable 标签还没有时不算失败、换渠道后旧缓存作废）见 test/update-channel.mjs。
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -31,7 +34,7 @@ const fetchImpl = async (url) => {
 };
 const logs = [];
 let auto = true;
-const up = new UpdateChecker({ db, getConfig: () => ({ autoCheck: auto }), log: (l, m) => logs.push([l, m]), fetchImpl, current: '0.11.2', now: () => 42 });
+const up = new UpdateChecker({ db, getConfig: () => ({ autoCheck: auto, channel: 'preview' }), log: (l, m) => logs.push([l, m]), fetchImpl, current: '0.11.2', now: () => 42 });
 
 // 还没检查
 let s = up.state();
@@ -48,10 +51,10 @@ await up.check();
 assert.equal(logs.filter(([, m]) => m.includes('有新版本')).length, 1);
 
 // 结果存 kv：新实例不联网也能读到
-const up2 = new UpdateChecker({ db, getConfig: () => ({}), fetchImpl: async () => { throw new Error('不该联网'); }, current: '0.11.2' });
+const up2 = new UpdateChecker({ db, getConfig: () => ({ channel: 'preview' }), fetchImpl: async () => { throw new Error('不该联网'); }, current: '0.11.2' });
 assert.equal(up2.state().latest, '0.12.0'); assert.equal(up2.state().hasUpdate, true);
 // 已经装了最新的
-const up3 = new UpdateChecker({ db, getConfig: () => ({}), fetchImpl, current: '0.12.0' });
+const up3 = new UpdateChecker({ db, getConfig: () => ({ channel: 'preview' }), fetchImpl, current: '0.12.0' });
 assert.equal(up3.state().hasUpdate, false); assert.equal(up3.state().command, ''); assert.equal(up3.state().notes, '');
 
 // npm 挂了 → GitHub 兜底
@@ -85,7 +88,7 @@ assert.equal((await pending).checking, false);
 	let t = 0;
 	const db2 = new DatabaseSync(':memory:');
 	db2.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-	const u = new UpdateChecker({ db: db2, getConfig: () => ({}), fetchImpl, current: '0.11.2', now: () => t, random: () => 1 });
+	const u = new UpdateChecker({ db: db2, getConfig: () => ({ channel: 'preview' }), fetchImpl, current: '0.11.2', now: () => t, random: () => 1 });
 	assert.equal(u.nextDelay(), 30_000);
 	await u.check();
 	assert.equal(u.nextDelay(), 12 * 3600_000 * 1.1);
@@ -93,7 +96,7 @@ assert.equal((await pending).checking, false);
 	assert.equal(u.nextDelay(), 12 * 3600_000 * 1.1 - 6 * 3600_000);
 	t = 20 * 3600_000;
 	assert.equal(u.nextDelay(), 30_000);
-	const lo = new UpdateChecker({ db: db2, getConfig: () => ({}), fetchImpl, current: '0.11.2', now: () => 0, random: () => 0 });
+	const lo = new UpdateChecker({ db: db2, getConfig: () => ({ channel: 'preview' }), fetchImpl, current: '0.11.2', now: () => 0, random: () => 0 });
 	assert.equal(lo.nextDelay(), 12 * 3600_000 * 0.9);
 }
 
@@ -140,7 +143,7 @@ assert.equal((await pending).checking, false);
 		const db3 = new DatabaseSync(':memory:');
 		db3.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
 		let t = 7 * 3600_000;
-		const u3 = new UpdateChecker({ db: db3, getConfig: () => ({}), fetchImpl, current: '0.11.2', now: () => t, random: () => 1 });
+		const u3 = new UpdateChecker({ db: db3, getConfig: () => ({ channel: 'preview' }), fetchImpl, current: '0.11.2', now: () => t, random: () => 1 });
 		await u3.check();            // 查一次（checkedAt = t）
 		t += 7 * 3600_000;           // 又过了 7 小时 ⇒ 结果旧到会误导人
 		assert.equal(await armOf(u3), 30_000, '结果超过 1 小时了 ⇒ 进程启动后补查（30 秒）');
@@ -149,7 +152,7 @@ assert.equal((await pending).checking, false);
 	{
 		const db4 = new DatabaseSync(':memory:');
 		db4.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-		const u4 = new UpdateChecker({ db: db4, getConfig: () => ({}), fetchImpl, current: '0.11.2', now: () => 0, random: () => 1 });
+		const u4 = new UpdateChecker({ db: db4, getConfig: () => ({ channel: 'preview' }), fetchImpl, current: '0.11.2', now: () => 0, random: () => 1 });
 		await u4.check();            // checkedAt = 0
 		const armed = await armOf(u4);
 		assert.ok(armed > 30_000, `刚查过就不该补查（否则每次重启都打一遍 API），实际排程 ${armed}ms`);

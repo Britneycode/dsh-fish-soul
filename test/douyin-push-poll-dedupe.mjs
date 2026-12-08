@@ -205,5 +205,38 @@ test('对方连发两句一样的话：两条都要入库（不能按内容一�
 	assert.deepEqual(inboxTexts(), ['在', '在'], `连发的两句必须都收到，实际 ${JSON.stringify(inboxTexts())}`);
 });
 
+// ── ⑤ #335 端到端：轮询路窗口对不上补收时，跨天旧内容重放必须被拦 ────────────
+//    真 DouyinChannel 走真 readConversation：游标窗口与本次读取完全对不上（from===0 补收），
+//    其中一条文本昨天已入库过 ⇒ record 层内容查重（_uncertain 路径）把它拦下；新内容照常入。
+test('窗口对不上补收：昨天入库过的旧内容被拦，真新内容照常（#335 形态一接线）', async () => {
+	reset();
+	// 游标窗口与本次读到的指纹完全对不上（模拟窗口滚走）
+	db.prepare('INSERT OR REPLACE INTO kv(key,value) VALUES(?,?)').run(keyOf(NAME), JSON.stringify({
+		name: NAME, sig: 'x', convId: CONV, identity: `douyin:${PEER}`, window: ['stale-fingerprint-zzz'], readAt: Date.now() - 6 * 3600_000,
+	}));
+	// 昨天已入库一条「这个还行」（同一内容）
+	const yday = Date.now() - 6 * 3600_000;
+	const old = new DouyinInbox(db);
+	old.record(keyOf(NAME), { name: NAME, window: [], readAt: yday }, [Object.assign(
+		{ channel: 'douyin', chatType: 'private', channelId: `douyin:${NAME}`, targetId: NAME, userId: `douyin:${PEER}`, nickname: NAME, peerName: NAME, convId: CONV, senderId: PEER, subType: '', mentioned: true, replyId: null, images: [], links: [] },
+		{ text: '这个还行', timeMs: yday, messageId: 'oldprint-2026-12-07-0' },
+	)]);
+	assert.equal(inboxIds().length, 1, '前置：旧消息已入库');
+
+	// 本次轮询：driver 返回「旧气泡（这个还行）+ 一句真新话（刚发的）」，游标窗口对不上 → from===0 补收
+	const ch = makeChannel({
+		read: async () => ({ ok: true, convId: CONV, messages: [
+			polledMessage({ text: '这个还行', at: yday }),      // 旧气泡重放
+			polledMessage({ text: '刚想起一件事', at: Date.now() }), // 真新
+		] }),
+	});
+	await readOnce(ch);
+	await ch.drainInbox();
+
+	const texts = inboxTexts();
+	assert.ok(!texts.slice(1).includes('这个还行'), `跨天旧内容不该再入库，实际 ${JSON.stringify(texts)}`);
+	assert.ok(texts.includes('刚想起一件事'), `真新内容必须照常入库，实际 ${JSON.stringify(texts)}`);
+});
+
 test.after(() => db.close());
 console.log('douyin-push-poll-dedupe ok');

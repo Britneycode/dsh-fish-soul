@@ -37,7 +37,16 @@ const CLEAN_CASES = [
 	'我上一轮游戏输了',
 	'你是说这个吗',
 	'我需要确认一下明天几点集合',
-	'晚安 明天见'
+	'晚安 明天见',
+	// 独立审查造的日常句（修复前被误判成思考泄漏，端到端会整条丢弃）
+	'让我想一下周末去哪',
+	'我需要先分析一下这个报价',
+	'我需要理清这个思路',
+	'我得确认他是不是安全到家了',
+	'她刚才那话是在开玩笑吧',
+	'他说他在解释那件事',
+	'他这就是在解释啊',
+	'对方是不是在质疑我'
 ];
 
 const REAL_CFG = { outFilter: { enabled: true, rewrite: true, split: true, softPunct: true, maxChars: 300, completeQq: false } };
@@ -73,6 +82,28 @@ test('纯函数：正常聊天全部不命中（假阳性红线）', () => {
 	for (const s of CLEAN_CASES) {
 		assert.equal(bh.hasReasoningLeak(s), false, s);
 		assert.deepEqual(bh.detectRewriteReasons(s), [], s);
+	}
+});
+
+// 只被 SELF_QUOTE_RE 命中的用例：不含「他/她/对方/用户」，没有引号+意思是，
+// 也不含本地剧场腔，拆掉 SELF_QUOTE 这一条分支时这里必须红。
+test('SELF_QUOTE 独立命中：只有引用自己上一轮才成立的分析句', () => {
+	for (const s of ['我刚才说"随便"是指不挑，不是没想法', '我上一轮说"这个方案不行"是在质疑，不是针对你']) {
+		assert.equal(bh.hasReasoningLeak(s), true, s);
+		assert.deepEqual(bh.detectRewriteReasons(s), ['思考泄漏'], s);
+	}
+});
+
+test('假阴性补充：我来分析 / 用户的意思是 也命中', () => {
+	assert.equal(bh.hasReasoningLeak('我来分析一下这段对话'), true);
+	assert.equal(bh.hasReasoningLeak('用户的意思是图片按最初要求生成'), true);
+});
+
+// 审查消息只给出了上面两条假阴性句，其余 6 条没有随消息提供，无法逐条覆盖。
+// 下面这些是刻意放过的「日常分析口头禅」——MISS 可接受，宁可漏掉也不误杀：
+test('MISS 可接受：日常分析口头禅刻意不拦', () => {
+	for (const s of ['我需要理解他们为什么这么说', '我想先理清一下思路', '让我先确认一下时间']) {
+		assert.equal(bh.hasReasoningLeak(s), false, s);
 	}
 });
 
@@ -117,6 +148,17 @@ test('接线：改写成功 ⇒ 发改写后的正文，不再发分析过程', 
 	assert.equal(prompts.length, 1, '命思考泄漏必须调用一次改写');
 	assert.ok(prompts[0].includes('这条草稿是分析过程'), '改写提示里要带上「丢掉分析」指令');
 	assert.ok(gw.decisions.some((d) => d.kind === 'filtered' && /去 AI 味改写（思考泄漏）/.test(d.reason)));
+});
+
+test('接线：审查的日常句根本不会走到改写，也不会被吞', async () => {
+	let calls = 0;
+	const gw = mkGw({ rewriteLlm: async () => { calls += 1; return ''; } });
+	for (const s of CLEAN_CASES) {
+		const { rw, out } = await runOut(gw, s);
+		assert.equal(rw.rewritten, false, `${s} 不该被改写`);
+		assert.ok(out.trim() !== '', `${s} 不能被当成思考泄漏吞掉`);
+	}
+	assert.equal(calls, 0, '日常句不应触发任何改写调用');
 });
 
 test('接线：其他 reason 改写失败仍 fail-open（原样发出）', async () => {

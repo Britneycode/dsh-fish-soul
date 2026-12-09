@@ -1,0 +1,10 @@
+{
+	"HOOK_SOURCE": {
+		"sha256": "88120bfc0e71069ea5ec3b64acd548c9600dbb19ba0ed9e2b388524fb644a725",
+		"version": 4
+	},
+	"COMMENT_BRIDGE_SOURCE": {
+		"sha256": "94eb91541e24e38ec7e8878833d4cdde14e40b025bc557c2c6b4fbc7025dd09c",
+		"version": 6
+	}
+}

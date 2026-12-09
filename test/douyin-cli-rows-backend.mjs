@@ -1,4 +1,5 @@
-// 「社交后端」= 专用浏览器时，「CLI 授权」「CLI 能力」两行必须消失；切到 CLI 混合模式再出现。
+// 「社交后端」= 专用浏览器时，CLI 区块只剩「社交后端」开关：「CLI 授权」「CLI 能力」
+// 「刷视频补强口播文本」「高级路径」（含展开后的路径输入）都必须消失；切到 CLI 混合模式再出现。
 //
 // 🔴 不 grep 源码：名字在文件里 ≠ 条件渲染生效。这里用 vm 跑**真的 client.douyin.js**
 //    + 最小 hooks 运行时（照 test/desktop-as-master-switch.mjs 的先例），按数据渲染，
@@ -176,8 +177,9 @@ async function render(backend) {
 
 const ticks = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
 const hasCliRows = (tree) => Boolean(find(tree, row('CLI 授权'))) || Boolean(find(tree, row('CLI 能力')));
+const hasExtraCliRows = (tree) => Boolean(find(tree, row('刷视频补强口播文本'))) || Boolean(find(tree, row('高级路径')));
 
-// ① 专用浏览器：两行 CLI 都不显示（开关本身还在）
+// ① 专用浏览器：CLI 区块除「社交后端」开关外一律不显示
 {
 	const r = await render('browser');
 	assert(find(r.tree, row('社交后端')), '「社交后端」行必须保留');
@@ -185,17 +187,21 @@ const hasCliRows = (tree) => Boolean(find(tree, row('CLI 授权'))) || Boolean(f
 	assert.equal(find(r.tree, row('CLI 能力')), null, '专用浏览器模式下「CLI 能力」行必须隐藏');
 	assert.equal(find(r.tree, byText('扫码登录')), null, '专用浏览器模式下不应出现「扫码登录」按钮');
 	assert.equal(find(r.tree, (n) => n.type === 'State' && textOf(n).includes('未扫码登录')), null, '专用浏览器模式下不应出现「未扫码登录」状态');
-	console.log('  ✓ 专用浏览器：CLI 授权 / CLI 能力两行隐藏，社交后端开关保留');
+	assert.equal(find(r.tree, row('刷视频补强口播文本')), null, '专用浏览器模式下「刷视频补强口播文本」行必须隐藏');
+	assert.equal(find(r.tree, row('高级路径')), null, '专用浏览器模式下「高级路径」行必须隐藏');
+	console.log('  ✓ 专用浏览器：CLI 授权 / CLI 能力 / 刷视频补强口播文本 / 高级路径 四行隐藏，社交后端开关保留');
 }
 
-// ② CLI 混合模式：两行正常显示
+// ② CLI 混合模式：四行正常显示
 {
 	const r = await render('hybrid');
 	assert(find(r.tree, row('CLI 授权')), 'CLI 混合模式必须显示「CLI 授权」行');
 	assert(find(r.tree, row('CLI 能力')), 'CLI 混合模式必须显示「CLI 能力」行');
 	assert(find(r.tree, byText('扫码登录')), 'CLI 混合模式必须有「扫码登录」按钮');
 	assert(find(r.tree, (n) => n.type === 'State' && textOf(n).includes('未扫码登录')), 'CLI 混合模式必须显示「未扫码登录」状态');
-	console.log('  ✓ CLI 混合模式：CLI 授权 / CLI 能力两行正常显示');
+	assert(find(r.tree, row('刷视频补强口播文本')), 'CLI 混合模式必须显示「刷视频补强口播文本」行');
+	assert(find(r.tree, row('高级路径')), 'CLI 混合模式必须显示「高级路径」行');
+	console.log('  ✓ CLI 混合模式：四行正常显示');
 }
 
 // ③ 切到混合模式：真的保存 socialBackend，刷新后两行出现
@@ -210,21 +216,30 @@ const hasCliRows = (tree) => Boolean(find(tree, row('CLI 授权'))) || Boolean(f
 	const tree = await r.rerender();
 	assert(find(tree, row('CLI 授权')), '切到 CLI 混合模式后「CLI 授权」行没有出现');
 	assert(find(tree, row('CLI 能力')), '切到 CLI 混合模式后「CLI 能力」行没有出现');
-	console.log('  ✓ 切到 CLI 混合模式：保存 socialBackend=hybrid，刷新后两行出现');
+	assert(find(tree, row('刷视频补强口播文本')), '切到 CLI 混合模式后「刷视频补强口播文本」行没有出现');
+	assert(find(tree, row('高级路径')), '切到 CLI 混合模式后「高级路径」行没有出现');
+	console.log('  ✓ 切到 CLI 混合模式：保存 socialBackend=hybrid，刷新后四行出现');
 }
 
-// ④ 切回专用浏览器：刷新后两行消失
+// ④ 切回专用浏览器：刷新后四行消失；已展开的「高级路径」输入也不残留
 {
 	const r = await render('hybrid');
+	const expand = find(r.tree, byText('展开'));
+	assert(expand, 'CLI 混合模式「高级路径」行缺少「展开」按钮');
+	expand.props.onClick();
+	let tree = await r.rerender();
+	assert(find(tree, row('CLI 可执行路径')), '点「展开」后没有出现「CLI 可执行路径」输入行');
 	await r.seg.props.onChange('browser');
 	await ticks();
 	const post = r.calls.find((c) => c.method === 'POST' && c.path === '/channels/douyin-config');
 	assert.equal(post?.body?.cli?.socialBackend, 'browser', `保存的 socialBackend 不对：${JSON.stringify(post?.body?.cli)}`);
-	const tree = await r.rerender();
-	assert.equal(hasCliRows(tree), false, '切回专用浏览器后 CLI 两行必须消失');
+	tree = await r.rerender();
+	assert.equal(hasCliRows(tree), false, '切回专用浏览器后 CLI 授权 / CLI 能力两行必须消失');
+	assert.equal(hasExtraCliRows(tree), false, '切回专用浏览器后刷视频补强口播文本 / 高级路径两行必须消失');
+	assert.equal(find(tree, row('CLI 可执行路径')), null, '切回专用浏览器后已展开的高级路径输入行必须消失');
 	const seg = find(tree, (n) => n.type === 'Seg' && n.props?.label === '社交后端');
 	assert.equal(seg.props.value, 'browser', '刷新后「社交后端」开关没跟着变回专用浏览器');
-	console.log('  ✓ 切回专用浏览器：保存 socialBackend=browser，刷新后两行消失');
+	console.log('  ✓ 切回专用浏览器：保存 socialBackend=browser，刷新后四行（含已展开输入）消失');
 }
 
 console.log('douyin-cli-rows-backend ok');

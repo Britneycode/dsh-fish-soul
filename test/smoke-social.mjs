@@ -290,11 +290,13 @@ export async function run(t) {
 		assert.equal(db.prepare("SELECT COUNT(*) AS n FROM social_post WHERE platform = 'douyin'").get().n, 0);
 		dyd.published.length = 0;
 		dyd.publishResult = { ok: true, musicPicked: true };
+		// 上一轮发布失败也会记下所配的歌族（confirmed / failed 都参与去重），同族不再选。
+		dyMusicOut = '人间烟火';
 		r = await dsocial.post({ force: true });
 		assert.equal(r.ok, true, r.error);
-		assert.equal(dyd.published[0].music, '晚风心里吹', '从推荐歌里挑一首');
+		assert.equal(dyd.published[0].music, '人间烟火', '从推荐歌里挑一首');
 		assert.equal(dyd.card[2], 1, 'blue → 浅蓝主题');
-		assert.ok(dnotes.some(([k, x]) => k === 'post' && /已确认配乐《晚风心里吹》/.test(x.reason)));
+		assert.ok(dnotes.some(([k, x]) => k === 'post' && /已确认配乐《人间烟火》/.test(x.reason)));
 		// pickMoodTheme：宽容解析 + 认不出就随机主题
 		assert.deepEqual(pickMoodTheme('垃圾输出没有 JSON', () => 0.9), { theme: 4, reason: '' });
 		assert.equal(pickMoodTheme('{"mood":"dream"}').theme, 2);
@@ -322,6 +324,7 @@ export async function run(t) {
 		assert.ok(db.prepare("SELECT 1 FROM memory WHERE owner_id = 'self' AND content LIKE '我在抖音发了条图文：%'").get());
 		assert.equal(dsocial.postState(clock.getRoleDateParts().dateStr).count, 1, '只有成功发布才计数，和 B站 分开');
 		// 创作者中心没登录：提醒主人；要验证：6 小时内不再试
+		dyMusicOut = '小美满'; // 前两首已进过历史歌族，换一首还能被选中的
 		dyd.publishResult = { ok: false, code: 'NOT_LOGGED_IN', error: '创作者中心没登录' };
 		r = await dsocial.post({ force: true });
 		assert.equal(r.ok, false);

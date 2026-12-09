@@ -50,13 +50,13 @@ test('没配识图模型：图原样塞给会话模型（老行为一字不变�
 	assert.equal(admitted.parts.filter((p) => p.type === 'image').length, 1);
 });
 
-test('配了识图模型：喂的是「【图】描述」文字，不再喂图块', async () => {
+test('配了识图模型、原图开关默认关：喂的是「【图】描述」文字，不喂图块', async () => {
 	const seen = [];
 	const vision = async (prompt, images) => { seen.push({ prompt, images }); return '一只橘猫趴在键盘上'; };
 	const { g, admitted } = fakeGateway({ vision, visionCfg: { provider: 'p', model: 'vl' } });
 	const out = await g.admitImages('看图', items, 's1');
 	const parts = out.parts ?? out;
-	assert.equal(parts.filter((p) => p.type === 'image').length, 0, '配了 vision 就不该再把图块塞给会话模型');
+	assert.equal(parts.filter((p) => p.type === 'image').length, 0, 'passImage 默认关：不把图块塞给会话模型');
 	const desc = parts.find((p) => p.type === 'text' && p.text.startsWith('【图】'));
 	assert.ok(desc, `要有【图】描述，实际 parts=${JSON.stringify(parts.map((p) => p.type + ':' + (p.text ?? '').slice(0, 20)))}`);
 	assert.match(desc.text, /【图】一只橘猫趴在键盘上/);
@@ -64,6 +64,31 @@ test('配了识图模型：喂的是「【图】描述」文字，不再喂图�
 	assert.equal(seen[0].images[0].data, PNG.toString('base64'), '识图模型拿到的是原图 base64');
 	assert.equal(seen[0].images[0].mediaType, 'image/png');
 	assert.equal(admitted.parts.filter((p) => p.type === 'image').length, 0, '交给宿主的 parts 里也不该有图块');
+});
+
+test('配了识图模型 + 打开 passImage：描述和原图一起进会话', async () => {
+	const seen = [];
+	const vision = async (prompt, images) => { seen.push({ prompt, images }); return '一只橘猫趴在键盘上'; };
+	const { g, admitted } = fakeGateway({ vision, visionCfg: { provider: 'p', model: 'vl', passImage: true } });
+	const out = await g.admitImages('看图', items, 's1');
+	const parts = out.parts ?? out;
+	assert.equal(parts.filter((p) => p.type === 'image').length, 1, 'passImage 开：原图也要进会话');
+	const desc = parts.find((p) => p.type === 'text' && p.text.startsWith('【图】'));
+	assert.ok(desc, 'passImage 开：描述照样要在');
+	assert.match(desc.text, /【图】一只橘猫趴在键盘上/);
+	assert.equal(seen.length, 1, '识图模型只调一次');
+	assert.equal(admitted.parts.filter((p) => p.type === 'image').length, 1, '交给宿主的 parts 里也要有图块');
+});
+
+test('passImage 开且附件库拒收原图：退回文字，描述不能丢', async () => {
+	const vision = async () => '一张梗图';
+	const { g } = fakeGateway({ vision, visionCfg: { provider: 'p', model: 'vl', passImage: true } });
+	// 宿主附件库拒收（纯文本模型 / 图片超限）：退回只含文字的 parts，而不是回到丢掉描述的 base
+	g.ctx = { get: () => ({ admitPromptContent: async () => { throw new Error('IMAGE_TOO_LARGE'); } }) };
+	const out = await g.admitImages('看图', items, 's1');
+	const parts = out.parts ?? out;
+	assert.equal(parts.filter((p) => p.type === 'image').length, 0, '图交不进去就不该留在 parts');
+	assert.ok(parts.some((p) => p.type === 'text' && /^【图】一张梗图/.test(p.text)), '描述要留下，纯文本模型这轮还能看见');
 });
 
 test('识图模型回了空 / 抛错：退回原图，不丢图', async () => {

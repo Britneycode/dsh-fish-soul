@@ -11,12 +11,12 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 129 |
-| `test/` 磁盘 `.mjs` | 336 |
-| 真套件数 | **322**（全部登记在 test 链：322 条） |
+| `test/` 磁盘 `.mjs` | 337 |
+| 真套件数 | **323**（全部登记在 test 链：323 条） |
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
-| 日常命令跑的套件数 | 318（= 真套件 − Chromium 批） |
-| HEAD | `52d8174` |
+| 日常命令跑的套件数 | 319（= 真套件 − Chromium 批） |
+| HEAD | `f5af238` |
 
 ## 机械约束闸
 
@@ -29,6 +29,7 @@
 - `node test/check-commit-author-rule.mjs` —— 提交作者检查器（test/check-commit-author.mjs）的测试
 - `node test/check-commit-author-wire.mjs` —— test/check-commit-author.mjs 的接线测试：这个闸门必须真的接进 test 链和 CI
 - `node test/check-commit-author.mjs` —— 静态检查：提交作者必须是仓库认可的账号
+- `node test/check-dep-methods.mjs` —— 依赖方法契约闸 —— this.<dep>?.<method>() 里的方法不在真实依赖类上时，?. 会静默吞成 undefined
 - `node test/check-docs-freshness.mjs` —— 交接文档跟得上版本吗 —— docs/handoff.md 顶部那段必须提到当前版本号
 - `node test/check-docs-version-refs-rule.mjs` —— 文档版本引用检查器（test/check-docs-version-refs.mjs）的测试
 - `node test/check-docs-version-refs-wire.mjs` —— test/check-docs-version-refs.mjs 的接线测试：闸门必须真的被跑，且扫的目录对

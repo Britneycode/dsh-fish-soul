@@ -61,7 +61,11 @@ const CLEAN_CASES = [
 	'她刚才是在暗示：让我主动一点',
 	'他澄清：我根本没那个意思',
 	'用户的意思是什么',
-	'这个用户的逻辑是有点绕'
+	'这个用户的逻辑是有点绕',
+	// 第三轮审查后续：冒号后是日常高频词（消息/对话/要求），但整句是人对人说话，不是元语言分析
+	'他在质疑：你这条消息什么意思',
+	'她澄清：我们明天的对话还没定呢',
+	'她质疑：你这要求是不是有点多'
 ];
 
 const REAL_CFG = { outFilter: { enabled: true, rewrite: true, split: true, softPunct: true, maxChars: 300, completeQq: false } };

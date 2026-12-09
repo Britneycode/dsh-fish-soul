@@ -55,7 +55,13 @@ const CLEAN_CASES = [
 	'他这算是在质疑，对吧',
 	'她刚才那话是在暗示，我有点慌',
 	'他刚才是在试探，我差点说漏嘴',
-	'用户的意思是退货吗'
+	'用户的意思是退货吗',
+	// 第三轮审查：冒号后接的是「人对人说的话」而非元语言说明，不能当思考泄漏
+	'他这是在质疑：你凭什么这么说',
+	'她刚才是在暗示：让我主动一点',
+	'他澄清：我根本没那个意思',
+	'用户的意思是什么',
+	'这个用户的逻辑是有点绕'
 ];
 
 const REAL_CFG = { outFilter: { enabled: true, rewrite: true, split: true, softPunct: true, maxChars: 300, completeQq: false } };
@@ -106,6 +112,18 @@ test('SELF_QUOTE 独立命中：只有引用自己上一轮才成立的分析句
 test('假阴性补充：我来分析 / 用户的意思是 也命中', () => {
 	assert.equal(bh.hasReasoningLeak('我来分析一下这段对话'), true);
 	assert.equal(bh.hasReasoningLeak('用户的意思是图片按最初要求生成'), true);
+});
+
+test('冒号型真泄漏继续命中（收紧后）', () => {
+	for (const s of [
+		'他辩解道：因为模型把系统提示也当对话了',
+		'他在辩解：生成回复时不该把推理过程暴露出来',
+		'现在他澄清：名字这栏其实是空值',
+		'用户想表达的是这段对话应当终止'
+	]) {
+		assert.equal(bh.hasReasoningLeak(s), true, s);
+		assert.deepEqual(bh.detectRewriteReasons(s), ['思考泄漏'], s);
+	}
 });
 
 test('USER_EXPLAIN 只拦陈述语气，疑问放行', () => {

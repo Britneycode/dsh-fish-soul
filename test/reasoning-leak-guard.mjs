@@ -46,7 +46,16 @@ const CLEAN_CASES = [
 	'她刚才那话是在开玩笑吧',
 	'他说他在解释那件事',
 	'他这就是在解释啊',
-	'对方是不是在质疑我'
+	'对方是不是在质疑我',
+	// 第二轮独立审查：同义句换主语 / 动词后接标点 / 疑问语气
+	'我来分析一下这个报价',
+	'我来梳理一下这个思路',
+	'我来理清一下事情经过',
+	'我来分析下这个事',
+	'他这算是在质疑，对吧',
+	'她刚才那话是在暗示，我有点慌',
+	'他刚才是在试探，我差点说漏嘴',
+	'用户的意思是退货吗'
 ];
 
 const REAL_CFG = { outFilter: { enabled: true, rewrite: true, split: true, softPunct: true, maxChars: 300, completeQq: false } };
@@ -97,6 +106,12 @@ test('SELF_QUOTE 独立命中：只有引用自己上一轮才成立的分析句
 test('假阴性补充：我来分析 / 用户的意思是 也命中', () => {
 	assert.equal(bh.hasReasoningLeak('我来分析一下这段对话'), true);
 	assert.equal(bh.hasReasoningLeak('用户的意思是图片按最初要求生成'), true);
+});
+
+test('USER_EXPLAIN 只拦陈述语气，疑问放行', () => {
+	assert.equal(bh.hasReasoningLeak('用户的意思是退货'), true);
+	assert.equal(bh.hasReasoningLeak('用户的意思是退货吗'), false);
+	assert.equal(bh.hasReasoningLeak('用户的意思是退货吗？'), false);
 });
 
 // 审查消息只给出了上面两条假阴性句，其余 6 条没有随消息提供，无法逐条覆盖。

@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pageFindHelper } from '../lib/channels/vendor/douyin-bridge/selectors.mjs';
 import { pageMediaHelper } from '../lib/channels/vendor/douyin-bridge/media.mjs';
-import { isMetaLine, stripTimeLines, bodyLinesOf } from '../lib/channels/vendor/douyin-bridge/douyin-dm.mjs';
+import { isMetaLine, stripTimeLines, bodyLinesOf, senderNameOf } from '../lib/channels/vendor/douyin-bridge/douyin-dm.mjs';
 
 // 作品 ID 是 19 位数字，拆开拼避免被当成敏感数字处理
 const CARD = ['7412', '3456', '7890', '1234', '567'].join('');
@@ -34,7 +34,8 @@ function readPageScript() {
 		.replace('${pageMediaHelper()}', pageMediaHelper())
 		.replace('${String(isMetaLine)}', String(isMetaLine))
 		.replace('${String(stripTimeLines)}', String(stripTimeLines))
-		.replace('${String(bodyLinesOf)}', String(bodyLinesOf));
+		.replace('${String(bodyLinesOf)}', String(bodyLinesOf))
+		.replace('${String(senderNameOf)}', String(senderNameOf));
 }
 
 /** 只支持脚本实际用到的那几种选择器：tag、[class*="X"]、[data-e2e="X"] 及其组合。 */

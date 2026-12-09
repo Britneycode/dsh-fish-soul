@@ -11,7 +11,8 @@
 // 这里打的是真入口：readAllConversations 用真实抓包 fixture，fillGroupSenderNames
 // 走真的 DouyinChannel.readConversation 接线，不是复制一份逻辑。
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -35,10 +36,10 @@ const boxWithAvatarName = (text) => ({
 
 // ── ① DOM 选择器：avatarName 命中真名；头衔 / 超长 / 落空都不编名字 ──
 {
-	assert.equal(senderNameOf(boxWithAvatarName('风墨鱼🐟')), '风墨鱼🐟', 'avatarName 里的真名要取到');
+	assert.equal(senderNameOf(boxWithAvatarName('测试昵称·甲')), '测试昵称·甲', 'avatarName 里的真名要取到');
 	assert.equal(senderNameOf({ querySelector: () => null }), '', '选择器落空时返回空串');
 	// 回退成旧词根（去掉 avatarName）时，上面第一条会变红 —— 这就是 #342 第二节的回归点。
-	assert.equal(senderNameOf(boxWithAvatarName('风墨鱼🐟\n管理员')), '', '多行（头衔）不算名字');
+	assert.equal(senderNameOf(boxWithAvatarName('测试昵称·甲\n管理员')), '', '多行（头衔）不算名字');
 	assert.equal(senderNameOf(boxWithAvatarName('x'.repeat(41))), '', '超长不算名字');
 	ok('DOM：avatarName 命中真名，管理员头衔 / 超长不误吞');
 }
@@ -164,4 +165,68 @@ const boxWithAvatarName = (text) => ({
 	const unknown = groupSender({ senderId: '1467111854790910', fromMe: false, text: 'hi' }, {});
 	assert.equal(unknown.nickname, '群友0910', '仍无名字时保留占位（不回填历史）');
 	ok('落库效果：有名字用真名；没名字才落占位');
+}
+
+// ── ⑦ imUserInfo：URL / POST body / Cookie 头 / 超时 / 响应映射（假 fetch，不联网）──
+{
+	const oldHome = process.env.DSH_HOME;
+	process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-dy-imuser-'));
+	try {
+		const { DouyinHttp } = await import('../lib/douyin-http.js');
+
+		/** 假客户端：注入 cookie，跳过 ensureCookies 的 CDP 抓取。 */
+		const makeHttp = (fetchImpl) => {
+			const http = new DouyinHttp({ cdpPort: 0, fetchImpl });
+			http.jar = new Map([['sessionid', 'SID_TEST'], ['UIFID', 'UF_TEST']]);
+			http.loaded = true;
+			return http;
+		};
+
+		const calls = [];
+		const http = makeHttp(async (url, init) => {
+			calls.push({ url: String(url), init });
+			return { ok: true, status: 200, json: async () => ({ data: [{ uid: '111', nickname: '甲' }, { uid: '222', nickname: '乙' }] }) };
+		});
+		const r = await http.imUserInfo(['SEC_A', 'SEC_B', 'SEC_A', '  ']);
+		assert.equal(r.ok, true, '有数据时 ok 为 true');
+		assert.deepEqual(r.data, [{ uid: '111', nickname: '甲' }, { uid: '222', nickname: '乙' }], '响应 data 原样映射');
+
+		assert.equal(calls.length, 1, '一次调用只发一个请求');
+		const { url, init } = calls[0];
+		assert.ok(url.includes('/aweme/v1/web/im/user/info/'), `URL 要打 IM 用户资料接口，实际 ${url}`);
+		assert.equal(init.method, 'POST', '必须是 POST');
+		assert.equal(init.headers.Cookie, 'sessionid=SID_TEST; UIFID=UF_TEST', 'Cookie 头要带上登录态');
+		assert.match(init.headers['Content-Type'], /application\/x-www-form-urlencoded/);
+		assert.ok(init.body.startsWith('sec_user_ids='), `body 字段名是 sec_user_ids，实际 ${init.body}`);
+		assert.equal(
+			new URLSearchParams(init.body).get('sec_user_ids'),
+			JSON.stringify(['SEC_A', 'SEC_B']),
+			'body = sec_user_ids=<urlencoded JSON>，去重后保持顺序',
+		);
+		assert.ok(init.signal instanceof AbortSignal, '必须有超时 signal');
+		assert.equal(init.signal.aborted, false, '请求发出时 signal 未触发');
+
+		const httpBad = makeHttp(async () => ({ ok: false, status: 403, json: async () => ({}) }));
+		assert.deepEqual(await httpBad.imUserInfo(['SEC_A']), { ok: false, data: [] }, '非 2xx 按失败处理');
+
+		let emptyCalls = 0;
+		const httpEmpty = makeHttp(async () => {
+			emptyCalls += 1;
+			return { ok: true, status: 200, json: async () => ({ data: [{ uid: '1', nickname: 'x' }] }) };
+		});
+		assert.deepEqual(await httpEmpty.imUserInfo([]), { ok: false, data: [] }, '空输入直接失败');
+		assert.equal(emptyCalls, 0, '空输入不发请求');
+
+		// 大群首读：补名最多发 2 批（每批 20 个），避免把读循环卡住；剩下的靠后续轮询缓存补齐。
+		const many = Array.from({ length: 45 }, (_, i) => ({ senderId: String(1000 + i), secUid: `SEC_${i}`, fromMe: false, text: 'x' }));
+		const batches = [];
+		const ctxMany = { http: { imUserInfo: async (secs) => { batches.push(secs); return { ok: true, data: [] }; } } };
+		await fillGroupSenderNames(ctxMany, many, {});
+		assert.equal(batches.length, 2, `补名批次要有上限，实际 ${batches.length}`);
+		assert.equal(batches[0].length, 20, '第一批 20 个');
+		ok('imUserInfo：URL / POST body / Cookie / 超时 / 响应映射；补名批次有上限');
+	} finally {
+		if (oldHome === undefined) delete process.env.DSH_HOME;
+		else process.env.DSH_HOME = oldHome;
+	}
 }

@@ -135,6 +135,16 @@ try {
 		assert.ok(prompt.includes('- 慌啥子嘛（剪辑版）'), '全被过滤时必须回退完整列表');
 		assert.equal(r.song, '慌啥子嘛（剪辑版）', '回退后仍能正常选歌');
 	}
+	// 场景四：人工核实「已发布」（confirmed_manual）的行同样参与去重
+	clear();
+	insert.run('confirmed_manual', '慌啥子嘛（剪辑版）', now, now);
+	{
+		const { social, prompts } = makeSocial('秋风一吹');
+		const r = await social.chooseMusic('正文', ['慌啥子嘛慢慢来', '秋风一吹']);
+		const prompt = prompts.at(-1) ?? '';
+		assert.ok(!prompt.includes('慌啥子嘛'), 'confirmed_manual 的歌族也要剔除');
+		assert.equal(r.song, '秋风一吹');
+	}
 	console.log('✓ d) 接线：chooseMusic 喂给模型的列表已按近期家族过滤，全空回退完整列表');
 
 	// ── e) 视频路选歌失败要留痕，且降级为无声视频 ──

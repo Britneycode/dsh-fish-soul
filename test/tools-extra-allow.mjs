@@ -29,14 +29,20 @@ const UNKNOWN = 'not_registered_tool';
 	const gw = Object.assign(Object.create(ChatGateway.prototype), {
 		ctx: { tools: { get: (n) => (registered.has(n) ? {} : undefined) } },
 		getConfig: () => cfg,
-		voiceGuardReady: false
+		voiceGuardReady: false,
+		douyinIdentityOfChannel: (ch) => (ch === 'douyin:master-uid' ? 'master-uid' : ch === 'douyin:guest-uid' ? 'guest-uid' : ''),
+		masterDouyinIdentity: () => 'master-uid'
 	});
 	const master = gw.allowedTools(null, 'private:10001');
 	assert.ok(master.includes(TOOL), '主人 QQ 私聊放行 extraAllow 工具');
 	assert.equal(master.includes(UNKNOWN), false, '宿主没注册的工具名不并入候选');
 	const biliMaster = gw.allowedTools(null, 'bili:999');
 	assert.ok(biliMaster.includes(TOOL), '主人 B站私聊同样放行');
-	for (const ch of ['private:99999', 'group:88888', 'bili:1000', undefined]) {
+	const douyinMaster = gw.allowedTools(null, 'douyin:master-uid');
+	assert.ok(douyinMaster.includes(TOOL), '主人抖音私聊同样放行（按 uid 认身份）');
+	assert.equal(gw.allowedTools(null, 'douyin:guest-uid').includes(TOOL), false, '非主人抖音私聊不放行');
+	assert.equal(gw.allowedTools(null, undefined).includes(TOOL), false, '桌面会话（channelId === undefined）不放行 extraAllow');
+	for (const ch of ['private:99999', 'group:88888', 'bili:1000']) {
 		assert.equal(gw.allowedTools(null, ch).includes(TOOL), false, `${String(ch)} 不放行 extraAllow 工具`);
 	}
 	ok('allowedTools：只在主人私聊并入 extraAllow，未知工具名不放大');
@@ -46,13 +52,15 @@ const UNKNOWN = 'not_registered_tool';
 {
 	const cfg = { masterQqUin: '10001', tools: { extraAllow: [TOOL, UNKNOWN] } };
 	const registered = new Set(['remember', TOOL]);
-	const channels = { master: 'private:10001', guest: 'private:99999', group: 'group:88888' };
+	const channels = { master: 'private:10001', guest: 'private:99999', group: 'group:88888', douyinMaster: 'douyin:master-uid' };
 	const fakeGw = {
 		voiceGuardReady: false,
 		turns: new Map(),
 		chatForSession: (id) => (Object.prototype.hasOwnProperty.call(channels, id) ? { channel_id: channels[id] } : null),
 		isOurSession: (id) => Object.prototype.hasOwnProperty.call(channels, id),
 		isMasterChannel: (ch) => ch === 'private:10001',
+		isMasterPrivateChat: (ch) => ch === 'private:10001' || ch === 'douyin:master-uid',
+		douyinUinOf: ({ channelId }) => (channelId === 'douyin:master-uid' ? '10001' : ''),
 		sessionOpenFor: () => false,
 		sessionAllowMode: () => 'memory'
 	};
@@ -74,6 +82,7 @@ const UNKNOWN = 'not_registered_tool';
 	assert.equal(typeof guard, 'function', '护栏挂上了');
 	const call = (id, name) => guard({ agent: { id }, name, arguments: {} });
 	assert.equal(call('master', TOOL), undefined, '主人私聊放行 extraAllow 工具');
+	assert.equal(call('douyinMaster', TOOL), undefined, '主人抖音私聊放行 extraAllow 工具');
 	assert.match(call('guest', TOOL), /不能用/, '非主人私聊拒绝');
 	assert.match(call('group', TOOL), /不能用/, '群聊拒绝');
 	assert.match(call('master', UNKNOWN), /不能用/, '配置里没注册的工具名仍然拒绝');

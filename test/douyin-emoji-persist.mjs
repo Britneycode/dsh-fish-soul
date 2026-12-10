@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   EMOJI_NAMES_KV, readEmojiNames, mergeEmojiNames, bindDouyinEmojiStore
 } from '../lib/channels/douyin-emoji-store.js';
-import { rememberEmojiNames, lookupEmojiName, emojiNameCount } from '../lib/channels/vendor/douyin-bridge/media.mjs';
+import { rememberEmojiNames, lookupEmojiName, emojiNameCount, bindEmojiNameStore } from '../lib/channels/vendor/douyin-bridge/media.mjs';
 
 const ok = (m) => console.log(`✓ ${m}`);
 const dir = mkdtempSync(join(tmpdir(), 'emoji-store-'));
@@ -69,6 +69,20 @@ try {
   try { db1?.close(); } catch { /* 已关或没打开 */ }
   try { db2?.close(); } catch { /* 已关或没打开 */ }
   try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* 删不掉不影响测试结论 */ }
+}
+
+// vendor 层的绑定接口本身：load 会被采用，新增条目交给 save
+{
+  let saved = [];
+  bindEmojiNameStore({
+    load: () => [{ key: '/obj/im-resource/c.png', name: '开心' }],
+    save: (added) => { saved = saved.concat(added); }
+  });
+  assert.equal(lookupEmojiName('https://p3-sign.douyinpic.com/obj/im-resource/c.png'), '开心');
+  rememberEmojiNames([{ src: 'https://p3-sign.douyinpic.com/obj/im-resource/d.png', name: '绝了' }]);
+  assert.deepEqual(saved, [{ key: '/obj/im-resource/d.png', name: '绝了' }]);
+  bindEmojiNameStore(null);
+  ok('② bindEmojiNameStore 直接可用：load 生效、save 收到增量');
 }
 
 // 宿主启动时真的绑定了存储（直接 import 剪不断，用源码级接线检查）

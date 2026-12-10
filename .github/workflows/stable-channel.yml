@@ -12,6 +12,11 @@ on:
         type: string
 permissions:
   contents: read
+  checks: read # 读 merge-gate 的 check-runs 需要；缺了会 403，而 403 会被当成权限错直接失败
+# 串行：定时与手动 dispatch 同时跑会各自读到旧 dist-tags，后写的可能把 stable 推回旧版。
+concurrency:
+  group: stable-channel
+  cancel-in-progress: false
 jobs:
   advance:
     runs-on: ubuntu-latest

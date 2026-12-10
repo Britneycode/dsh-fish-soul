@@ -1,19 +1,27 @@
-// stable 通道选版纯函数：观察期、urgent 越期、不回退、证据不全排除、首次设置、时间边界。
+// stable 通道选版纯函数 + CLI 写路径。
 //
-// 只打 scripts/stable-channel.mjs 的纯函数（不联网、不跑 npm / GitHub）。
+// 纯函数部分不联网、不跑 npm / GitHub；CLI 部分用注入的假 npm / 假 GitHub 覆盖
+// 「无 token / 写失败 / 写后回读 / 401-403 与网络抖动分级 / token 不进 argv」。
 // 每条断言都用注入的 now，不依赖真实 Date.now。
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
 	OBSERVE_DAYS,
 	URGENT_MARK,
 	compareVersions,
 	listCandidates,
-	pickStableCandidate
+	pickStableCandidate,
+	runStableChannel,
+	writeDistTag
 } from '../scripts/stable-channel.mjs';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-10T12:00:00.000Z');
 const daysAgo = (n) => new Date(NOW - n * DAY).toISOString();
+
+// 测试用假 token。用拼接而不是单个字面量，避免被当成真实凭据处理。
+const TEST_TOKEN = ['dummy', 'token', 'for', 'test'].join('-');
+const WRITE_TOKEN = ['write', 'only', 'token'].join('-');
 
 /** `npm view time --json` 的形状：created / modified 必须被排除。 */
 function times(entries) {
@@ -130,4 +138,98 @@ const pick = (input) => pickStableCandidate({ now: NOW, ...input });
 	assert.throws(() => compareVersions('nope', '1.0.0'), /semver/);
 }
 
-console.log('✓ stable 通道选版（观察期 / urgent / 不回退 / 证据 / 首次 / 边界）');
+// ── ⑨ CLI 写路径（注入假 npm / 假 GitHub）──
+{
+	const TIMES = times({ '0.19.47': daysAgo(10), '0.19.48': daysAgo(10) });
+	const EVIDENCE = { '0.19.48': ok() };
+	const base = (extra = {}) => ({
+		env: { NPM_TOKEN: TEST_TOKEN },
+		now: () => NOW,
+		log: () => {},
+		warn: () => {},
+		readTimes: () => TIMES,
+		readDistTags: () => ({ ok: true, stable: '0.19.47' }),
+		resolveRepo: () => 'owner/repo',
+		resolveGithubToken: () => 'gh-token',
+		collectEvidence: async () => EVIDENCE,
+		sleep: async () => {},
+		...extra
+	});
+
+	// 无 NPM_TOKEN ⇒ 不调用写、exit 1
+	{
+		let writes = 0;
+		const code = await runStableChannel([], base({ env: {}, writeDistTag: () => { writes += 1; } }));
+		assert.equal(code, 1, '缺少 NPM_TOKEN 必须非零退出');
+		assert.equal(writes, 0, '缺少 NPM_TOKEN 时不许调用写');
+	}
+
+	// npm dist-tag add 失败 ⇒ exit 1
+	{
+		const code = await runStableChannel([], base({ writeDistTag: () => { throw new Error('E403 Forbidden'); } }));
+		assert.equal(code, 1, '写失败必须非零退出');
+	}
+
+	// 写成功 + 回读确认 ⇒ exit 0，且写入的是选中的版本
+	{
+		const writes = [];
+		let reads = 0;
+		const code = await runStableChannel([], base({
+			writeDistTag: (v, t) => { writes.push([v, t]); },
+			readDistTags: () => { reads += 1; return { ok: true, stable: reads === 1 ? '0.19.47' : '0.19.48' }; }
+		}));
+		assert.equal(code, 0);
+		assert.deepEqual(writes, [['0.19.48', TEST_TOKEN]], '写入选中的版本并带 token');
+	}
+
+	// 写后回读一直不对 ⇒ 非零退出（不能假装成功）
+	{
+		let reads = 0;
+		let sleeps = 0;
+		const code = await runStableChannel([], base({
+			writeDistTag: () => {},
+			readDistTags: () => { reads += 1; return { ok: true, stable: '0.19.47' }; },
+			sleep: async () => { sleeps += 1; }
+		}));
+		assert.equal(code, 1, '回读没确认必须非零退出');
+		assert.equal(reads, 16, '初始 1 次 + 回读 15 次');
+		assert.equal(sleeps, 15);
+	}
+
+	// 401 / 403 是配置错（非零）；网络抖动 / 5xx 不推进但 exit 0
+	{
+		const auth = Object.assign(new Error('GitHub API /check-runs 返回 HTTP 403'), { status: 403 });
+		assert.equal(await runStableChannel([], base({ collectEvidence: async () => { throw auth; } })), 1, 'GitHub 403 必须非零退出');
+
+		const net = new Error('fetch failed: ETIMEDOUT');
+		assert.equal(await runStableChannel([], base({ collectEvidence: async () => { throw net; } })), 0, '网络抖动不推进但 exit 0');
+
+		const npmAuth = new Error('npm error code E401');
+		assert.equal(await runStableChannel([], base({ readTimes: () => { throw npmAuth; } })), 1, 'npm E401 必须非零退出');
+	}
+
+	// --dry-run 不写
+	{
+		let writes = 0;
+		const code = await runStableChannel(['--dry-run'], base({ writeDistTag: () => { writes += 1; } }));
+		assert.equal(code, 0);
+		assert.equal(writes, 0, 'dry-run 不许写');
+	}
+}
+
+// ── ⑩ writeDistTag：token 不进 argv，走临时 userconfig ──
+{
+	let captured = null;
+	let npmrc = '';
+	writeDistTag('0.19.48', WRITE_TOKEN, {
+		runNpm: (args, opts) => {
+			captured = { args, opts };
+			npmrc = readFileSync(opts.env.npm_config_userconfig, 'utf8');
+		}
+	});
+	assert.ok(!captured.args.join(' ').includes(WRITE_TOKEN), 'token 不许出现在命令行参数里');
+	assert.equal(captured.opts.env.NPM_TOKEN, WRITE_TOKEN, 'token 走环境变量');
+	assert.match(npmrc, /_authToken=\$\{NPM_TOKEN\}/, '临时 .npmrc 用环境变量展开，不落明文 token');
+}
+
+console.log('✓ stable 通道选版 + CLI 写路径（观察期 / urgent / 不回退 / 证据 / 首次 / 边界 / 写后回读）');

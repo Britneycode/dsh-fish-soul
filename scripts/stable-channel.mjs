@@ -17,17 +17,19 @@
  *   node scripts/stable-channel.mjs --version 0.19.48    # 只考虑指定版本（人工介入）
  *
  * 环境：
- *   NPM_TOKEN                写 dist-tag 用（CI 里是 repo secret NPM_TOKEN）
+ *   NPM_TOKEN                写 dist-tag 用（CI 里是 repo secret NPM_TOKEN）；
+ *                            通过临时 .npmrc 的 ${NPM_TOKEN} 展开传入，不进命令行
  *   GITHUB_TOKEN / GH_TOKEN  读 GitHub API；本机未设置时回落到 `gh auth token`
  *   GITHUB_REPOSITORY        owner/repo；未设置时从 origin remote 解析
  *
  * 退出码：
- *   0  正常（含「没有候选」与「查询失败 ⇒ 不推进」——定时任务不该因此标红）
- *   1  选到了候选但写 dist-tag / 写后回读失败（必须让人看见）
+ *   0  正常（含「没有候选」与「网络抖动 / 5xx ⇒ 不推进」——定时任务不该因此标红）
+ *   1  权限错误（npm / GitHub 401 / 403）、写 dist-tag 失败、写后回读失败
  *   2  用法错误
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -41,6 +43,9 @@ const PACKAGE_NAME = 'dsh-fish-soul';
 const DAY_MS = 86_400_000;
 const NPM_CLI = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 
+const log = (...args) => console.log('[stable-channel]', ...args);
+const warn = (...args) => console.error('[stable-channel]', ...args);
+
 /**
  * 跑 npm 子命令。
  *
@@ -48,17 +53,25 @@ const NPM_CLI = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'n
  * Node 24 的 DEP0190（参数不转义）。所以优先用当前 Node 自带的 npm-cli.js，
  * 找不到再退回 shell（Linux / CI 上就是普通 `npm`）。
  */
-function npmRun(args) {
-	const opts = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+function npmRun(args, opts = {}) {
+	const base = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
 	if (process.platform === 'win32' && existsSync(NPM_CLI)) {
-		return execFileSync(process.execPath, [NPM_CLI, ...args], opts);
+		return execFileSync(process.execPath, [NPM_CLI, ...args], { ...base, ...opts });
 	}
 	try {
-		return execFileSync('npm', args, opts);
+		return execFileSync('npm', args, { ...base, ...opts });
 	} catch (err) {
 		if (process.platform !== 'win32' || err.code !== 'ENOENT') throw err;
-		return execFileSync('npm.cmd', args, { ...opts, shell: true });
+		return execFileSync('npm.cmd', args, { ...base, ...opts, shell: true });
 	}
+}
+
+/** 401 / 403 / ENEEDAUTH 是配置错（必须让人看见），其余当网络抖动（原地不动）。 */
+function isAuthError(err) {
+	if (err === null || typeof err !== 'object') return false;
+	if (err.status === 401 || err.status === 403) return true;
+	const text = `${err.message ?? ''}\n${err.stderr ?? ''}`;
+	return /(?:^|\s)E40[13](?:\s|$)|ENEEDAUTH|HTTP 40[13](?:\s|$)/.test(text);
 }
 
 /** 解析 `1.2.3` / `1.2.3-beta.1`；不合法返回 null。 */
@@ -146,33 +159,28 @@ export function pickStableCandidate({
 	return null;
 }
 
-// ── CLI ────────────────────────────────────────────────────────────────
-// 纯函数部分被测试 import 时不能联网、不能退出，所以 CLI 只在直接执行时运行。
-
-const log = (...args) => console.log('[stable-channel]', ...args);
-const warn = (...args) => console.error('[stable-channel]', ...args);
-
-/** `npm view ... --json`，失败抛错。 */
+/** `npm view ... --json`，失败抛错（保留 npm 原始错误，供 401/403 分级）。 */
 function npmJson(args) {
 	const raw = npmRun(['view', PACKAGE_NAME, ...args, '--json']);
 	return JSON.parse(raw);
 }
 
-/** npm 发布时间表；查询失败返回 null（调用方据此放弃本轮）。 */
+/** npm 发布时间表；网络 / 5xx 失败返回 null，401/403 继续抛给调用方。 */
 function readTimes() {
 	try {
 		const data = npmJson(['time']);
 		if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error('返回不是对象');
 		return data;
 	} catch (err) {
+		if (isAuthError(err)) throw err;
 		warn(`读取 npm 发布时间表失败：${err.message}`);
 		return null;
 	}
 }
 
 /**
- * npm dist-tags。查询失败返回 { ok: false }；没有 stable 标签返回 { ok: true, stable: null }。
- * 两种情况必须分开：前者不推进，后者是「首次设置 stable」。
+ * npm dist-tags。网络 / 5xx 失败返回 { ok: false }；没有 stable 标签返回 { ok: true, stable: null }。
+ * 两种情况必须分开：前者不推进，后者是「首次设置 stable」。401/403 继续抛。
  */
 function readDistTags({ quiet = false } = {}) {
 	try {
@@ -180,6 +188,7 @@ function readDistTags({ quiet = false } = {}) {
 		if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error('返回不是对象');
 		return { ok: true, stable: typeof data.stable === 'string' ? data.stable : null };
 	} catch (err) {
+		if (isAuthError(err)) throw err;
 		if (!quiet) warn(`读取 npm dist-tags 失败：${err.message}`);
 		return { ok: false, stable: null };
 	}
@@ -208,7 +217,7 @@ function resolveGithubToken() {
 	}
 }
 
-/** GitHub REST GET；404 返回 body=null，其他非 2xx 与网络错误都抛错（本轮不推进）。 */
+/** GitHub REST GET；404 返回 body=null，其他非 2xx 带 status 抛错（401/403 会被分级）。 */
 async function githubGet(path, token) {
 	const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'dsh-fish-soul-stable-channel' };
 	if (token) headers.Authorization = `Bearer ${token}`;
@@ -219,7 +228,11 @@ async function githubGet(path, token) {
 		throw new Error(`GitHub API 请求失败（${path}）：${err.message}`);
 	}
 	if (res.status === 404) return { status: 404, body: null };
-	if (!res.ok) throw new Error(`GitHub API ${path} 返回 HTTP ${res.status}`);
+	if (!res.ok) {
+		const err = new Error(`GitHub API ${path} 返回 HTTP ${res.status}`);
+		err.status = res.status;
+		throw err;
+	}
 	try {
 		return { status: res.status, body: await res.json() };
 	} catch (err) {
@@ -231,18 +244,18 @@ async function githubGet(path, token) {
  * 按版本从新到旧收集证据，遇到第一个「全部满足」的版本就停。
  * 只有 GitHub 查询失败才抛错；不满足条件的版本记日志后继续看下一个。
  */
-async function collectEvidence({ candidates, repo, token, nowMs }) {
+async function collectEvidence({ candidates, repo, token, nowMs, log: logLine = log, getJson = githubGet }) {
 	const evidence = {};
 	for (const { version, publishedAt } of candidates) {
 		const tag = `v${version}`;
-		const relRes = await githubGet(`/repos/${repo}/releases/tags/${tag}`, token);
+		const relRes = await getJson(`/repos/${repo}/releases/tags/${tag}`, token);
 		if (relRes.status === 404) {
-			log(`${version}：没有 GitHub Release ${tag}，跳过`);
+			logLine(`${version}：没有 GitHub Release ${tag}，跳过`);
 			continue;
 		}
 		const release = relRes.body ?? {};
 		if (release.draft || release.prerelease) {
-			log(`${version}：Release ${tag} 是 draft / prerelease，跳过`);
+			logLine(`${version}：Release ${tag} 是 draft / prerelease，跳过`);
 			continue;
 		}
 		const urgent = typeof release.body === 'string' && release.body.includes(URGENT_MARK);
@@ -250,27 +263,27 @@ async function collectEvidence({ candidates, repo, token, nowMs }) {
 		const ageDays = Number.isFinite(publishedMs) ? (nowMs - publishedMs) / DAY_MS : NaN;
 		if (!urgent && !(ageDays >= OBSERVE_DAYS)) {
 			const age = Number.isFinite(ageDays) ? `${ageDays.toFixed(2)} 天` : '时间未知';
-			log(`${version}：发布 ${age}，未满 ${OBSERVE_DAYS} 天观察期（Release 无 urgent 标记），跳过`);
+			logLine(`${version}：发布 ${age}，未满 ${OBSERVE_DAYS} 天观察期（Release 无 urgent 标记），跳过`);
 			continue;
 		}
 
-		const refRes = await githubGet(`/repos/${repo}/git/ref/tags/${tag}`, token);
+		const refRes = await getJson(`/repos/${repo}/git/ref/tags/${tag}`, token);
 		if (refRes.status === 404) {
-			log(`${version}：tag ${tag} 不存在，跳过`);
+			logLine(`${version}：tag ${tag} 不存在，跳过`);
 			continue;
 		}
 		let sha = refRes.body?.object?.sha;
 		if (refRes.body?.object?.type === 'tag') {
-			const tagRes = await githubGet(`/repos/${repo}/git/tags/${sha}`, token);
+			const tagRes = await getJson(`/repos/${repo}/git/tags/${sha}`, token);
 			if (tagRes.status === 404) {
-				log(`${version}：tag ${tag} 的对象读不到，跳过`);
+				logLine(`${version}：tag ${tag} 的对象读不到，跳过`);
 				continue;
 			}
 			sha = tagRes.body?.object?.sha;
 		}
 		if (!sha) throw new Error(`读不到 tag ${tag} 指向的提交`);
 
-		const checksRes = await githubGet(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, token);
+		const checksRes = await getJson(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, token);
 		const gate = (checksRes.body?.check_runs ?? []).find((c) => c.name === 'merge-gate');
 		const ciGreen = gate?.conclusion === 'success';
 
@@ -279,7 +292,7 @@ async function collectEvidence({ candidates, repo, token, nowMs }) {
 			ciGreen,
 			release: { draft: false, prerelease: false, body: typeof release.body === 'string' ? release.body : '' }
 		};
-		log(
+		logLine(
 			`${version}：证据（CI ${ciGreen ? '绿' : '未绿'}，urgent=${urgent ? '是' : '否'}，` +
 				`${Number.isFinite(ageDays) ? `${ageDays.toFixed(2)} 天` : '时间未知'}）`
 		);
@@ -288,117 +301,188 @@ async function collectEvidence({ candidates, repo, token, nowMs }) {
 	return evidence;
 }
 
-function writeDistTag(version, token) {
-	const args = ['dist-tag', 'add', `${PACKAGE_NAME}@${version}`, 'stable'];
-	if (token) args.push(`--//registry.npmjs.org/:_authToken=${token}`);
-	npmRun(args);
+/**
+ * 写 stable dist-tag。token 不放进命令行：写一个临时 .npmrc（只含 ${NPM_TOKEN} 占位），
+ * 通过 npm_config_userconfig 指给 npm，token 只经环境变量传递；用完即删。
+ *
+ * @param {string} version
+ * @param {string} token
+ * @param {{ runNpm?: (args: string[], opts?: object) => unknown }} [deps]
+ */
+export function writeDistTag(version, token, { runNpm = npmRun } = {}) {
+	const dir = mkdtempSync(join(tmpdir(), 'dsh-stable-'));
+	const npmrc = join(dir, '.npmrc');
+	try {
+		writeFileSync(npmrc, '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n');
+		runNpm(['dist-tag', 'add', `${PACKAGE_NAME}@${version}`, 'stable'], {
+			env: { ...process.env, NPM_TOKEN: token, npm_config_userconfig: npmrc }
+		});
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function main(argv) {
+/**
+ * CLI 主流程。依赖可注入（测试用假 npm / 假 GitHub）：
+ * overrides = { env, now, log, warn, readTimes, readDistTags, collectEvidence,
+ *               resolveRepo, resolveGithubToken, writeDistTag, sleep, pickStableCandidate }
+ *
+ * @param {string[]} argv
+ * @param {object} [overrides]
+ * @returns {Promise<number>} 退出码
+ */
+export async function runStableChannel(argv = [], overrides = {}) {
+	const emit = overrides.log ?? log;
+	const emitWarn = overrides.warn ?? warn;
+	const env = overrides.env ?? process.env;
+	const readTimesFn = overrides.readTimes ?? readTimes;
+	const readDistTagsFn = overrides.readDistTags ?? readDistTags;
+	const collect = overrides.collectEvidence ?? collectEvidence;
+	const repoFn = overrides.resolveRepo ?? resolveRepo;
+	const tokenFn = overrides.resolveGithubToken ?? resolveGithubToken;
+	const writeFn = overrides.writeDistTag ?? writeDistTag;
+	const sleepFn = overrides.sleep ?? sleep;
+	const pick = overrides.pickStableCandidate ?? pickStableCandidate;
+	const clock = overrides.now ?? Date.now;
+
 	const dryRun = argv.includes('--dry-run');
 	const versionIdx = argv.indexOf('--version');
 	if (versionIdx >= 0 && (argv[versionIdx + 1] === undefined || argv[versionIdx + 1].startsWith('--'))) {
-		warn('--version 需要版本号');
+		emitWarn('--version 需要版本号');
 		return 2;
 	}
 	const onlyVersion = versionIdx >= 0 ? argv[versionIdx + 1] : '';
 	if (onlyVersion && parseSemver(onlyVersion) === null) {
-		warn(`--version 不是合法 semver：${onlyVersion}`);
+		emitWarn(`--version 不是合法 semver：${onlyVersion}`);
 		return 2;
 	}
-	let nowMs = Date.now();
+	let nowMs = typeof clock === 'function' ? clock() : Number(clock);
 	const nowIdx = argv.indexOf('--now');
 	if (nowIdx >= 0) {
 		if (!dryRun) {
-			warn('--now 只能和 --dry-run 一起用');
+			emitWarn('--now 只能和 --dry-run 一起用');
 			return 2;
 		}
 		const raw = argv[nowIdx + 1];
 		const parsed = raw === undefined ? Number.NaN : Date.parse(raw);
 		if (!Number.isFinite(parsed)) {
-			warn('--now 需要可解析的时间（例如 2026-12-15T00:00:00Z）');
+			emitWarn('--now 需要可解析的时间（例如 2026-12-15T00:00:00Z）');
 			return 2;
 		}
 		nowMs = parsed;
 	}
 
-	const times = readTimes();
+	let times;
+	try {
+		times = readTimesFn();
+	} catch (err) {
+		if (isAuthError(err)) {
+			emitWarn(`npm 权限错误（${err.message}）⇒ 检查 NPM_TOKEN，本轮失败`);
+			return 1;
+		}
+		emitWarn(`读取 npm 发布时间表失败：${err.message} ⇒ 本轮不推进`);
+		return 0;
+	}
 	if (times === null) {
-		log('npm 发布时间表查询失败 ⇒ 本轮不推进');
+		emit('npm 发布时间表查询失败 ⇒ 本轮不推进');
 		return 0;
 	}
-	const tags = readDistTags();
-	if (!tags.ok) {
-		log('npm dist-tags 查询失败 ⇒ 本轮不推进');
+
+	let tags;
+	try {
+		tags = readDistTagsFn();
+	} catch (err) {
+		if (isAuthError(err)) {
+			emitWarn(`npm 权限错误（${err.message}）⇒ 检查 NPM_TOKEN，本轮失败`);
+			return 1;
+		}
+		emitWarn(`读取 npm dist-tags 失败：${err.message} ⇒ 本轮不推进`);
 		return 0;
 	}
-	const stable = tags.stable;
-	log(`当前 stable = ${stable ?? '（没有）'}`);
+	if (!tags || tags.ok !== true) {
+		emit('npm dist-tags 查询失败 ⇒ 本轮不推进');
+		return 0;
+	}
+	const stable = tags.stable ?? null;
+	emit(`当前 stable = ${stable ?? '（没有）'}`);
 
 	let candidates = listCandidates(times, stable);
 	if (onlyVersion) candidates = candidates.filter((c) => c.version === onlyVersion);
 	if (candidates.length === 0) {
-		log('没有可考虑的版本（不存在 / 预发布 / 不高于 stable）⇒ 不推进');
+		emit('没有可考虑的版本（不存在 / 预发布 / 不高于 stable）⇒ 不推进');
 		return 0;
 	}
 
-	const repo = resolveRepo();
+	const repo = repoFn();
 	if (repo === null) {
-		warn('无法确定 GitHub 仓库（GITHUB_REPOSITORY / origin remote）⇒ 不推进');
+		emitWarn('无法确定 GitHub 仓库（GITHUB_REPOSITORY / origin remote）⇒ 不推进');
 		return 0;
 	}
-	const token = resolveGithubToken();
+	const token = tokenFn();
 
 	let evidence;
 	try {
-		evidence = await collectEvidence({ candidates, repo, token, nowMs });
+		evidence = await collect({ candidates, repo, token, nowMs, log: emit });
 	} catch (err) {
-		warn(`GitHub 查询失败 ⇒ 本轮不推进：${err.message}`);
+		if (isAuthError(err)) {
+			emitWarn(`GitHub 权限错误（${err.message}）⇒ 检查 workflow 的 checks: read 与 token，本轮失败`);
+			return 1;
+		}
+		emitWarn(`GitHub 查询失败 ⇒ 本轮不推进：${err.message}`);
 		return 0;
 	}
 
 	const pickTimes = onlyVersion ? { [onlyVersion]: times[onlyVersion] } : times;
-	const picked = pickStableCandidate({ times: pickTimes, currentStable: stable, evidence, now: nowMs });
+	const picked = pick({ times: pickTimes, currentStable: stable, evidence, now: nowMs });
 	if (picked === null) {
-		log('没有满足条件的候选 ⇒ 不推进');
+		emit('没有满足条件的候选 ⇒ 不推进');
 		return 0;
 	}
-	log(`候选：${picked}${stable === null ? '（首次设置 stable）' : `（当前 stable ${stable}）`}`);
+	emit(`候选：${picked}${stable === null ? '（首次设置 stable）' : `（当前 stable ${stable}）`}`);
 
 	if (dryRun) {
-		log(`--dry-run：会执行 npm dist-tag add ${PACKAGE_NAME}@${picked} stable`);
+		emit(`--dry-run：会执行 npm dist-tag add ${PACKAGE_NAME}@${picked} stable`);
 		return 0;
 	}
 
-	const npmToken = process.env.NPM_TOKEN;
+	const npmToken = env.NPM_TOKEN;
 	if (!npmToken) {
-		warn('缺少 NPM_TOKEN（repo secret），无法写 dist-tag ⇒ 本轮失败');
+		emitWarn('缺少 NPM_TOKEN（repo secret），无法写 dist-tag ⇒ 本轮失败');
 		return 1;
 	}
 	try {
-		writeDistTag(picked, npmToken);
+		writeFn(picked, npmToken);
 	} catch (err) {
-		warn(`npm dist-tag add 失败：${err.message}`);
+		emitWarn(`npm dist-tag add 失败：${err.message}`);
 		return 1;
 	}
 
 	// 写后回读：registry 有传播延迟，轮询确认 stable 真的指到了新版本。
 	for (let i = 0; i < 15; i += 1) {
-		const after = readDistTags({ quiet: true });
-		if (after.ok && after.stable === picked) {
-			log(`回读确认 stable = ${picked}`);
+		let after;
+		try {
+			after = readDistTagsFn({ quiet: true });
+		} catch (err) {
+			if (isAuthError(err)) {
+				emitWarn(`回读 npm dist-tags 权限错误（${err.message}）⇒ 本轮失败`);
+				return 1;
+			}
+			after = { ok: false };
+		}
+		if (after && after.ok === true && after.stable === picked) {
+			emit(`回读确认 stable = ${picked}`);
 			return 0;
 		}
-		await sleep(2000);
+		await sleepFn(2000);
 	}
-	warn(`写后回读未确认 stable = ${picked}（可能仍在传播，下一轮会重新核对）`);
+	emitWarn(`写后回读未确认 stable = ${picked}（可能仍在传播，下一轮会重新核对）`);
 	return 1;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-	main(process.argv.slice(2)).then(
+	runStableChannel(process.argv.slice(2)).then(
 		(code) => {
 			process.exitCode = code;
 		},

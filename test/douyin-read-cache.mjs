@@ -151,7 +151,9 @@ test('通道传递已验证身份及读取时间，换号后不沿用，目标�
     const st = { convId, identity: conversationIdentity(convId, ['100001']), readAt: 123 };
     const args = { c: {}, name: '测试联系人', key: 'test-cursor', st, sig: 'new', unread: true };
     await ch.readConversation(args);
-    assert.deepEqual(options[0], { expectConvId: convId, minCacheAt: 123 });
+    assert.equal(options[0].expectConvId, convId);
+    assert.equal(options[0].minCacheAt, 123);
+    assert.ok(options[0].deadlineMs > Date.now() + 40_000, '读路径必须把 60 秒读超时预算传给驱动（#364）');
     assert.equal(getKv(db, args.key, null), null);
     assert.match(ch.inbox.status().gaps[0].reason, /身份/);
     setKv(db, 'douyin.selfUid', '900009');

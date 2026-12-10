@@ -141,6 +141,14 @@ const SAMPLES = {
 	'masterQqUin': '10001',
 	// relay
 	'relay.allowList': ['qq:10001', 'bili:555'],
+	// behavior
+	'behavior.outFilter.extra': ['作为 AI', '综上所述'],
+	// 23 是引擎上限，用默认值 +1 会被夹回 23（代表值必须和默认值不同）
+	'behavior.diary.hour': 22,
+	// chatModels（选择值是提供方 / 模型 ID）
+	'chatModels.private': { provider: 'contract-p', model: 'contract-m' },
+	'chatModels.group': { provider: 'contract-p2', model: 'contract-m2' },
+	'chatModels.overrides': [{ channelId: 'group:123456789', provider: 'contract-p', model: 'contract-m' }],
 	// proactive
 	'proactive.activeHours': [9, 22],
 	'proactive.targets.masterCanonicalId': 'user:master2',
@@ -169,7 +177,7 @@ const KNOWN_FAILS = new Map([]);
 /**
  * 尚未接入本契约的顶层配置段 → 原因。**每一种都要有理由**，
  * 这样 schema 新增一个顶层段时这里会红，逼人决定「接入契约」还是「登记不覆盖」。
- * 已验证接进来的段：qq / masterQqUin / relay / proactive / embedding / retrieval / memory / memory.weeklyAuto。
+ * 已验证接进来的段：qq / masterQqUin / relay / proactive / embedding / retrieval / memory / memory.weeklyAuto / behavior / chatModels。
  */
 const UNCOVERED_ROOTS = new Map([
 	['dataDir', '建库之前就要读，不经 schema 生效；读回显见 /storage/state（服务态）'],
@@ -291,6 +299,22 @@ const SURFACES = [
 		read: '/memory/weekly/state',
 		body: (_relPath, value) => ({ enabled: value }),
 		readValue: (state) => state.enabled,
+	},
+	{
+		name: '习惯（/behavior/config → /behavior/state.config）',
+		roots: [['behavior']],
+		write: '/behavior/config',
+		read: '/behavior/state',
+		body: (relPath, value) => nest(relPath, value),
+		readValue: (state, relPath) => getPath(state.config, relPath),
+	},
+	{
+		name: '按聊天选模型（/chat-models/config → /behavior/state.chatModels.config）',
+		roots: [['chatModels']],
+		write: '/chat-models/config',
+		read: '/behavior/state',
+		body: (relPath, value) => nest(relPath, value),
+		readValue: (state, relPath) => getPath(state.chatModels.config, relPath),
 	},
 ];
 

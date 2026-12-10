@@ -124,4 +124,62 @@ const ok = (n) => console.log('✓', n);
 	ok('清空');
 }
 
+{
+	// ⑥ 启动步骤：每步一条，17 步不能被去重合并成一条（key 带步骤序号）
+	let now = 6_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	for (let i = 1; i <= 17; i++) { d.add(`startup-step:${i}`, { step: i, name: `第${i}步` }); now += 50; }
+	const steps = d.list().filter((e) => e.key.startsWith('startup-step'));
+	assert.equal(steps.length, 17, '17 个启动步骤要各留一条，不能被合并');
+	assert.equal(steps[0].detail.step, 17, '最新的启动步骤在前');
+	ok('17 个启动步骤不被合并');
+}
+
+{
+	// ⑦ list() 按最近时间倒序（不是插入顺序），首次时间与最近时间分开记
+	let now = 7_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	d.add('event-a', { n: 0 });
+	now += 1000;
+	d.add('event-b', { n: 0 });
+	now += 1000;
+	d.add('event-a', { n: 1 }); // 同事件 + 同实体：合并，最近时间被刷新
+	const list = d.list();
+	assert.deepEqual(list.map((e) => e.key), ['event-a', 'event-b'], 'list() 要按 at 倒序，而不是插入顺序');
+	assert.equal(list[0].count, 2, '合并后要记次数');
+	assert.ok(list[0].firstAt < list[0].at, '首次时间与最近时间要分开');
+	for (let i = 1; i < list.length; i++) assert.ok(list[i - 1].at >= list[i].at, '时间必须倒序');
+	ok('list() 按最近时间倒序，同时保留首次时间与次数');
+}
+
+{
+	// ⑧ 按「事件 + 实体」去重：同一事件发生在不同会话上，不能并成一条
+	let now = 8_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	d.add('session-overflow', { sessionId: 's1', channelId: 'c1' }, 'warn');
+	now += 100;
+	d.add('session-overflow', { sessionId: 's2', channelId: 'c2' }, 'warn');
+	assert.equal(d.list().length, 2, '不同会话的同名事件要各留一条');
+	ok('同事件不同实体不合并');
+}
+
+{
+	// ⑨ 会话新建不参与合并
+	let now = 9_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	d.add('session-create', { sessionId: 's1', channelId: 'c1' });
+	now += 100;
+	d.add('session-create', { sessionId: 's1', channelId: 'c1' });
+	assert.equal(d.list().length, 2, '会话新建要一条一条看，不能被合并');
+	ok('会话新建不被合并');
+}
+
+{
+	// ⑩ expected：预期内的降级按 info 显示，不占警告 / 错误计数
+	const d = new DiagLog({ db, now: () => 10_000_000 });
+	d.add('image-skip', { reason: 'no-service', expected: true }, 'warn');
+	assert.equal(d.list()[0].level, 'info', '标了 expected 的降级不该显示成警告');
+	ok('预期内降级标 expected 后按 info 显示');
+}
+
 console.log('diag-log ok');

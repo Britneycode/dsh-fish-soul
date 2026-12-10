@@ -179,6 +179,7 @@ function fakeGateway(inbox, entries) {
 		note: () => {},
 		log: () => {},
 		diag: { add: (key, detail, level) => entries.push({ key, detail, level }) },
+		modelSelection: () => ({ provider: 'prov', model: 'model-x' }),
 		sendReply: async () => true,
 	});
 }
@@ -199,6 +200,26 @@ test('这一轮没正常结束时，运行日志里能看出原因', () => {
 	assert.equal(e.detail.reasonKind, 'content_filter', '要记下结束原因');
 	assert.equal(e.detail.fromUs, true, '要记下这一轮是不是我们自己发的');
 	assert.deepEqual(e.detail.inboxIds, [row.id], '要记下是哪几条私信等着这次结算');
+});
+
+test('模型报错结束的一轮，运行日志要带错误码 / 消息 / 模型', () => {
+	reset();
+	box.record('stuck-diag-err', {}, [msg('g3')]);
+	const row = box.next();
+	box.start(row.id);
+	const entries = [];
+	const gw = fakeGateway(box, entries);
+
+	gw.onSessionEvent({ id: 's' }, { type: 'user/message', data: { message: { id: 'm3', source: { kind: SOURCE_DOUYIN, channelId: 'douyin:g', inboxIds: [row.id] } } } });
+	gw.onSessionEvent({ id: 's' }, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH_401', message: 'unauthorized', status: 401 } } } });
+
+	const e = entries.find((x) => x.key.startsWith('turn-end-failed'));
+	assert.ok(e, '模型报错结束也要留一条');
+	assert.equal(e.detail.code, 'AUTH_401', '要带模型侧错误码');
+	assert.equal(e.detail.error, 'unauthorized', '要带错误消息');
+	assert.equal(e.detail.status, 401, '要带 HTTP 状态码');
+	assert.equal(e.detail.model, 'model-x', '要带出错时用的模型');
+	assert.equal(e.level, 'error', '结束原因是 error 时按 error 显示');
 });
 
 test('正常回完的一轮不写运行日志（热路径别刷屏）', () => {

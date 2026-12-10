@@ -15,7 +15,7 @@ import { tmpHome } from './_tmp.mjs';
 
 process.env.DSH_HOME = tmpHome('diag-log-');
 const { openDatabase } = await import('../lib/db.js');
-const { DiagLog, describeEntry } = await import('../lib/diag-log.js');
+const { DiagLog, describeEntry, redactText } = await import('../lib/diag-log.js');
 
 const db = openDatabase();
 const ok = (n) => console.log('✓', n);
@@ -180,6 +180,40 @@ const ok = (n) => console.log('✓', n);
 	d.add('image-skip', { reason: 'no-service', expected: true }, 'warn');
 	assert.equal(d.list()[0].level, 'info', '标了 expected 的降级不该显示成警告');
 	ok('预期内降级标 expected 后按 info 显示');
+}
+
+{
+	// ⑪ 脱敏下沉：detail 里任何字符串（含嵌套 / 数组）进 list() 与终端前都要抹掉密钥
+	const logs = [];
+	const d = new DiagLog({ db, now: () => 11_000_000, log: (_level, msg) => logs.push(msg) });
+	d.add('some-new-event', {
+		error: 'sk-live-abcdefgh12345678 and Bearer pl41nbearerTOKEN888',
+		header: 'Authorization: Basic {{SECRET_b4s1c}}',
+		url: 'https://api.example.com/v1?key={{SECRET_u4lk3y}}&token={{SECRET_t0k3n}}',
+		list: ['sk-live-abcdefgh12345678'],
+		nested: { note: 'Authorization: Bearer {{SECRET_n3st3d}}' }
+	}, 'warn');
+	const text = JSON.stringify(d.list());
+	assert.equal(redactText('sk-live-abcdefgh12345678'), '[已隐去]', 'redactText 也能单独复用（llm.lastError 走同一份规则）');
+	for (const marker of ['musszket96767710', 'pl41nbearerTOKEN888', '{{SECRET_b4s1c}}', '{{SECRET_u4lk3y}}', '{{SECRET_t0k3n}}', '{{SECRET_n3st3d}}']) {
+		assert.ok(!text.includes(marker), `list() 里还有密钥原文：${marker}`);
+		assert.ok(!logs.join('\n').includes(marker), `终端输出里还有密钥原文：${marker}`);
+	}
+	ok('detail 里的密钥在 list() 与终端都被抹掉（含嵌套与数组）');
+}
+
+{
+	// ⑫ lastKeyAt 只服务窗口内去重：条目被淘汰后 map 也要跟着收缩，不能只增不减
+	let now = 12_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	for (let i = 0; i < 250; i++) { d.add(`unique-event-${i}`, { n: i }); now += 1000; }
+	assert.equal(d.list(999).length, 200, '条目仍只留 200 条');
+	assert.ok(d.lastKeyAt.size <= 200, `淘汰条目后 lastKeyAt 要有界，实际 ${d.lastKeyAt.size}`);
+	// 早已滑出窗口的 key 必须按新条目计，而不是被一条看不见的旧记录合并
+	d.add('unique-event-0', { n: 0 });
+	assert.equal(d.list(999).length, 200, '滑出窗口的旧 key 重新出现时要按新条目算');
+	assert.ok(d.lastKeyAt.size <= 200, 'Map 仍然有界');
+	ok('lastKeyAt 随条目淘汰收缩（有界）');
 }
 
 console.log('diag-log ok');

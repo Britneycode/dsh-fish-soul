@@ -19,6 +19,19 @@ const db = openDatabase();
 const ok = (n) => console.log('✓', n);
 
 const CONFIG = { models: { vision: { provider: 'prov', model: 'vis-model' } } };
+// 四类密钥各来一份：厂商 key、裸 Bearer、Authorization 头（Basic）、URL 查询参数。
+// 三段文案共同注入 llm-failed / turn-end-failed / image-describe-failed 三条路径。
+const LEAK_TEXT = [
+	'sk-live-abcdefgh12345678',
+	'Bearer pl41nbearerTOKEN888',
+	'Authorization: Basic {{SECRET_b4s1c}}',
+	'https://api.example.com/v1?key={{SECRET_u4lk3y}}&token={{SECRET_t0k3n}}'
+].join(' | ');
+const LEAK_MARKERS = ['musszket96767710', 'pl41nbearerTOKEN888', '{{SECRET_b4s1c}}', '{{SECRET_u4lk3y}}', '{{SECRET_t0k3n}}'];
+/** 面板（list）与终端输出都过一遍：任何一处出现原文就算泄了。 */
+function assertNoLeaks(text, where) {
+	for (const marker of LEAK_MARKERS) assert.ok(!String(text).includes(marker), `${where} 里还有密钥原文：${marker}`);
+}
 const ctx = (stream) => ({
 	get: (name) => name === 'llm'
 		? { listProviders: () => [{ id: 'prov', name: 'prov' }], listModels: async () => [{ id: 'vis-model', name: 'vis-model' }], stream }
@@ -108,6 +121,23 @@ function failingStream(message) {
 	assert.equal(rows[0].count, 3, '合并后要记下次数');
 	assert.ok(rows[0].firstAt < rows[0].at, '首次时间与最近时间要分开记');
 	ok('重复报错合并成一条，带首次时间与次数');
+}
+
+{
+	// ④ 错误文案里带密钥：llm-failed 这条路的面板与宿主终端都只能看到占位
+	let now = 4_000_000;
+	const logs = [];
+	const diag = new DiagLog({ db, now: () => now, log: (_level, msg) => logs.push(msg) });
+	const router = new LlmRouter({ ctx: ctx(failingStream(`unauthorized: ${LEAK_TEXT}`)), db, getConfig: () => CONFIG, now: () => now, diag });
+	await router.call('hi', { feature: 'vision' });
+
+	const e = diag.list().find((x) => x.key === 'llm-failed');
+	assert.ok(e, '401 之后运行日志里要有一条 llm-failed');
+	assertNoLeaks(JSON.stringify(e), 'llm-failed 的 list()');
+	assertNoLeaks(router.lastError, 'router.lastError');
+	assertNoLeaks(logs.join('\n'), '宿主终端输出');
+	assert.match(e.detail.error, /已隐去/, '要能看出这里是脱敏过的，而不是被整段吞掉');
+	ok('llm-failed：四类密钥在面板与终端都不出现原文');
 }
 
 console.log('llm-diag-error ok');

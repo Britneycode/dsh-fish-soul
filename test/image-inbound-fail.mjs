@@ -73,6 +73,54 @@ test('inline 图超限也落 diag（too-large）', async () => {
 	assert.equal(hit.at(-1).detail.reason, 'too-large');
 });
 
+const visionReturning = (code) => async (_prompt, _images, { onFailure } = {}) => { onFailure?.(code); return null; };
+/** 每个场景各用一份新鲜 DiagLog：同 key 同实体会被窗口合并，复用会互相覆盖。 */
+const attempt = async (vision) => {
+	const logs = [];
+	const diag = new DiagLog({ db, log: (_level, msg) => logs.push(msg) });
+	const g = gateway(diag);
+	g.vision = vision;
+	await g.describeInboundImage({ data: 'AAAA', mediaType: 'image/png' }, false);
+	return { diag, logs, e: diag.entries.at(-1) };
+};
+
+test('识图失败：只有超时 / 空描述算预期内降级', async () => {
+	for (const [code, wantCode] of [['timeout', 'timeout'], ['no_response', 'empty_response']]) {
+		const { e, logs } = await attempt(visionReturning(code));
+		assert.equal(e.key, 'image-describe-failed');
+		assert.equal(e.detail.code, wantCode, `${code} 要归到 ${wantCode}`);
+		assert.equal(e.detail.expected, true, '超时 / 空描述是预期内降级');
+		assert.equal(e.level, 'info', '预期内降级按 info 显示，不占警告计数');
+		assert.equal(logs.length, 0, '预期内降级不该打到宿主终端');
+	}
+});
+
+test('识图失败：401 / 鉴权 / 模型没配仍按警告提醒', async () => {
+	for (const code of ['AUTH_401', 'unauthorized', 'model_unavailable']) {
+		const { e, logs } = await attempt(visionReturning(code));
+		assert.equal(e.detail.code, code);
+		assert.equal(e.detail.expected, undefined, `${code} 不能被标成预期内`);
+		assert.equal(e.level, 'warn', `${code} 要按警告显示`);
+		assert.equal(logs.length, 1, `${code} 要打到宿主终端`);
+	}
+});
+
+test('识图抛错：401 是 warn，超时才是 info；文案里的密钥不落日志', async () => {
+	const leak = 'sk-live-abcdefgh12345678 | Bearer pl41nbearerTOKEN888 | Authorization: Basic {{SECRET_b4s1c}} | https://api.example.com/v1?key={{SECRET_u4lk3y}}&token={{SECRET_t0k3n}}';
+	const thrown = await attempt(() => { throw Object.assign(new Error(leak), { status: 401 }); });
+	assert.equal(thrown.e.detail.code, 'http_401', '带状态码的抛错要能看出是 401');
+	assert.equal(thrown.e.level, 'warn', '401 仍然要警告');
+	const markers = ['musszket96767710', 'pl41nbearerTOKEN888', '{{SECRET_b4s1c}}', '{{SECRET_u4lk3y}}', '{{SECRET_t0k3n}}'];
+	for (const marker of markers) {
+		assert.ok(!JSON.stringify(thrown.diag.list()).includes(marker), `list() 里还有密钥原文：${marker}`);
+		assert.ok(!thrown.logs.join('\n').includes(marker), `终端输出里还有密钥原文：${marker}`);
+	}
+
+	const timedOut = await attempt(() => { throw Object.assign(new Error('timeout'), { code: 'timeout' }); });
+	assert.equal(timedOut.e.detail.code, 'timeout');
+	assert.equal(timedOut.e.level, 'info', '超时抛错也是预期内降级');
+});
+
 test('宿主没有 attachments 服务：图丢之前也落 diag（以前只有一行不落盘的 warn）', async () => {
 	const diag = new DiagLog({ db, log: () => {} });
 	const g = gateway(diag);

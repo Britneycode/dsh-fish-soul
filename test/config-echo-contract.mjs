@@ -164,9 +164,7 @@ const COVERED_ELSEWHERE = new Map([
 ]);
 
 /** 已知失败：当前确实写不进去的键。修好后这里会红，提醒删除。 */
-const KNOWN_FAILS = new Map([
-	['proactive.shareVideos', 'POST /life/proactive-config 整段 proactive 重建时不带 shareVideos，也不读它 ⇒ 200 但静默忽略（当前面板没有这个输入框，但接口契约上就是静默丢弃）'],
-]);
+const KNOWN_FAILS = new Map([]);
 
 /**
  * 尚未接入本契约的顶层配置段 → 原因。**每一种都要有理由**，

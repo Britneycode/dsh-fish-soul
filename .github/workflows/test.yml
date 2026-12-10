@@ -72,6 +72,11 @@ jobs:
           node test/check-commit-author-wire.mjs
           node test/check-docs-version-refs-rule.mjs
           node test/check-docs-version-refs-wire.mjs
+          # 测试完整性 / 套件数漂移（2026-12-10）：都只看 diff 与本机文档，纯文档 PR 也跑。
+          # runbook 在 .gitignore 里 ⇒ CI 上 check-suite-count 自己跳过；判据由 test 链里的 -rule 用例守着。
+          # check-test-integrity 默认 warn（只打日志不拦）；误报率复核后要收紧就加 --strict。
+          node test/check-suite-count.mjs
+          node test/check-test-integrity.mjs --base "$AUTHOR_BASE"
           # docs/_stats.md 是生成的：改了套件数／文件数却没重新生成，这里会红。
           # 纯文档 PR 也查 —— 手改 _stats.md 正是这步要拦的。
           node scripts/gen-docs-stats.mjs --check

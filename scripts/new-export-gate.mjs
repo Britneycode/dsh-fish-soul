@@ -9,15 +9,17 @@
  *   （#170 表情兜底 / #219 兴趣词 / #252③ 分层权重 / #269 分条预算 / relaySenderId / PR3 routeOf），
  *   每次都全量绿着进了 main。
  *
- * 判据（**只认可机械判定的形状，宁可漏报也不误伤**）：
- *   · 从 PR diff 里**新增**的 `export function|class|const` 名字（只看 `+` 行）⇒ 必须有一条
- *     `test/*.mjs` 的改动里提到这个名字；
+ * 判据（**只认可机械判定的形状**）：
+ *   · 从 PR diff 里**新增**的 `export function|class|const` 名字（只看 `+` 行）⇒ 必须在整个
+ *     `test/` 里有真实调用；
+ *   · 「提到」只能算**调用形状**：`name(` / `import { name }` / `new name(` / `extends name`；
+ *   · 先抹字符串字面量、再剥注释 —— `// 提到 foo()` 或 `'foo()'` 都不算用；
+ *   · `export { x } from`（再导出）与测试里同名的本地定义（`function x()`、方法简写）也不算用；
  *   · 纯改注释 / 改实现 / 重命名 / 内部函数 / 新增测试 / 只改文档 ⇒ 一律不拦。
  *
- * 为什么先做 warn（默认退出码 0）：
- *   「新增导出」不等于「新增逻辑」—— 有人会先把内部函数提成导出以便测试，
- *   那类形状会被误判一次。按主人要求先跑一段量化误报，再决定是否转成硬闸。
- *   `--strict` 时才 exit 1。
+ * 为什么默认仍是 warn（退出码 0）：
+ *   本地手跑要能先看效果；CI 的 test.yml 已经带 `--strict`（2026-12-06 起），
+ *   只有确实「新增导出但接线零覆盖」时才 exit 1。
  *
  * 用法：
  *   node scripts/new-export-gate.mjs --base <sha> --head HEAD          # warn 形态（默认）
@@ -35,6 +37,8 @@ import { pathToFileURL } from 'node:url';
  * `export const HABITS = '…（不带点）…'` 里的全角括号、`'…/…'` 里的斜杠，
  * 都曾把「像箭头函数」的启发式骗过去。抹掉内容后只剩结构，判据才稳。
  *
+ * 判「有没有被调用」时同样要先用它：`'foo()'` 只是一段文本，不是调用。
+ *
  * 只处理单/双引号与反引号里的内容，不追求完整的 JS 词法 —— 够用且零依赖。
  * @param {string} line
  * @returns {string}
@@ -46,16 +50,6 @@ export function maskStrings(line) {
 	);
 }
 
-/**
- * 从 diff 里抽出「新增的导出名」。
- *
- * 只认 `export function|class|const|let|async function` 这几种**直接导出**形状；
- * `export { a, b }` 列表与 `export * from` 不认 —— 它们是重组已有的东西，
- * 数量大、噪音高，且真正的死代码是「新写的逻辑没人用」。
- *
- * @param {string} diff 统一的 diff 文本（git diff / gh pr diff）
- * @returns {Array<{ file: string, name: string, line: string }>}
- */
 /**
  * 一条声明是不是「有逻辑的代码」（决定要不要要求测试）。
  *
@@ -182,23 +176,25 @@ export function changedTestText(diff) {
 }
 
 /**
- * 判定：哪些新增导出没有任何测试提到。
+ * 判定：哪些新增导出没有任何测试用到。
  *
- * 🔴 **判据必须是「PR 结束时整个 test/ 里有没有提到」，不是「本次 diff 里的测试有没有提到」**。
+ * 🔴 **判据必须是「PR 结束时整个 test/ 里有没有用到」，不是「本次 diff 里的测试有没有用到」**。
  *   第一版写的是后者，回放最近 60 个提交：23 个含新增导出，**23 个全 warn —— 误报 100%**。
  *   原因很具体：`df287ee` 明明在 `test/bili-playback.mjs` 里为 `readDevToolsRecord` 写了断言，
  *   但那条测试是在**合并前**的某个提交里加的，本次 diff 里看不到它。
  *   ⇒ 用「diff 里改过哪些 test 文件」当覆盖证据，等于要求「同一个提交里既加代码又加测试」，
  *     这只是本项目的一个习惯，不是契约。真实契约是「最终仓库里有测试覆盖它」。
  *
+ * 覆盖证据只认**调用形状**（见 hasUsage）：注释、字符串、再导出、同名定义都不算。
+ *
  * @param {string} diff
  * @param {(file: string) => string} readTest  读某个 test 文件（默认读工作区）
  * @param {string[]} testFiles  仓库里全部 test/*.mjs
- * @returns {{ added: object[], uncovered: object[], touchedTests: string[] }}
+ * @returns {{ added: object[], uncovered: object[], weaklyCovered: string[], touchedTests: string[] }}
  */
 export function decide(diff, { readTest, testFiles } = {}) {
 	const added = addedExports(diff);
-	if (added.length === 0) return { added, uncovered: [], touchedTests: [] };
+	if (added.length === 0) return { added, uncovered: [], weaklyCovered: [], touchedTests: [] };
 	if (typeof readTest !== 'function' || !Array.isArray(testFiles)) {
 		throw new Error('decide 需要 { readTest, testFiles } —— 覆盖判据要读整个 test/，不能只看 diff');
 	}
@@ -209,57 +205,73 @@ export function decide(diff, { readTest, testFiles } = {}) {
 		// 反过来若因此判成「有测试」才是危险的，所以这里不用 catch 兜内容。
 		try { corpus += `\n${readTest(f)}`; } catch { /* 读不到就当没有 */ }
 	}
-	// 三档（从强到弱）：
-	//   · hasUsage        —— 剥注释后在代码里被调用/import ⇒ 算覆盖
-	//   · 仅在原始文本里出现 —— 只在注释或字符串里提到 ⇒ **弱覆盖**：不拦，但单列出来
-	//   · 完全没出现        —— 未覆盖
-	const rawHas = (name) => new RegExp(`(?:^|[^\\w$])${String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`, 'm').test(corpus);
-	const uncovered = added.filter((e) => !hasUsage(corpus, e.name) && !rawHas(e.name));
-	const weak = added.filter((e) => !hasUsage(corpus, e.name) && rawHas(e.name)).map((e) => e.name);
+	const used = new Map(added.map((e) => [e.name, hasUsage(corpus, e.name)]));
+	const uncovered = added.filter((e) => !used.get(e.name));
+	// weaklyCovered 只用于说明「为什么被判成没用到」：名字在注释/字符串里出现过，但不是调用。
+	// 它仍然算「未覆盖」—— 注释里提一嘴不能让接线测试凭空成立。
+	const weaklyCovered = uncovered.filter((e) => rawMention(corpus, e.name)).map((e) => e.name);
 	const touched = changedTestText(diff).map((t) => t.file);
-	return { added, uncovered, weaklyCovered: weak, touchedTests: touched };
+	return { added, uncovered, weaklyCovered, touchedTests: touched };
 }
 
 /**
- * 去掉行注释与块注释（保留字符串内容 —— 判「有没有被调用」时字符串里的假调用也该忽略，
- * 但那是 maskStrings 的活；这里只处理注释）。
+ * 去掉行注释与块注释。
  *
  * 为什么需要：`// 这里提到 thick() 但没调用` 会让调用形状正则命中 ⇒
  * 「只在注释里提到」被当成「真的用了」—— 本闸门最该抓的假阴性之一。
+ *
+ * 调用方必须**先 maskStrings** 再调它：否则字符串里的 `http://…` 会被当成行注释，
+ * 把同一行后面的真实调用一起吃掉。
  * @param {string} src
  * @returns {string}
  */
 export function stripComments(src) {
 	return String(src ?? '')
 		.replace(/\/\*[\s\S]*?\*\//g, ' ')
-		.replace(/^[ \t]*\/\/.*$/gm, ' ');
+		.replace(/\/\/.*$/gm, ' ');
+}
+
+/** 名字在原文里出现过（含注释/字符串），用于给「弱覆盖」贴标签。 */
+function rawMention(corpus, name) {
+	const safe = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return new RegExp(`(?:^|[^\\w$])${safe}(?![\\w$])`, 'm').test(corpus);
 }
 
 /**
- * 判定某个名字在测试语料里是否「被用到」。
+ * 判定某个名字在测试语料里是否真的被「用到」。
  *
  * 🔴 **不能只判 `\bname\b`**（第一版就是）。审查实跑：`add` / `get` / `run` / `parse` / `send` / `push`
  *    这类常见词在本仓 test/ 里分别出现在 58~174 个文件中 ⇒ 任何叫这些名字的新导出
  *    **必然被判成「有测试」**，无论实际有没有。而「接线零覆盖」最常发生的就是
  *    `getX` / `parseY` / `runZ` 这类小工具函数 —— 恰好是必然漏判的那一类。
  *
- * 判据：出现 `name(`（调用）或 `import` 行里出现该名字，才算「被用到」；
+ * 判据：出现 `name(`（调用）或 import 行里出现该名字，才算「被用到」；
  *    只有裸标识符出现（比如局部变量同名）不算。
+ *
+ * 另外三类**看着像、其实不是**的命中也要排除（否则等于给闸门开后门）：
+ *   · `function name(` / 方法简写 `name(...) {` —— 测试自己定义的同名函数，不是调用；
+ *   · `export { name } from './x.js'` —— 再导出，没人执行它；
+ *   · `'name()'` —— 字符串字面量里的文本（maskStrings 抹掉）。
  * @param {string} corpus
  * @param {string} name
  * @returns {boolean}
  */
 export function hasUsage(corpus, name) {
-	// ⚠️ **必须先剥注释**：`// 这里提到 thick() 但没调用` 会让下面的调用形状正则命中，
-	//    于是「只在注释里提到」被当成「真的用了」—— 这正是本闸门最该抓的假阴性。
-	//    测试 ⑨ 钉着这一条（第一版没剥，实测漏）。
-	const text = stripComments(String(corpus ?? ''));
+	// 顺序很重要：先抹字符串（保留引号与 import/from 结构），再剥注释。
+	// 反过来的话 `'http://x'` 里的 `//` 会被当注释，吃掉整行。
+	const text = stripComments(maskStrings(String(corpus ?? '')));
 	const safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	// ① 作为函数/方法被调用：`name(` / `name (` / `obj.name(`
-	if (new RegExp(`(?:^|[^\\w$])${safe}\\s*\\(`, 'm').test(text)) return true;
+	//    先剔除自身的定义形状，避免「测试里定义了一个同名函数」被当成调用。
+	const noDef = text
+		.replace(new RegExp(`\\b(?:function|class)\\s+${safe}\\b`, 'g'), ' ')
+		.replace(new RegExp(`(?:^|[^\\w$])${safe}\\s*\\([^)]*\\)\\s*\\{`, 'gm'), ' ');
+	if (new RegExp(`(?:^|[^\\w$])${safe}\\s*\\(`, 'm').test(noDef)) return true;
 	// ② 作为 import 绑定出现：`import { name }` / `import { x as name }`
-	//    （跨行 import 也要认，所以用 [\s\S] 而不是 .）
-	if (new RegExp(`\\{[^}]*\\b${safe}\\b[^}]*\\}\\s*from`, 's').test(text)) return true;
+	//    （跨行 import 也要认，所以用 [\s\S] 而不是 .）。
+	//    `export { … } from` 是再导出 —— 排除掉再判，否则测试只要转手一次就算「已覆盖」。
+	const noReExport = text.replace(/\bexport\s*\{[^}]*\}\s*from\b/g, ' ');
+	if (new RegExp(`\\{[^}]*\\b${safe}\\b[^}]*\\}\\s*from`, 's').test(noReExport)) return true;
 	// ③ 作为 class 被 extends / new 使用
 	if (new RegExp(`(?:new\\s+|extends\\s+)${safe}\\b`).test(text)) return true;
 	return false;
@@ -328,7 +340,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 	}
 	const weakLine = weaklyCovered.length > 0
 		? `
-（另有 ${weaklyCovered.length} 个只在注释/字符串里出现过，未计入覆盖：${weaklyCovered.join(', ')}）`
+（其中 ${weaklyCovered.length} 个只在注释/字符串里出现过、没有真实调用：${weaklyCovered.join(', ')}）`
 		: '';
 	if (uncovered.length === 0) {
 		console.log(`✓ 新增 ${added.length} 个导出，都已在 test/ 里有真实调用${touchedTests.length > 0 ? `（本次改动到的测试：${touchedTests.join(', ')}）` : ''}${weakLine}`);
@@ -338,12 +350,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 	const why = '为什么该有测试：本仓历史上「函数写好了但没接线」至少 6 次，每次都全量绿着进了 main。';
 	const how = '应该怎么改：给这些新导出补一条断言（或在既有套件里加一组），证明它被真正调用、结果有差异。';
 	const body = [
-		`${strict ? '✗' : '⚠️'} 新增了 ${uncovered.length}/${added.length} 个导出，但本次 diff 的 test/*.mjs 里没提到它们：`,
+		`${strict ? '✗' : '⚠️'} 新增了 ${uncovered.length}/${added.length} 个导出，但 test/ 里没有真实调用它们：`,
 		...uncovered.map((u) => `  ${u.file} :: ${u.name}  「${u.line}」`),
 		'',
 		why,
 		how,
-		strict ? '' : '（当前是 warn 形态：只提示不拦。验完误报后会转硬闸。）'
+		strict ? '' : '（当前是 warn 形态：只提示不拦；CI 用的是 --strict。）'
 	].filter(Boolean).join('\n');
 
 	if (strict) {

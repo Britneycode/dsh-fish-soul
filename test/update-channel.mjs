@@ -1,8 +1,8 @@
-// 更新渠道（stable / preview）：查哪个 npm dist-tag、换渠道后旧缓存作废、stable 还没拍板时的正常态。
+// 更新渠道（stable / preview）：查哪个 npm dist-tag、换渠道后旧缓存作废、stable 还没推进时的正常态。
 //
 // 渠道语义：
 //   preview —— 跟现在完全一样：查 registry.npmjs.org/dsh-fish-soul/latest（每次发版自动前进）。
-//   stable  —— 查 registry.npmjs.org/dsh-fish-soul/stable（主人手动 `npm dist-tag add` 拍板）。
+//   stable  —— 查 registry.npmjs.org/dsh-fish-soul/stable（定时任务按观察期自动 `npm dist-tag add` 推进）。
 //              这个 dist-tag 可能压根不存在 ⇒ 那是「还没有稳定版」，不是检查失败。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -68,7 +68,7 @@ function fakeFetch({ stable = '0.12.0', latest = '0.13.0', stableStatus = 200, l
 	const s = await up.check();
 	assert.equal(s.latest, null);
 	assert.equal(s.hasUpdate, false);
-	assert.equal(s.error, '', 'stable 还没有拍板时不该报错');
+	assert.equal(s.error, '', 'stable 还没有推进时不该报错');
 	assert.equal(s.noStable, true, '要能分辨「还没有稳定版」和「没查成」');
 	assert.equal(s.command, '');
 	assert.ok(!urls.some((u) => u.includes('api.github.com')), '没有稳定版时不必去问 GitHub（GitHub 的 latest release 是刚发的那版，不是稳定版）');

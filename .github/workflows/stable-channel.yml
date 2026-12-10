@@ -1,0 +1,37 @@
+# 定时推进 npm stable：发布满观察期、证据齐全才动；查询失败原地不动。
+# stable 是独立指针：只挪 dist-tag，不重发包、不改 Release。
+name: stable-channel
+on:
+  schedule:
+    - cron: '0 0 * * *' # 每天 UTC 00:00 检查一次
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '只考虑这个版本（留空 = 自动选最新合格版）'
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  advance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 推进 stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          if [ -n "$VERSION_INPUT" ]; then
+            node scripts/stable-channel.mjs --version "$VERSION_INPUT"
+          else
+            node scripts/stable-channel.mjs
+          fi

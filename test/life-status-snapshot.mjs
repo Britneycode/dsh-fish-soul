@@ -33,9 +33,10 @@ db.prepare('INSERT INTO day (date, character_id, plan_json, proactive_count, gen
 	.run(DATE, 'feiyu', JSON.stringify(PLAN), NOW);
 setKv(db, 'mood.user:master', { label: '开心', reason: '被夸了', intensity: 2, at: NOW });
 
+let scheduleEnabled = true;
 const life = new LifeEngine({
 	db, clock,
-	getConfig: () => ({ proactive: { scheduleEnabled: true } }),
+	getConfig: () => ({ proactive: { scheduleEnabled } }),
 	callLlm: async () => '{}', deliver: async () => true, log: () => {}
 });
 
@@ -61,6 +62,16 @@ const life = new LifeEngine({
 	assert.equal(early.next.activity, '写代码', '接下来应该是 08:30 开始的那段');
 	parts = { dateStr: DATE, hour: 10, minute: 0 };
 	life.captureStatus('digest'); // 恢复成 10:00 的快照给下面接口用
+}
+
+// ②' 日程开关关掉：current 和 next 都必须为空（不能出现「未排期 + 接下来」自相矛盾）
+{
+	scheduleEnabled = false;
+	const off = life.captureStatus('digest');
+	assert.equal(off.current, null, '开关关掉时没有当前时段');
+	assert.equal(off.next, null, '开关关掉时也不能从 plan 里取下一段');
+	scheduleEnabled = true;
+	life.captureStatus('digest');
 }
 
 // ③ 只读接口：/life/state 直接回快照，不在路由里重算
@@ -134,6 +145,16 @@ const life = new LifeEngine({
 	const dreamSnap = getKv(db, 'status.snapshot', null);
 	assert.equal(dreamSnap.source, 'dream', 'Dream 完成后要刷新快照');
 	assert.equal(dreamSnap.current.activity, '写代码');
+}
+
+// ⑤' Dream 失败：模型返回 null 时快照保持原样
+{
+	setKv(db, 'status.snapshot', { source: 'sentinel-dream', updatedAt: 1 });
+	const orig = life.callLlm;
+	life.callLlm = async () => null;
+	await life.runDream('user:master');
+	life.callLlm = orig;
+	assert.equal(getKv(db, 'status.snapshot', null).source, 'sentinel-dream', 'Dream 失败不应刷新快照');
 }
 
 // ⑥ index.js 的接线存在（防止「模块写好了但没接上」）

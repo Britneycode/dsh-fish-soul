@@ -28,7 +28,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION_INPUT: ${{ inputs.version }}
+          VERSION_INPUT: ${{ github.event.inputs.version }}
         run: |
           if [ -n "$VERSION_INPUT" ]; then
             node scripts/stable-channel.mjs --version "$VERSION_INPUT"

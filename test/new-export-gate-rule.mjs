@@ -54,6 +54,19 @@ const mkDiff = (...lines) => lines.join('\n');
 	console.log('✓ ② maskStrings 抹内容、留引号');
 }
 
+// ②b 落单的引号只影响本行：不能因为某个文件里的撇号 / 反引号把后面整段语料
+//    （甚至别的文件）当成字符串抹掉 —— 那会让「新增导出必须有测试」误报。
+{
+	const src = ["// 别写成 don't", "const a = 'x';", 'newThing();'].join('\n');
+	const masked = maskStrings(src);
+	assert.ok(!masked.includes("'x'"), '②b 同一行的字符串仍然要抹掉');
+	assert.ok(masked.includes('newThing()'), '②b 注释里落单的撇号不能吞掉后面整行/整段');
+
+	const stray = maskStrings('// 落单反引号 `\nnewThing();');
+	assert.ok(stray.includes('newThing()'), '②b 落单的反引号也不能跨行抹掉后面的代码');
+	console.log('✓ ②b 落单引号只影响本行（不会跨文件吞语料）');
+}
+
 // ③ 覆盖判据必须看「整个 test/」，不是「本次 diff 改过的测试」（坑①）
 {
 	const diff = mkDiff(

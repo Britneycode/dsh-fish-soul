@@ -44,8 +44,13 @@ import { pathToFileURL } from 'node:url';
  * @returns {string}
  */
 export function maskStrings(line) {
+	// 一律按行配对：跨行模板字符串只抹第一行，但**不会**因为某个文件里落单的
+	// 引号 / 反引号把后面整段语料（甚至别的文件）当成字符串抹掉 —— 那会让
+	// 「新增导出必须有测试」的闸门误报（2026-12-10 实测：smoke.mjs 里一个落单
+	// 反引号把 test/stable-channel.mjs 整份吞掉）。宁可少数多行模板内容没抹，
+	// 也不能让一个撇号毁掉后面所有文件的判据。
 	return String(line ?? '').replace(
-		/(['"`])(?:\\.|(?!\1)[^\\])*\1/g,
+		/(['"`])(?:\\.|(?!\1)[^\\\n])*\1/g,
 		(m) => m[0] + ' '.repeat(Math.max(0, m.length - 2)) + m[0]
 	);
 }

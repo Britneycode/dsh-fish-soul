@@ -48,6 +48,10 @@ export const SCHEMA_UI_ALLOWLIST = new Map([
 	// 桌面宠物互通令牌（v0.19.30，#262）：设置页「模型与工具 → 桌面宠物互通令牌」已提供生成/重新生成/撤销入口，
 	// 但明文只在生成当次展示一次，走 POST /desktop/pet-token 与 /models/state 的 desktopPet 掩码字段，不经普通 schema 表单读写。
 	['fishSoul.tools.desktopPetToken', '设置页「模型与工具 → 桌面宠物互通令牌」已提供生成/重新生成/撤销入口；走 /desktop/pet-token 专用路由而非普通 schema 表单'],
+	// 按聊天选模型（2026-12-10）：`overrides` 是「单个聊天 → 模型」的内部存储数组。
+	// 设置页（习惯 → 聊天用哪个模型）按 `channelId + selection` 逐行 POST /chat-models/config，
+	// 没有可直接编辑这个数组的入口 —— 它是后端落盘形状，不是表单字段。
+	['fishSoul.chatModels.overrides', '设置页按单个聊天（channelId + selection）逐行写；overrides 只是后端存储数组，没有可编辑入口'],
 ]);
 
 /**

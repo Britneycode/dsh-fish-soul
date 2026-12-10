@@ -17,8 +17,10 @@ import { rememberEmojiNames, lookupEmojiName, emojiNameCount } from '../lib/chan
 const ok = (m) => console.log(`✓ ${m}`);
 const dir = mkdtempSync(join(tmpdir(), 'emoji-store-'));
 const dbPath = join(dir, 'soul.db');
+let db1;
+let db2;
 try {
-  const db1 = new DatabaseSync(dbPath);
+  db1 = new DatabaseSync(dbPath);
   db1.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)');
 
   // 启动：空库读回空表，不报错
@@ -44,9 +46,10 @@ try {
   ok('② 去重生效');
 
   db1.close();
+  db1 = undefined;
 
   // 新实例（模拟进程重启）从同一个库读回
-  const db2 = new DatabaseSync(dbPath);
+  db2 = new DatabaseSync(dbPath);
   assert.deepEqual(readEmojiNames(db2), [{ key: '/obj/im-resource/a.png', name: '比心' }], '新实例要读得回');
   bindDouyinEmojiStore(db2); // 清空内存表后重新载入
   assert.equal(emojiNameCount(), 1, '重新绑定后进程内表应恢复');
@@ -59,8 +62,13 @@ try {
   assert.equal(readEmojiNames(db2).find((e) => e.key === '/obj/im-resource/a.png')?.name, '比心', '旧名字不能被覆盖');
   ok('② 重启后增量写、旧名字保留');
   db2.close();
+  db2 = undefined;
 } finally {
-  rmSync(dir, { recursive: true, force: true });
+  // 断言失败时也要先关库再删目录：Windows 上被占用的文件 rmSync 会 EPERM，
+  // 那样真正的断言错误会被清理异常盖掉（红验证时踩过）。
+  try { db1?.close(); } catch { /* 已关或没打开 */ }
+  try { db2?.close(); } catch { /* 已关或没打开 */ }
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* 删不掉不影响测试结论 */ }
 }
 
 // 宿主启动时真的绑定了存储（直接 import 剪不断，用源码级接线检查）

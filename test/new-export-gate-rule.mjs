@@ -120,6 +120,11 @@ const mkDiff = (...lines) => lines.join('\n');
 	assert.equal(hasUsage("import {\n  add\n} from './x.js';", 'add'), true, '⑦跨行 import 也算');
 	assert.equal(hasUsage('new Foo();', 'Foo'), true, '⑦new 算用到');
 	assert.equal(hasUsage('class A extends Foo {}', 'Foo'), true, '⑦extends 算用到');
+	// get / run 与 add 同类：裸出现不算，调用/导入才算。
+	assert.equal(hasUsage('const get = 1; get;', 'get'), false, '⑦get 只作变量名不算');
+	assert.equal(hasUsage('get();', 'get'), true, '⑦get 被调用算');
+	assert.equal(hasUsage("import { run } from './x.js';", 'run'), true, '⑦run 作为 import 绑定算');
+	assert.equal(hasUsage('const run = 1; run;', 'run'), false, '⑦run 只作变量名不算');
 	assert.equal(hasUsage('', 'add'), false, '⑦空语料不算');
 
 	// ⚠️ 光测 hasUsage **不够**（红验证抓到的）：把 decide 里的判据退回裸 \bname\b 时，
@@ -141,18 +146,41 @@ const mkDiff = (...lines) => lines.join('\n');
 	console.log('✓ ⑧ 跨行/包装器/class 表达式都不再漏判');
 }
 
-// ⑨ decide 要透出弱覆盖（只在注释里提到），但不拦
+// ⑨ b：只被注释提到 ⇒ 必须报（`// 提到 thick()` 不是调用）
 {
 	const diff = mkDiff('+++ b/lib/foo.js', '+export function thick() {}');
 	const r = decide(diff, { readTest: () => "// 这里提到 thick() 但没调用\n", testFiles: ["test/a.mjs"] });
-	// 只在注释里提到 ⇒ **弱覆盖**：不算「未覆盖」（不拦，避免误报），但必须单列出来，
-	// 让人看得到「它其实没被真的调用过」。完全没出现才算未覆盖（见下面 ⑨b）。
-	assert.deepEqual(r.uncovered.map((u) => u.name), [], '⑨注释里提到不拦（避免误报）');
-	assert.deepEqual(r.weaklyCovered, ['thick'], '⑨但要透出「弱覆盖」让人能看到假阴性');
+	// 注释里提到一嘴不能让接线测试凭空成立 ⇒ 计入 uncovered；weaklyCovered 只是说明原因。
+	assert.deepEqual(r.uncovered.map((u) => u.name), ['thick'], '⑨注释里提到必须报（不是真实调用）');
+	assert.deepEqual(r.weaklyCovered, ['thick'], '⑨同时标成弱覆盖，说明「只在注释/字符串里出现过」');
 
 	const r2 = decide(diff, { readTest: () => 'nothing here\n', testFiles: ["test/a.mjs"] });
-	assert.deepEqual(r2.uncovered.map((u) => u.name), ['thick'], '⑨b 完全没出现才算未覆盖');
-	console.log('✓ ⑨ 弱覆盖单列（不拦），完全没出现才拦');
+	assert.deepEqual(r2.uncovered.map((u) => u.name), ['thick'], '⑨b 完全没出现也必须报');
+	assert.deepEqual(r2.weaklyCovered, [], '⑨b 完全没出现不算弱覆盖');
+	console.log('✓ ⑨ 只在注释里提到也报；弱覆盖仅作说明');
+}
+
+// ⑪ c/d：同名定义、再导出、字符串里的文本都不算「用到」
+{
+	const text = [
+		'function localThing() {}',
+		'class LocalThing {}',
+		'const o = { localThing(a) { return a; } };',
+		"export { localThing as moved } from '../lib/x.js';",
+		"'localThing() 只是一段文本';"
+	].join('\n');
+	assert.equal(hasUsage(text, 'localThing'), false, '⑪同文件定义 / 方法简写 / 再导出 / 字符串都不算调用');
+	assert.equal(hasUsage('localThing();', 'localThing'), true, '⑪真调用才算');
+
+	// 从 decide 进去再钉一遍（hasUsage 被替换掉不算数，必须看到闸门真的用它）
+	const diff = mkDiff('+++ b/lib/x.js', '+export function localThing() {}');
+	const r = decide(diff, { readTest: () => `${text}\n`, testFiles: ['test/a.mjs'] });
+	assert.deepEqual(r.uncovered.map((u) => u.name), ['localThing'], '⑪decide 层：定义/再导出/字符串不能豁免新导出');
+
+	// import 绑定与再导出必须分开：前者是真接线，后者只是转手。
+	assert.equal(hasUsage("import { localThing } from '../lib/x.js';", 'localThing'), true, '⑪import 绑定算用到');
+	assert.equal(hasUsage("export { localThing } from '../lib/x.js';", 'localThing'), false, '⑪再导出不算用到');
+	console.log('✓ ⑪ 定义/再导出/字符串不豁免；import 绑定与真调用仍算覆盖');
 }
 
 // ⑩ 重构搬移/提升已有声明时不误报；但非 lib/scripts 或缩进局部变量删减不能豁免新导出

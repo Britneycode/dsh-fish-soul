@@ -144,6 +144,13 @@ jobs:
         if: steps.docs.outputs.only != '1'
         run: node scripts/check-no-undef.mjs
 
+      # 🔴 类型检查（2026-12-10）：`npm run typecheck` 早就在 package.json 里，
+      #    却一直只在本地手动跑、没进任何 workflow ⇒ 类型回退没有闸拦。
+      #    tsconfig.check.json 是 checkJs:false 的解析级检查，只覆盖 4 个核心文件。
+      - name: 类型检查（typecheck）
+        if: steps.docs.outputs.only != '1'
+        run: npm run typecheck
+
       # 并行 runner：从 package.json 解析全部套件，并发 4 跑（ubuntu-latest 4 vCPU）
       # 串行 npm test 的命令保留在 package.json，本地照样可用
       #

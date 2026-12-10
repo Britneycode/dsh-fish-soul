@@ -128,4 +128,19 @@ assert.match(
 	);
 }
 
-console.log('✓ CI 工作流不变量（concurrency / chromium / merge-gate / push hygiene / export --strict / no-undef）全部通过');
+// ⑥ 静态门禁既要进本地链也要进 CI（2026-12-10 接线）：
+//    脚本存在 ≠ 防线存在。check-no-undef 曾在 CI 跑却不在 npm test 链，
+//    typecheck 曾在 package.json 里却不在任何 workflow。
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.match(
+	pkg.scripts.test,
+	/node scripts\/check-no-undef\.mjs/,
+	'package.json 的 test 链必须含 node scripts/check-no-undef.mjs —— 否则本地跑 npm test 撞不上未定义引用'
+);
+assert.match(
+	npmTestBody,
+	/^\s*run: npm run typecheck\s*$/m,
+	'CI 的 npm-test 必须运行 npm run typecheck —— 否则类型回退无闸'
+);
+
+console.log('✓ CI 工作流不变量（concurrency / chromium / merge-gate / push hygiene / export --strict / no-undef / typecheck）全部通过');

@@ -5,7 +5,8 @@
 // 重启就没了。现在记在内存里（最近 200 条），系统页能看、能贴到 issue。
 //
 // 这个测试钉住四件事：
-//   ① 同一个 key 短时间重复只累加 count，不刷屏（启动失败那种每秒一次的不会冲掉缓冲）
+//   ① 同一个 key 短时间重复只留一条，不刷屏（启动失败那种每秒一次的不会冲掉缓冲）；
+//      同 key 同 detail 不累加 count（#347：已知误报不能被放大成「重复 N 次」）
 //   ② 超过上限只留最近 200 条
 //   ③ 未知 key 也要能显示（宁可露出机器名，也别悄悄变空白）
 //   ④ describeEntry 的中文说明要能覆盖常见 detail
@@ -20,14 +21,14 @@ const db = openDatabase();
 const ok = (n) => console.log('✓', n);
 
 {
-	// ① 去重：同一 key 连发 5 次 → 1 条 + count 5
+	// ① 去重：同一 key 同 detail 连发 5 次 → 1 条；同 detail 只刷新时间戳，不累加 count
 	let now = 1_000_000;
 	const d = new DiagLog({ db, now: () => now });
 	for (let i = 0; i < 5; i++) { d.add('mount-no-ctx', { sessionId: 's1' }); now += 100; }
 	const list = d.list();
 	assert.equal(list.length, 1, '同一 key 短时间重复要合并成一条');
-	assert.equal(list[0].count, 5, '合并后 count 要累加');
-	ok('同一 key 短时间重复：合并计数，不刷屏');
+	assert.equal(list[0].count, 1, '同 key 同 detail 不累加 count（#347）');
+	ok('同一 key 同 detail 短时间重复：合并成一条，不刷屏也不放大数字');
 }
 
 {
@@ -43,15 +44,16 @@ const ok = (n) => console.log('✓', n);
 
 {
 	// 两个 key 交替出现时，各自仍按窗口合并。只看队尾会拆成 4 条。
+	// detail 每次不同（真的换了原因），这样还能同时验证 count 仍会累加。
 	let now = 2_500_000;
 	const d = new DiagLog({ db, now: () => now });
-	d.add('douyin-inbox-gap:douyin:某人', { channelId: 'douyin:某人' }, 'warn');
+	d.add('douyin-inbox-gap:douyin:某人', { channelId: 'douyin:某人', n: 1 }, 'warn');
 	now += 1000;
-	d.add('douyin-inbox-gap:douyin:某某', { channelId: 'douyin:某某' }, 'warn');
+	d.add('douyin-inbox-gap:douyin:某某', { channelId: 'douyin:某某', n: 1 }, 'warn');
 	now += 1000;
-	d.add('douyin-inbox-gap:douyin:某人', { channelId: 'douyin:某人' }, 'warn');
+	d.add('douyin-inbox-gap:douyin:某人', { channelId: 'douyin:某人', n: 2 }, 'warn');
 	now += 1000;
-	d.add('douyin-inbox-gap:douyin:某某', { channelId: 'douyin:某某' }, 'warn');
+	d.add('douyin-inbox-gap:douyin:某某', { channelId: 'douyin:某某', n: 2 }, 'warn');
 	const list = d.list();
 	assert.equal(list.length, 2, `交替出现仍应各留一条，实际 ${list.length}`);
 	assert.deepEqual(list.map((e) => e.count).sort(), [2, 2]);

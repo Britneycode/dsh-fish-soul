@@ -61,7 +61,7 @@ const pick = (input) => pickStableCandidate({ now: NOW, ...input });
 	assert.equal(pick({ times: young, currentStable: '0.19.47', evidence: { '0.19.48': ok() } }), null, '差 1ms 未满观察期不能选');
 }
 
-// ── ③ urgent 标记：独占一行、未满观察期也可选；正文提及 / 代码块不算 ──
+// ── ③ urgent 标记：行首标记（可跟说明）、未满观察期也可选；正文提及 / 代码块不算 ──
 {
 	const t = times({ '0.19.49': daysAgo(0.5) });
 	const at = (body) => ({ '0.19.49': ok({ body }) });
@@ -75,8 +75,21 @@ const pick = (input) => pickStableCandidate({ now: NOW, ...input });
 	assert.equal(picked(`\n  ${URGENT_MARK}  \n`), '0.19.49', '标记前后有空白仍算独占一行');
 	assert.equal(picked(`${URGENT_MARK}\r\n`), '0.19.49', 'CRLF 换行也按行判定');
 
-	assert.equal(picked(`本版介绍：${URGENT_MARK} 用于跳过观察期`), null, '正文提到标记不算 urgent');
-	assert.equal(picked(`- 修一个线上问题\n${URGENT_MARK} 日志里刷屏\n`), null, '标记后面还有文字不算独占一行');
+	// 假阴性修复：标记在行首、后面跟说明，仍是紧急版本。
+	assert.equal(picked(`${URGENT_MARK} 修复登录崩溃\n`), '0.19.49', '标记在行首、后面跟说明算 urgent');
+	assert.equal(picked(`- 修一个线上问题\n${URGENT_MARK} 修复登录崩溃\n`), '0.19.49', '列表之后的下一行标记 + 说明算 urgent');
+	assert.equal(picked(`${URGENT_MARK}（线上崩溃）\n`), '0.19.49', '标记后紧跟标点也算 urgent');
+	assert.equal(picked(`${URGENT_MARK}修复登录崩溃\n`), null, '标记后既非空白也非标点不算（避免把长词误判成标记）');
+
+	// 回归保护：0.19.49 的 Release 正文原句介绍过这个标记，不能当成紧急版本。
+	assert.equal(
+		picked('hotfix 可在 Release 正文写 `**Urgent release:**` 越过观察期\n'),
+		null,
+		'0.19.49 正文那句中提到的标记不算 urgent'
+	);
+	assert.equal(picked(`本版介绍：${URGENT_MARK} 用于跳过观察期`), null, '正文中间提到标记不算 urgent');
+	assert.equal(picked(`> ${URGENT_MARK} 修复登录崩溃\n`), null, '块引用前缀不算行首标记');
+	assert.equal(picked(`- ${URGENT_MARK} 修复登录崩溃\n`), null, '列表前缀不算行首标记');
 	assert.equal(picked(`说明：\n\`\`\`markdown\n${URGENT_MARK}\n\`\`\`\n`), null, '代码块里的标记不算 urgent');
 	assert.equal(picked(`说明：\n~~~\n${URGENT_MARK}\n~~~\n`), null, '~~~ 代码块里的标记也不算 urgent');
 	assert.equal(
@@ -85,6 +98,31 @@ const pick = (input) => pickStableCandidate({ now: NOW, ...input });
 		'代码块结束后独立成行的标记仍然算 urgent'
 	);
 	assert.equal(picked('普通正文，没有紧急标记'), null, '没有 urgent 标记就必须等满观察期');
+}
+
+// ── ③b 围栏判定：只认标准围栏行，正文里的三反引号不翻转代码块状态 ──
+{
+	const t = times({ '0.19.49': daysAgo(0.5) });
+	const at = (body) => ({ '0.19.49': ok({ body }) });
+	const picked = (body) => pick({ times: t, currentStable: '0.19.48', evidence: at(body) });
+
+	assert.equal(
+		picked(`\`\`\`js\nconst x = 1;\n\n${URGENT_MARK}\n`),
+		null,
+		'未闭合围栏一直延伸到文末，里面的标记不算 urgent'
+	);
+	assert.equal(picked(`  \`\`\`markdown\n${URGENT_MARK}\n  \`\`\`\n`), null, '可缩进（≤3 空格）的标准围栏仍按代码块处理');
+	assert.equal(
+		picked(`\`\`\` 这段是正文，不是围栏\n\n${URGENT_MARK}\n`),
+		'0.19.49',
+		'行首三反引号但后面是正文的行不是围栏，后面的独立标记仍算 urgent'
+	);
+	assert.equal(
+		picked(`    \`\`\`\n\n${URGENT_MARK}\n`),
+		'0.19.49',
+		'缩进 4 格的三反引号不是围栏，不吞掉后面的标记'
+	);
+	assert.equal(picked(`正文里用 \`\`\` 表示代码\n\n${URGENT_MARK}\n`), '0.19.49', '正文中间的三个反引号不开代码块');
 }
 
 // ── ④ 不比当前 stable 新就不选（不回退 / 相等不选）──

@@ -382,17 +382,22 @@ async function main() {
 		const envPath = String(process.env.DSH_SCHEMASTERY_PATH ?? '').trim();
 		let realZ = null;
 		let sourceDesc = '';
+		let hostEvidence = [];
 		if (envPath) {
 			assert.ok(existsSync(envPath), `④ DSH_SCHEMASTERY_PATH 指向的文件不存在：${envPath}`);
 			const mod = await import(pathToFileURL(envPath).href);
 			realZ = mod?.default ?? mod;
 			sourceDesc = `DSH_SCHEMASTERY_PATH=${envPath}`;
 		} else {
-			const { loadHostDeps } = await import('../lib/hostdeps.mjs');
+			const { loadHostDeps, hostTreeEvidence } = await import('../lib/hostdeps.mjs');
 			const deps = await loadHostDeps();
 			if (deps?.z) {
 				realZ = deps.z;
 				sourceDesc = 'loadHostDeps()';
+			} else {
+				// 宿主可能在 resources/app.asar 里（普通 Node 的 import 读不了 asar）——
+				// 把「跳过」的原因与出路说清楚，不能让缺宿主看起来像通过。
+				hostEvidence = hostTreeEvidence();
 			}
 		}
 
@@ -413,8 +418,12 @@ async function main() {
 			);
 			assert.equal(roundTrip.qq.quoteReply, false, '④ round-trip 需保留其余字段默认值');
 			console.log(`✓ ④ 真实宿主 @deepseek-ai/schemastery 实跑通过（${sourceDesc}）`);
+		} else if (hostEvidence.length) {
+			console.log('⚠️ ④ 未检测到可用的宿主 @deepseek-ai/schemastery，已跳过第 ④ 步真实宿主实跑（跳过 ≠ 通过）');
+			console.log(`   宿主位置：${hostEvidence[0]}`);
+			console.log('   宿主依赖在 app.asar 内，请设置 DSH_SCHEMASTERY_PATH=/path/to/schemastery/lib/index.mjs 后重跑');
 		} else {
-			console.log('⚠️ ④ 跳过真实宿主 @deepseek-ai/schemastery 实跑（未设置 DSH_SCHEMASTERY_PATH 且 loadHostDeps() 未检出宿主包；steps 1-3 硬闸门已全部通过）');
+			console.log('⚠️ ④ 未检测到宿主包，已跳过第 ④ 步真实宿主实跑（跳过 ≠ 通过；steps 1-3 硬闸门已全部通过）');
 		}
 	}
 }

@@ -61,14 +61,30 @@ const pick = (input) => pickStableCandidate({ now: NOW, ...input });
 	assert.equal(pick({ times: young, currentStable: '0.19.47', evidence: { '0.19.48': ok() } }), null, '差 1ms 未满观察期不能选');
 }
 
-// ── ③ urgent 标记：未满观察期也可选 ──
+// ── ③ urgent 标记：独占一行、未满观察期也可选；正文提及 / 代码块不算 ──
 {
 	const t = times({ '0.19.49': daysAgo(0.5) });
-	const evidence = { '0.19.49': ok({ body: `- 修一个线上问题\n${URGENT_MARK} 日志里刷屏\n` }) };
-	assert.equal(pick({ times: t, currentStable: '0.19.48', evidence }), '0.19.49', 'Release 标了 urgent 要越过观察期');
+	const at = (body) => ({ '0.19.49': ok({ body }) });
+	const picked = (body) => pick({ times: t, currentStable: '0.19.48', evidence: at(body) });
 
-	const noMark = { '0.19.49': ok({ body: '普通正文，没有紧急标记' }) };
-	assert.equal(pick({ times: t, currentStable: '0.19.48', evidence: noMark }), null, '没有 urgent 标记就必须等满观察期');
+	assert.equal(
+		picked(`- 修一个线上问题\n\n${URGENT_MARK}\n\n日志里刷屏\n`),
+		'0.19.49',
+		'独占一行的 urgent 标记要越过观察期'
+	);
+	assert.equal(picked(`\n  ${URGENT_MARK}  \n`), '0.19.49', '标记前后有空白仍算独占一行');
+	assert.equal(picked(`${URGENT_MARK}\r\n`), '0.19.49', 'CRLF 换行也按行判定');
+
+	assert.equal(picked(`本版介绍：${URGENT_MARK} 用于跳过观察期`), null, '正文提到标记不算 urgent');
+	assert.equal(picked(`- 修一个线上问题\n${URGENT_MARK} 日志里刷屏\n`), null, '标记后面还有文字不算独占一行');
+	assert.equal(picked(`说明：\n\`\`\`markdown\n${URGENT_MARK}\n\`\`\`\n`), null, '代码块里的标记不算 urgent');
+	assert.equal(picked(`说明：\n~~~\n${URGENT_MARK}\n~~~\n`), null, '~~~ 代码块里的标记也不算 urgent');
+	assert.equal(
+		picked(`\`\`\`\n${URGENT_MARK}\n\`\`\`\n\n${URGENT_MARK}\n`),
+		'0.19.49',
+		'代码块结束后独立成行的标记仍然算 urgent'
+	);
+	assert.equal(picked('普通正文，没有紧急标记'), null, '没有 urgent 标记就必须等满观察期');
 }
 
 // ── ④ 不比当前 stable 新就不选（不回退 / 相等不选）──

@@ -7,7 +7,7 @@
  *   `npm dist-tag add`。手动通道的代价是「发了版，稳定版永远停在上一版」。
  *   现在改成每天检查一次：发布满 OBSERVE_DAYS 天、tag / CI / Release 证据齐全才动；
  *   任何查询失败就原地不动，绝不猜着推进。hotfix 在 Release 正文写
- *   `**Urgent release:**` 可越过观察期（与 magpie 同款标记）。
+ *   `**Urgent release:**`（独占一行）可越过观察期（与 magpie 同款标记）。
  *
  * 用法：
  *   node scripts/stable-channel.mjs                      # 查一遍，有候选就推进
@@ -36,8 +36,28 @@ import { pathToFileURL } from 'node:url';
 /** 观察期：发布时间满这么多天才推进（除非 Release 标了 urgent）。 */
 export const OBSERVE_DAYS = 3;
 
-/** Release 正文里的紧急标记；与 magpie 的约定一致。 */
+/** Release 正文里独占一行的紧急标记；与 magpie 的约定一致。 */
 export const URGENT_MARK = '**Urgent release:**';
+
+/**
+ * Release 正文是否标了 urgent。
+ *
+ * 只认独占一行的标记（前后可有空白，代码块里的不算）。用 includes 会把提到这个
+ * 标记的正文也当成紧急版本：0.19.49 的 Release 介绍过该功能，stable 因此被提前推进。
+ */
+function hasUrgentMark(body) {
+	if (typeof body !== 'string') return false;
+	let inCode = false;
+	for (const raw of body.split(/\r?\n/)) {
+		const line = raw.trim();
+		if (line.startsWith('```') || line.startsWith('~~~')) {
+			inCode = !inCode;
+			continue;
+		}
+		if (!inCode && line === URGENT_MARK) return true;
+	}
+	return false;
+}
 
 const PACKAGE_NAME = 'dsh-fish-soul';
 const DAY_MS = 86_400_000;
@@ -130,7 +150,7 @@ export function listCandidates(times, currentStable = null) {
  * @param {Record<string, string>} input.times npm `time` 文档（含 created / modified）
  * @param {string|null} input.currentStable 当前 stable 指向的版本（没有就是 null）
  * @param {Record<string, { tagExists?: boolean, ciGreen?: boolean, release?: { draft?: boolean, prerelease?: boolean, body?: string } }>} input.evidence
- *   每个候选的证据：tag 是否存在、tag 提交的 CI 是否绿、Release 是否 draft / prerelease、正文是否含 urgent 标记
+ *   每个候选的证据：tag 是否存在、tag 提交的 CI 是否绿、Release 是否 draft / prerelease、正文是否独占一行标了 urgent
  * @param {number|Date} input.now 注入当前时间（测试用；不传取 Date.now）
  * @param {number} input.observeDays 观察期（天）
  * @returns {string|null}
@@ -151,7 +171,7 @@ export function pickStableCandidate({
 		if (!rel || rel.draft === true || rel.prerelease === true) continue;
 		const publishedMs = Date.parse(publishedAt);
 		if (!Number.isFinite(publishedMs)) continue;
-		const urgent = typeof rel.body === 'string' && rel.body.includes(URGENT_MARK);
+		const urgent = hasUrgentMark(rel.body);
 		// 恰好满 observeDays 天（差值等于阈值）允许推进：用 < 而不是 <=。
 		if (!urgent && nowMs - publishedMs < observeDays * DAY_MS) continue;
 		return version;
@@ -258,7 +278,7 @@ async function collectEvidence({ candidates, repo, token, nowMs, log: logLine = 
 			logLine(`${version}：Release ${tag} 是 draft / prerelease，跳过`);
 			continue;
 		}
-		const urgent = typeof release.body === 'string' && release.body.includes(URGENT_MARK);
+		const urgent = hasUrgentMark(release.body);
 		const publishedMs = Date.parse(publishedAt);
 		const ageDays = Number.isFinite(publishedMs) ? (nowMs - publishedMs) / DAY_MS : NaN;
 		if (!urgent && !(ageDays >= OBSERVE_DAYS)) {

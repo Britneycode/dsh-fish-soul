@@ -49,7 +49,7 @@ function failingStream(message) {
 	let now = 1_000_000;
 	const diag = new DiagLog({ db, now: () => now });
 	const failureInfo = {};
-	const router = new LlmRouter({ ctx: ctx(failingStream('Unauthorized sk-secret-123456789')), db, getConfig: () => CONFIG, now: () => now, diag });
+	const router = new LlmRouter({ ctx: ctx(failingStream('Unauthorized sk-secret-123456789-wxyz')), db, getConfig: () => CONFIG, now: () => now, diag });
 	const out = await router.call('hi', { feature: 'vision', failureInfo });
 
 	assert.equal(out, null, '401 时返回 null，交给调用方兜底');
@@ -67,7 +67,7 @@ function failingStream(message) {
 	assert.equal(e.detail.status, 401);
 	assert.match(e.detail.error, /Unauthorized/);
 	assert.ok(e.detail.ms >= 0);
-	assert.ok(!JSON.stringify(e).includes('sk-secret-123456789'), '错误文案里的密钥不能写进日志');
+	assert.ok(!JSON.stringify(e).includes('sk-secret-123456789-wxyz'), '错误文案里的密钥不能写进日志');
 	ok('401 之后面板有一条 error，字段齐全且不含密钥');
 }
 

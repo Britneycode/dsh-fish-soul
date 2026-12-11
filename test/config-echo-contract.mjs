@@ -151,6 +151,8 @@ const SAMPLES = {
 	'chatModels.overrides': [{ channelId: 'group:123456789', provider: 'contract-p', model: 'contract-m' }],
 	// proactive
 	'proactive.activeHours': [9, 22],
+	// #380 时间显示：enum 默认 auto，用 minute 走「精确到分钟」那条路径
+	'proactive.timeDisplay': 'minute',
 	'proactive.targets.masterCanonicalId': 'user:master2',
 	'proactive.targets.masterPrivateChannelId': 'private:10001',
 	'proactive.targets.selfGroupChannelIds': ['group:123456789'],
@@ -514,6 +516,35 @@ ok(`逐键保存 → 回显一致（${roundTrips} 个键；只读跳过 ${readOn
 		assert.equal(state.qq.deliveryMode, 'followup', `非法枚举必须明确归一为 followup（静默保留旧值 steer 就是静默丢弃），实际 ${JSON.stringify(state.qq.deliveryMode)}`);
 	}
 	ok('枚举非法值：拒绝或明确归一，不静默丢弃');
+}
+{
+	// #380 时间显示三档：先存 date，再写非法值。拒绝（说明字段）或归一到 auto 都可接受；
+	// 静默保留旧值 date 就是 #301 那种「200 但没生效」。
+	await post('/life/proactive-config', { timeDisplay: 'date' });
+	const bad = await post('/life/proactive-config', { timeDisplay: 'bogus' });
+	const state = await get('/life/state');
+	if (bad.ok === false) {
+		assert.match(String(bad.error), /timeDisplay|时间/, '拒绝时要说明是哪个字段');
+		assert.equal(state.proactiveConfig.timeDisplay, 'date', '被拒时不能改动已存值');
+	} else {
+		assert.equal(state.proactiveConfig.timeDisplay, 'auto', `非法枚举必须明确归一为 auto，实际 ${JSON.stringify(state.proactiveConfig.timeDisplay)}`);
+	}
+	ok('#380 时间显示非法枚举：拒绝或明确归一，不静默丢弃');
+}
+{
+	// #380 回归：旧配置里 timeDisplay 被手改成非法值时，保存无关字段不能跟着失败。
+	// 读取现值时非法旧值归一为 auto；body 明确提交非法值仍然拒绝且不写盘。
+	saveConfig({ proactive: { timeDisplay: 'bogus' } });
+	const unrelated = await post('/life/proactive-config', { dailyMaxCount: 12 });
+	assert.equal(unrelated.ok, true, `旧值非法时保存无关字段也应成功，实际 ${JSON.stringify(unrelated)}`);
+	assert.equal((await get('/life/state')).proactiveConfig.timeDisplay, 'auto', '非法旧值读取时应归一为 auto');
+	assert.equal(getPath(storedConfig(), ['proactive', 'timeDisplay']), 'auto', '归一后的 auto 应落盘，不能把 bogus 留着');
+	const before = JSON.stringify(storedConfig().proactive ?? {});
+	const rejected = await post('/life/proactive-config', { timeDisplay: 'bogus' });
+	assert.equal(rejected.ok, false, 'body 明确提交非法 timeDisplay 必须拒绝');
+	assert.equal(JSON.stringify(storedConfig().proactive ?? {}), before, '被拒时不能改动已存配置');
+	assert.equal((await get('/life/state')).proactiveConfig.timeDisplay, 'auto', '被拒时不能改动已存值');
+	ok('#380 旧配置非法值：无关字段照常保存；body 非法值仍拒绝且不写盘');
 }
 {
 	// 白名单：混入非法项必须整批拒，且不改动已存配置（不做「能用的留下」的部分成功）

@@ -78,6 +78,7 @@ function hookRunner(component) {
 	return runner;
 }
 
+const fetchCalls = [];
 vm.runInNewContext(source.replace(
 	'exports.apply = apply;',
 	'exports.__statusTest = { LifePane, LifeStatus }; exports.apply = apply;',
@@ -87,7 +88,7 @@ vm.runInNewContext(source.replace(
 		localStorage: { getItem: () => null, setItem: () => {} },
 		addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {},
 	},
-	fetch: async () => ({ ok: true, text: async () => '', json: async () => ({ ok: true }) }),
+	fetch: async (url, init) => { fetchCalls.push({ url, init }); return { ok: true, text: async () => '', json: async () => ({ ok: true }) }; },
 	setInterval: () => 1,
 	clearInterval: () => {},
 	setTimeout: () => 1,
@@ -170,6 +171,35 @@ const DATA = {
 	assert.ok(text.includes('还没有快照'));
 	assert.ok(text.includes('聊完自动记或睡前整理后会更新'));
 	assert.ok(!text.includes('写代码'), '没有快照时不能显示旧数据');
+}
+
+// ④ #380 面板读入归一：state 回显坏旧值时，保存无关字段不能把 bogus 原样提交回去
+{
+	fetchCalls.length = 0;
+	const data = { ...DATA, proactiveConfig: { enabled: true, timeDisplay: "bogus", suppressHostContext: false } };
+	const runner = hookRunner(controls.LifePane);
+	runner.render({
+		data,
+		refresh() {}, notify() {},
+		subscribeClock: () => () => {},
+		getClockMs: () => SNAPSHOT.virtualAt,
+	});
+	const view = runner.flush();
+	const seg = findNode(view, (n) => n.props?.["role"] === "radiogroup" && n.props?.["aria-label"] === "时间显示");
+	assert.ok(seg, '主动开口页应渲染「时间显示」三段控件');
+	const firstRadio = findNode(seg.children, (n) => n.props?.["role"] === "radio");
+	assert.ok(firstRadio, '时间显示应有三段选项');
+	assert.equal(firstRadio.props["aria-checked"], true, '坏旧值回显时面板应选中「自动」');
+	assert.ok(textOf(firstRadio).includes("自动"), '第一段应是「自动」');
+	// Switch 是组件 vnode（本 harness 不自动展开），先取组件再取它渲染出的 button
+	const sw = findNode(view, (n) => typeof n.type === 'function' && n.type.name === 'Switch' && n.props?.label === '主动开口');
+	assert.ok(sw, '主动开口开关应渲染');
+	// 保存的是无关字段（enabled）；body 里的 timeDisplay 必须来自面板归一后的 auto
+	sw.type(sw.props).props.onClick();
+	assert.equal(fetchCalls.length, 1, '点开关应发一次保存');
+	assert.ok(String(fetchCalls[0].url).endsWith('/life/proactive-config'), `保存应打到 /life/proactive-config，实际 ${fetchCalls[0].url}`);
+	assert.equal(JSON.parse(fetchCalls[0].init.body).timeDisplay, "auto", '坏旧值不能原样提交，否则路由会拒绝这次无关字段的保存');
+	console.log('✓ #380 面板读入：bogus 回显归一为 auto，保存无关字段的 body.timeDisplay === auto');
 }
 
 console.log('✓ 当前状态面板：快照数据进入区块、心情/日程/更新时间真实渲染、空态明确');

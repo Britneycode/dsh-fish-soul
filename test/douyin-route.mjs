@@ -14,6 +14,7 @@ process.env.DSH_HOME = tmpHome('douyin-route-');
 const { openDatabase } = await import('../lib/db.js');
 const { ChatGateway } = await import('../lib/gateway.js');
 const { DouyinAdapter } = await import('../lib/douyin-adapter.js');
+const { handleDouyinRoute } = await import('../lib/routes-douyin.js');
 
 const CONV = '0:1:900001:1234567890123456789';
 
@@ -142,6 +143,64 @@ test('网关：宿主重放带 convId 的抖音消息 → turn state 认得出 c
 	});
 	assert.equal(st.convId, CONV, 'convId 要被吸收（重放路径）');
 	assert.deepEqual(st.inboxIds, [42], 'inboxIds 要被吸收（重放路径）');
+});
+
+// ── ④ 创作者中心登录态：只回布尔，绝不把 cookie 值送回浏览器 ──────────────
+async function callCreatorStatus(douyinHost) {
+	let sent = null;
+	const handled = await handleDouyinRoute({
+		method: 'POST',
+		path: '/douyin/creator-status',
+		req: {},
+		send: (code, data) => { sent = { code, data }; },
+		readBody: async () => '{}',
+		sameOrigin: () => true,
+		deps: { getConfig: () => ({}), saveConfig: () => {}, douyin: {}, douyinHost }
+	});
+	return { handled, ...sent };
+}
+
+test('/douyin/creator-status：登录态只回 ok/loggedIn，带回的 cookie 值一个都不能漏', async () => {
+	const COOKIE_VALUE = 'CREATOR_SESSION_SECRET_DO_NOT_LEAK';
+	const seen = [];
+	const host = {
+		running: true,
+		browser: {
+			cookies: async (urls) => {
+				seen.push(urls);
+				return [
+					{ name: 'sessionid', value: COOKIE_VALUE, domain: '.douyin.com' },
+					{ name: 'ttwid', value: 'OTHER_SECRET' }
+				];
+			}
+		}
+	};
+	const r = await callCreatorStatus(host);
+	assert.equal(r.handled, true);
+	assert.equal(r.code, 200);
+	assert.deepEqual(seen, [['https://creator.douyin.com']], '只查创作者中心的 cookie');
+	assert.deepEqual(r.data, { ok: true, loggedIn: true }, '只回布尔字段；cookie 值（哪怕字段名）都不该出现');
+	assert.ok(!JSON.stringify(r.data).includes(COOKIE_VALUE));
+
+	const notLogged = await callCreatorStatus({
+		running: true,
+		browser: { cookies: async () => [{ name: 'ttwid', value: 'OTHER_SECRET' }] }
+	});
+	assert.deepEqual(notLogged.data, { ok: true, loggedIn: false }, '没有 sessionid 类 cookie 就是没登录');
+});
+
+test('/douyin/creator-status：浏览器没跑 / 读不到 cookie 时返回 ok:false', async () => {
+	const stopped = await callCreatorStatus({ running: false, browser: { cookies: async () => [] } });
+	assert.equal(stopped.data.ok, false);
+	assert.equal(stopped.data.loggedIn, false);
+	assert.ok(stopped.data.error, '要说清为什么读不到');
+
+	const noBrowser = await callCreatorStatus({ running: true, browser: null });
+	assert.equal(noBrowser.data.ok, false);
+
+	const broken = await callCreatorStatus({ running: true, browser: { cookies: async () => { throw new Error('CDP 断了'); } } });
+	assert.equal(broken.data.ok, false, 'cookie 读取抛错不能把整条路由打挂');
+	assert.equal(broken.data.loggedIn, false);
 });
 
 // ── 接线：回复发出去后，收件箱要通过适配器结算 ───────────────

@@ -15,7 +15,7 @@ import { tmpHome } from './_tmp.mjs';
 
 process.env.DSH_HOME = tmpHome('diag-log-');
 const { openDatabase } = await import('../lib/db.js');
-const { DiagLog, describeEntry } = await import('../lib/diag-log.js');
+const { DiagLog, describeEntry, redactText } = await import('../lib/diag-log.js');
 
 const db = openDatabase();
 const ok = (n) => console.log('✓', n);
@@ -122,6 +122,98 @@ const ok = (n) => console.log('✓', n);
 	d.clear();
 	assert.equal(d.list().length, 0, 'clear() 要清空');
 	ok('清空');
+}
+
+{
+	// ⑥ 启动步骤：每步一条，17 步不能被去重合并成一条（key 带步骤序号）
+	let now = 6_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	for (let i = 1; i <= 17; i++) { d.add(`startup-step:${i}`, { step: i, name: `第${i}步` }); now += 50; }
+	const steps = d.list().filter((e) => e.key.startsWith('startup-step'));
+	assert.equal(steps.length, 17, '17 个启动步骤要各留一条，不能被合并');
+	assert.equal(steps[0].detail.step, 17, '最新的启动步骤在前');
+	ok('17 个启动步骤不被合并');
+}
+
+{
+	// ⑦ list() 按最近时间倒序（不是插入顺序），首次时间与最近时间分开记
+	let now = 7_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	d.add('event-a', { n: 0 });
+	now += 1000;
+	d.add('event-b', { n: 0 });
+	now += 1000;
+	d.add('event-a', { n: 1 }); // 同事件 + 同实体：合并，最近时间被刷新
+	const list = d.list();
+	assert.deepEqual(list.map((e) => e.key), ['event-a', 'event-b'], 'list() 要按 at 倒序，而不是插入顺序');
+	assert.equal(list[0].count, 2, '合并后要记次数');
+	assert.ok(list[0].firstAt < list[0].at, '首次时间与最近时间要分开');
+	for (let i = 1; i < list.length; i++) assert.ok(list[i - 1].at >= list[i].at, '时间必须倒序');
+	ok('list() 按最近时间倒序，同时保留首次时间与次数');
+}
+
+{
+	// ⑧ 按「事件 + 实体」去重：同一事件发生在不同会话上，不能并成一条
+	let now = 8_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	d.add('session-overflow', { sessionId: 's1', channelId: 'c1' }, 'warn');
+	now += 100;
+	d.add('session-overflow', { sessionId: 's2', channelId: 'c2' }, 'warn');
+	assert.equal(d.list().length, 2, '不同会话的同名事件要各留一条');
+	ok('同事件不同实体不合并');
+}
+
+{
+	// ⑨ 会话新建不参与合并
+	let now = 9_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	d.add('session-create', { sessionId: 's1', channelId: 'c1' });
+	now += 100;
+	d.add('session-create', { sessionId: 's1', channelId: 'c1' });
+	assert.equal(d.list().length, 2, '会话新建要一条一条看，不能被合并');
+	ok('会话新建不被合并');
+}
+
+{
+	// ⑩ expected：预期内的降级按 info 显示，不占警告 / 错误计数
+	const d = new DiagLog({ db, now: () => 10_000_000 });
+	d.add('image-skip', { reason: 'no-service', expected: true }, 'warn');
+	assert.equal(d.list()[0].level, 'info', '标了 expected 的降级不该显示成警告');
+	ok('预期内降级标 expected 后按 info 显示');
+}
+
+{
+	// ⑪ 脱敏下沉：detail 里任何字符串（含嵌套 / 数组）进 list() 与终端前都要抹掉密钥
+	const logs = [];
+	const d = new DiagLog({ db, now: () => 11_000_000, log: (_level, msg) => logs.push(msg) });
+	d.add('some-new-event', {
+		error: 'sk-live-abcdefgh12345678 and Bearer pl41nbearerTOKEN888',
+		header: 'Authorization: Basic {{SECRET_b4s1c}}',
+		url: 'https://api.example.com/v1?key={{SECRET_u4lk3y}}&token={{SECRET_t0k3n}}',
+		list: ['sk-live-abcdefgh12345678'],
+		nested: { note: 'Authorization: Bearer {{SECRET_n3st3d}}' }
+	}, 'warn');
+	const text = JSON.stringify(d.list());
+	assert.equal(redactText('sk-live-abcdefgh12345678'), '[已隐去]', 'redactText 也能单独复用（llm.lastError 走同一份规则）');
+	for (const marker of ['musszket96767710', 'pl41nbearerTOKEN888', '{{SECRET_b4s1c}}', '{{SECRET_u4lk3y}}', '{{SECRET_t0k3n}}', '{{SECRET_n3st3d}}']) {
+		assert.ok(!text.includes(marker), `list() 里还有密钥原文：${marker}`);
+		assert.ok(!logs.join('\n').includes(marker), `终端输出里还有密钥原文：${marker}`);
+	}
+	ok('detail 里的密钥在 list() 与终端都被抹掉（含嵌套与数组）');
+}
+
+{
+	// ⑫ lastKeyAt 只服务窗口内去重：条目被淘汰后 map 也要跟着收缩，不能只增不减
+	let now = 12_000_000;
+	const d = new DiagLog({ db, now: () => now });
+	for (let i = 0; i < 250; i++) { d.add(`unique-event-${i}`, { n: i }); now += 1000; }
+	assert.equal(d.list(999).length, 200, '条目仍只留 200 条');
+	assert.ok(d.lastKeyAt.size <= 200, `淘汰条目后 lastKeyAt 要有界，实际 ${d.lastKeyAt.size}`);
+	// 早已滑出窗口的 key 必须按新条目计，而不是被一条看不见的旧记录合并
+	d.add('unique-event-0', { n: 0 });
+	assert.equal(d.list(999).length, 200, '滑出窗口的旧 key 重新出现时要按新条目算');
+	assert.ok(d.lastKeyAt.size <= 200, 'Map 仍然有界');
+	ok('lastKeyAt 随条目淘汰收缩（有界）');
 }
 
 console.log('diag-log ok');

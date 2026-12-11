@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { DouyinInbox } from '../lib/douyin-inbox.js';
 import { DouyinChannel } from '../lib/channels/douyin.js';
 import { ChatGateway, SOURCE_DOUYIN } from '../lib/gateway.js';
+import { DiagLog } from '../lib/diag-log.js';
 import { openDatabase } from '../lib/db.js';
 
 const home = mkdtempSync(join(tmpdir(), 'fish-stuck-'));
@@ -168,8 +169,12 @@ test('「待核实」的窗口按它自己落下多久算，不看消息什么�
 });
 
 // ── ④ 网关侧：这一轮为什么没成功，要留在运行日志里 ──────────────────────────
-/** 造一个只用到 onSessionEvent 的网关壳子。 */
-function fakeGateway(inbox, entries) {
+/**
+ * 造一个只用到 onSessionEvent 的网关壳子。
+ * sink 可以是数组（只收条目）或真的 DiagLog（要顺带验证脱敏 / 终端输出）。
+ */
+function fakeGateway(inbox, sink) {
+	const diag = Array.isArray(sink) ? { add: (key, detail, level) => sink.push({ key, detail, level }) } : sink;
 	return Object.assign(Object.create(ChatGateway.prototype), {
 		bound: new Map([['s', {}]]),
 		turns: new Map(),
@@ -178,7 +183,8 @@ function fakeGateway(inbox, entries) {
 		douyin: { inbox },
 		note: () => {},
 		log: () => {},
-		diag: { add: (key, detail, level) => entries.push({ key, detail, level }) },
+		diag,
+		modelSelection: () => ({ provider: 'prov', model: 'model-x' }),
 		sendReply: async () => true,
 	});
 }
@@ -199,6 +205,26 @@ test('这一轮没正常结束时，运行日志里能看出原因', () => {
 	assert.equal(e.detail.reasonKind, 'content_filter', '要记下结束原因');
 	assert.equal(e.detail.fromUs, true, '要记下这一轮是不是我们自己发的');
 	assert.deepEqual(e.detail.inboxIds, [row.id], '要记下是哪几条私信等着这次结算');
+});
+
+test('模型报错结束的一轮，运行日志要带错误码 / 消息 / 模型', () => {
+	reset();
+	box.record('stuck-diag-err', {}, [msg('g3')]);
+	const row = box.next();
+	box.start(row.id);
+	const entries = [];
+	const gw = fakeGateway(box, entries);
+
+	gw.onSessionEvent({ id: 's' }, { type: 'user/message', data: { message: { id: 'm3', source: { kind: SOURCE_DOUYIN, channelId: 'douyin:g', inboxIds: [row.id] } } } });
+	gw.onSessionEvent({ id: 's' }, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH_401', message: 'unauthorized', status: 401 } } } });
+
+	const e = entries.find((x) => x.key.startsWith('turn-end-failed'));
+	assert.ok(e, '模型报错结束也要留一条');
+	assert.equal(e.detail.code, 'AUTH_401', '要带模型侧错误码');
+	assert.equal(e.detail.error, 'unauthorized', '要带错误消息');
+	assert.equal(e.detail.status, 401, '要带 HTTP 状态码');
+	assert.equal(e.detail.model, 'model-x', '要带出错时用的模型');
+	assert.equal(e.level, 'error', '结束原因是 error 时按 error 显示');
 });
 
 test('正常回完的一轮不写运行日志（热路径别刷屏）', () => {
@@ -273,6 +299,34 @@ test('回复没发出去时，运行日志里说得清是发送失败（不是�
 	assert.ok(e, '发送失败也要留一条');
 	assert.match(e.detail.reason, /回复没发出去/, `要说清是发送失败：${JSON.stringify(e?.detail ?? {})}`);
 	assert.match(statusOf(row.id).error, /回复没发出去/, '收件表里的原因也要说清');
+});
+
+test('模型报错带密钥时，turn-end-failed 在面板与终端都不出现原文', () => {
+	reset();
+	box.record('stuck-diag-secret', {}, [msg('g4')]);
+	const row = box.next();
+	box.start(row.id);
+	const logs = [];
+	const diag = new DiagLog({ db, log: (_level, msg) => logs.push(msg) });
+	const gw = fakeGateway(box, diag);
+	const leak = [
+		'sk-live-abcdefgh12345678',
+		'Bearer pl41nbearerTOKEN888',
+		'Authorization: Basic {{SECRET_b4s1c}}',
+		'https://api.example.com/v1?key={{SECRET_u4lk3y}}&token={{SECRET_t0k3n}}'
+	].join(' | ');
+
+	gw.onSessionEvent({ id: 's' }, { type: 'user/message', data: { message: { id: 'm4', source: { kind: SOURCE_DOUYIN, channelId: 'douyin:g', inboxIds: [row.id] } } } });
+	gw.onSessionEvent({ id: 's' }, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH_401', message: leak, status: 401 } } } });
+
+	const e = diag.list().find((x) => x.key.startsWith('turn-end-failed'));
+	assert.ok(e, '模型报错结束要留一条');
+	const markers = ['musszket96767710', 'pl41nbearerTOKEN888', '{{SECRET_b4s1c}}', '{{SECRET_u4lk3y}}', '{{SECRET_t0k3n}}'];
+	for (const marker of markers) {
+		assert.ok(!JSON.stringify(e).includes(marker), `list() 里还有密钥原文：${marker}`);
+		assert.ok(!logs.join('\n').includes(marker), `终端输出里还有密钥原文：${marker}`);
+	}
+	assert.match(e.detail.error, /已隐去/, '要能看出这里是脱敏过的');
 });
 
 test.after(() => { db.close(); rmSync(home, { recursive: true, force: true }); });

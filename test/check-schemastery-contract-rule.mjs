@@ -114,4 +114,51 @@ const root = join(import.meta.dirname, '..');
 	console.log(`✓ ④ pr-diff-hygiene 叶子正则（${leafMethods.length} 项）全部属于 SCHEMASTERY_STATIC_METHODS`);
 }
 
+// ⑤ 检查器进程级行为：宿主依赖不可见时必须明确 warn + 跳过，退出码仍为 0（不破坏 CI）
+{
+	const { spawnSync } = await import('node:child_process');
+	const { hostTreeEvidence } = await import('../lib/hostdeps.mjs');
+	const checker = join(import.meta.dirname, 'check-schemastery-contract.mjs');
+	const tmp = mkdtempSync(join(tmpdir(), 'dsh-host-asar-'));
+	try {
+		mkdirSync(join(tmp, 'resources'), { recursive: true });
+		writeFileSync(join(tmp, 'resources', 'app.asar'), '', 'utf8');
+
+		const savedApp = process.env.DSH_HOST_APP;
+		process.env.DSH_HOST_APP = tmp;
+		try {
+			assert.ok(
+				hostTreeEvidence().some((e) => e.includes(tmp)),
+				'⑤ hostTreeEvidence 必须在 DSH_HOST_APP 指向 app.asar 时给出证据'
+			);
+		} finally {
+			if (savedApp === undefined) delete process.env.DSH_HOST_APP; else process.env.DSH_HOST_APP = savedApp;
+		}
+
+		const run = (hostApp) => {
+			const env = { ...process.env };
+			delete env.DSH_SCHEMASTERY_PATH;
+			if (hostApp) env.DSH_HOST_APP = hostApp; else delete env.DSH_HOST_APP;
+			return spawnSync(process.execPath, [checker], { encoding: 'utf8', env });
+		};
+
+		const asarRun = run(tmp);
+		assert.equal(asarRun.status, 0, '⑤ 缺宿主时退出码必须为 0');
+		assert.match(asarRun.stdout, /已跳过第 ④ 步/, '⑤ 必须明说第 ④ 步被跳过');
+		assert.match(asarRun.stdout, /跳过 ≠ 通过/, '⑤ 必须明说跳过不等于通过');
+		assert.match(asarRun.stdout, /app\.asar/, '⑤ 检测到宿主在 app.asar 时必须点明');
+		assert.match(asarRun.stdout, /DSH_SCHEMASTERY_PATH=/, '⑤ 必须给出 DSH_SCHEMASTERY_PATH 的出路');
+		assert.ok(!asarRun.stdout.includes('✓ ④'), '⑤ 跳过时不能出现「第 ④ 步通过」的痕迹');
+
+		const bareRun = run(null);
+		assert.equal(bareRun.status, 0, '⑤ 未设 DSH_SCHEMASTERY_PATH 时退出码必须为 0');
+		assert.match(bareRun.stdout, /已跳过第 ④ 步/, '⑤ 无宿主时也要明说跳过');
+		assert.match(bareRun.stdout, /跳过 ≠ 通过/, '⑤ 无宿主时也要明说跳过不等于通过');
+		assert.ok(!bareRun.stdout.includes('✓ ④'), '⑤ 无宿主时不能出现「第 ④ 步通过」的痕迹');
+		console.log('✓ ⑤ 检查器在宿主不可见时明确 warn + 跳过（退出码 0），并给出 DSH_SCHEMASTERY_PATH 出路');
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
 console.log('\ncheck-schemastery-contract-rule ok');

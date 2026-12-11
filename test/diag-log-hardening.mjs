@@ -48,6 +48,11 @@ const REAL_BEARER = `${'Ab1'.repeat(8)}`;      // 24 位、含数字
 	for (const key of [SK_PROJ, SK_ANT, SK_SHORT_SEG]) {
 		assert.equal(redactText(key), '[已隐去]', `长 sk- 密钥必须整段隐去：${key}`);
 	}
+	// 边界：sk- 后 19 位保留、20 位隐去（上面注释里的取舍由这条钉住）。
+	const SK_TAIL_19 = `${'a1B2c3D4'.repeat(2)}i9J`;
+	const SK_TAIL_20 = `${SK_TAIL_19}k`;
+	assert.equal(redactText(`sk-${SK_TAIL_19}`), `sk-${SK_TAIL_19}`, '19 位不隐去');
+	assert.equal(redactText(`sk-${SK_TAIL_20}`), '[已隐去]', '20 位隐去');
 	// 裸 JWT / Bearer JWT：三段 base64url，整段隐去。
 	const JWT = `eyJ${'a1B2c3D4'.repeat(3)}.${'e5F6g7H8'.repeat(3)}.${'i9J0k1L2'.repeat(3)}`;
 	assert.equal(redactText(JWT), '[已隐去]', '裸 JWT 必须隐去');

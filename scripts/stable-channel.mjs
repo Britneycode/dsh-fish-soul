@@ -7,7 +7,7 @@
  *   `npm dist-tag add`。手动通道的代价是「发了版，稳定版永远停在上一版」。
  *   现在改成每天检查一次：发布满 OBSERVE_DAYS 天、tag / CI / Release 证据齐全才动；
  *   任何查询失败就原地不动，绝不猜着推进。hotfix 在 Release 正文写
- *   `**Urgent release:**`（独占一行）可越过观察期（与 magpie 同款标记）。
+ *   `**Urgent release:**`（行首标记，可跟说明）可越过观察期（与 magpie 同款标记）。
  *
  * 用法：
  *   node scripts/stable-channel.mjs                      # 查一遍，有候选就推进
@@ -36,25 +36,40 @@ import { pathToFileURL } from 'node:url';
 /** 观察期：发布时间满这么多天才推进（除非 Release 标了 urgent）。 */
 export const OBSERVE_DAYS = 3;
 
-/** Release 正文里独占一行的紧急标记；与 magpie 的约定一致。 */
+/** Release 正文行首的紧急标记；与 magpie 的约定一致。 */
 export const URGENT_MARK = '**Urgent release:**';
+
+/**
+ * 围栏行：至多 3 个空格缩进 + 至少 3 个相同字符（``` 或 ~~~），
+ * 其后只能是空白或语言标识。正文里以三反引号开头的行不算围栏。
+ */
+function isFenceLine(line) {
+	const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+	if (m === null) return false;
+	const rest = m[2].trim();
+	return rest === '' || /^[A-Za-z0-9_+#.-]+$/.test(rest);
+}
 
 /**
  * Release 正文是否标了 urgent。
  *
- * 只认独占一行的标记（前后可有空白，代码块里的不算）。用 includes 会把提到这个
- * 标记的正文也当成紧急版本：0.19.49 的 Release 介绍过该功能，stable 因此被提前推进。
+ * 只认行首标记（前面可有空白，后面可为空 / 空白 / 标点，代码块里的不算）。
+ * 用 includes 会把提到这个标记的正文也当成紧急版本：0.19.49 的 Release
+ * 介绍过该功能，stable 因此被提前推进。
  */
 function hasUrgentMark(body) {
 	if (typeof body !== 'string') return false;
 	let inCode = false;
 	for (const raw of body.split(/\r?\n/)) {
-		const line = raw.trim();
-		if (line.startsWith('```') || line.startsWith('~~~')) {
+		if (isFenceLine(raw)) {
 			inCode = !inCode;
 			continue;
 		}
-		if (!inCode && line === URGENT_MARK) return true;
+		if (inCode) continue;
+		const line = raw.trim();
+		if (!line.startsWith(URGENT_MARK)) continue;
+		const rest = line.slice(URGENT_MARK.length);
+		if (rest === '' || /^[\s\p{P}]/u.test(rest)) return true;
 	}
 	return false;
 }
@@ -150,7 +165,7 @@ export function listCandidates(times, currentStable = null) {
  * @param {Record<string, string>} input.times npm `time` 文档（含 created / modified）
  * @param {string|null} input.currentStable 当前 stable 指向的版本（没有就是 null）
  * @param {Record<string, { tagExists?: boolean, ciGreen?: boolean, release?: { draft?: boolean, prerelease?: boolean, body?: string } }>} input.evidence
- *   每个候选的证据：tag 是否存在、tag 提交的 CI 是否绿、Release 是否 draft / prerelease、正文是否独占一行标了 urgent
+ *   每个候选的证据：tag 是否存在、tag 提交的 CI 是否绿、Release 是否 draft / prerelease、正文是否在行首标了 urgent
  * @param {number|Date} input.now 注入当前时间（测试用；不传取 Date.now）
  * @param {number} input.observeDays 观察期（天）
  * @returns {string|null}

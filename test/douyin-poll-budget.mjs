@@ -77,7 +77,19 @@ function makeChannel({ diag = [], read } = {}) {
 }
 
 {
-	// ④ 预算充足：照常把该读的会话都读完，不记「预算用完」
+	// ④ 快路径耗掉的时间要从预算里扣：先花 1.5 秒再走驱动，驱动只能拿到剩下的 ~1.5 秒
+	const ch = makeChannel();
+	ch.readViaHttp = async () => { await new Promise((r) => setTimeout(r, 1500)); return null; };
+	const before = Date.now();
+	await ch.readConversation({ c: { time: '' }, name: 'A', key: 'budget-http', st: null, sig: 'new', unread: true }, before + 8000);
+	const call = ch.reads[0];
+	assert.ok(call, '快路径没结果时应当回落到驱动读取');
+	const budget = Number(call.opts.deadlineMs) - (before + 1500);
+	assert.ok(budget >= 0 && budget <= 2500, `快路径花掉 1.5 秒后驱动只剩 ~1.5 秒（实际 ${budget}ms）`);
+}
+
+{
+	// ⑤ 预算充足：照常把该读的会话都读完，不记「预算用完」
 	const diag = [];
 	const ch = makeChannel({ diag });
 	await ch.pollInner(Date.now() + 60_000);

@@ -12,6 +12,7 @@ import { tmpHome } from './_tmp.mjs';
 process.env.DSH_HOME = tmpHome('diag-op-');
 const { openDatabase } = await import('../lib/db.js');
 const { ChatGateway } = await import('../lib/gateway.js');
+const { newOpId } = await import('../lib/gateway-dispatch.js');
 const db = openDatabase();
 
 function makeGateway(diagEntries) {
@@ -83,6 +84,15 @@ const item = { m: { chatType: 'private', targetId: '1', nickname: '某人', user
 	gw.note('sent', { channelId: 'private:1', text: 'x', op: 'deadbeef' });
 	assert.equal(gw.decisions[0].op, 'deadbeef', '给了 op 就要带上');
 	gw.outbox.stop();
+}
+
+{
+	// ⑤ op id 形状：8 位十六进制，连续两次不能撞
+	const a = newOpId();
+	const b = newOpId();
+	assert.match(a, /^[0-9a-f]{8}$/, `newOpId 要是 8 位十六进制，实际 ${a}`);
+	assert.match(b, /^[0-9a-f]{8}$/, `newOpId 要是 8 位十六进制，实际 ${b}`);
+	assert.notEqual(a, b, '连续两次生成的 op 不能相同');
 }
 
 db.close();

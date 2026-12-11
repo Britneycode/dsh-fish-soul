@@ -41,6 +41,21 @@ const REAL_BEARER = `${'Ab1'.repeat(8)}`;      // 24 位、含数字
 	// 但真实密钥必须继续隐
 	assert.ok(!redactText(REAL_SK).includes('a1b2c3d4'), `真实 sk- 密钥必须隐去：${redactText(REAL_SK)}`);
 	assert.ok(!redactText(`Bearer ${REAL_BEARER}`).includes('Ab1'), '真实 Bearer 令牌必须隐去');
+	// sk- 规则按「sk- 后总长 ≥20」判断：分段短、没有 16 位连续段的 proj key 也要隐去。
+	const SK_PROJ = `sk-proj-${'a1B2c3D4'.repeat(4)}`;
+	const SK_ANT = `sk-ant-api03-${'e5F6g7H8'.repeat(4)}`;
+	const SK_SHORT_SEG = ['sk-proj', 'cE1fC6', 'xC8bH6', 'aB3'].join('-'); // 22 位、最长连续段 6
+	for (const key of [SK_PROJ, SK_ANT, SK_SHORT_SEG]) {
+		assert.equal(redactText(key), '[已隐去]', `长 sk- 密钥必须整段隐去：${key}`);
+	}
+	// 裸 JWT / Bearer JWT：三段 base64url，整段隐去。
+	const JWT = `eyJ${'a1B2c3D4'.repeat(3)}.${'e5F6g7H8'.repeat(3)}.${'i9J0k1L2'.repeat(3)}`;
+	assert.equal(redactText(JWT), '[已隐去]', '裸 JWT 必须隐去');
+	assert.equal(redactText(`Bearer ${JWT}`), 'Bearer [已隐去]', 'Bearer JWT 必须隐去');
+	// 不能误伤：模型名 / 版本后缀 / uid / 时间戳 / 版本号 / 已脱敏占位符。
+	for (const s of ['sk-learn-assistant-v2', 'sk-gpt-4o-20241022', '7000000000000000001', '1735689600000', 'v0.19.49', '[REDACTED_TOKEN] failed']) {
+		assert.equal(redactText(s), s, `普通文本不能被误伤：${s}`);
+	}
 	// Authorization 头仍然整段隐（占位符也一样）
 	assert.equal(redactText('Authorization: Basic {{SECRET_x}}'), 'Authorization: Basic [已隐去]');
 }

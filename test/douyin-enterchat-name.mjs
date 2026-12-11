@@ -25,9 +25,9 @@ function matches(el, sel) {
   return false;
 }
 
-function makeEl(className, innerText, rect, { children = [], attrs = {}, onClick = null } = {}) {
+function makeEl(className, innerText, rect, { children = [], attrs = {}, onClick = null, record = null, label = className } = {}) {
   const el = {
-    className, innerText, children, attrs,
+    className, innerText, children, attrs, label,
     parentElement: null,
     getBoundingClientRect: () => rect,
     querySelector(sel) {
@@ -39,44 +39,57 @@ function makeEl(className, innerText, rect, { children = [], attrs = {}, onClick
       return null;
     },
     querySelectorAll() { return []; },
-    dispatchEvent() {},
-    click() { if (onClick) onClick(); },
+    dispatchEvent(ev) { record?.({ label, ev: (ev && ev.type) || String(ev) }); return true; },
+    click() { record?.({ label, ev: 'click()' }); if (onClick) onClick(); },
   };
   return el;
 }
+
+/** 假的 PointerEvent / MouseEvent：只保留脚本会读的 type。 */
+class FakeEvent {
+  constructor(type) { this.type = type; }
+}
+const FakePointerEvent = FakeEvent;
+const FakeMouseEvent = FakeEvent;
 
 /**
  * 一条会话项：外层 wrapper + title/time/desc 三个子元素。
  * `attrs` 用来区分「带 data-e2e 的条目」和「只有 class 的条目」。
  */
-function makeRow({ title, time, preview, y, attrs = {}, onClick = null }) {
+function makeRow({ title, time, preview, y, attrs = {}, onClick = null, record = null }) {
   const rect = { top: y, left: 0, width: 324, height: 67 };
   return makeEl('conversationConversationItemwrapper', `${title}\n${time}\n${preview}`, rect, {
-    attrs, onClick,
+    attrs, onClick, record, label: title,
     children: [
-      makeEl('conversationConversationItemtitle', title, { top: y, left: 0, width: 200, height: 20 }),
-      makeEl('ConversationItemTagNextToTitlewrapper', time, { top: y, left: 200, width: 60, height: 20 }),
-      makeEl('ConversationItemDescwrapper', preview, { top: y + 30, left: 0, width: 300, height: 20 }),
+      makeEl('conversationConversationItemtitle', title, { top: y, left: 0, width: 200, height: 20 }, { record, label: title + '/title' }),
+      makeEl('ConversationItemTagNextToTitlewrapper', time, { top: y, left: 200, width: 60, height: 20 }, { record, label: title + '/time' }),
+      makeEl('ConversationItemDescwrapper', preview, { top: y + 30, left: 0, width: 300, height: 20 }, { record, label: title + '/desc' }),
     ],
   });
 }
 
 function makeDom(rows) {
   const clicked = [];
-  const items = rows.map((r, i) => makeRow({
-    ...r,
-    y: i * 70,
-    onClick: () => clicked.push(r.title),
-  }));
+  const log = [];
   const all = [];
-  for (const it of items) all.push(it, ...it.children);
-  return {
+  const dom = {
     clicked,
+    log,
+    phase: 'idle',
     document: {
       querySelector(sel) { return all.find((el) => matches(el, sel)) || null; },
       querySelectorAll(sel) { return all.filter((el) => matches(el, sel)); },
     },
   };
+  const record = (e) => log.push({ phase: dom.phase, ...e });
+  const items = rows.map((r, i) => makeRow({
+    ...r,
+    y: i * 70,
+    record,
+    onClick: () => clicked.push(r.title),
+  }));
+  for (const it of items) all.push(it, ...it.children);
+  return dom;
 }
 
 /**
@@ -86,32 +99,42 @@ function makeDom(rows) {
  *   · 发送阶段一旦跑到输入框聚焦就记 typed —— 用来断言失败时根本没走到打字。
  */
 function fakeBrowser(dom) {
-  const counts = { firstScan: 0, retryScan: 0, typed: 0 };
-  return {
+  const counts = { firstScan: 0, retryScan: 0, typed: 0, hasInput: 0 };
+  const b = {
     events: [],
     counts,
+    /** 测试可设为布尔数组，按调用顺序决定 hasInput 结果（默认 true）。 */
+    hasInputResults: null,
     goto: async () => {},
     eval: async (script) => {
       const s = String(script);
       if (s.includes('location.href')) return 'https://www.douyin.com/jingxuan';
-      if (s.includes("FIND.one(target.el, 'conversationDesc')")) {
-        counts.firstScan += 1;
+      const runPage = (phase) => {
+        dom.phase = phase;
         const fn = new Function('document', 'window', 'PointerEvent', 'MouseEvent', `return (${s})`);
-        return fn(dom.document, {}, class {}, class {});
+        return fn(dom.document, {}, FakePointerEvent, FakeMouseEvent);
+      };
+      if (s.includes('const want = ')) {
+        counts.firstScan += 1;
+        return runPage('first');
       }
-      if (s.includes('picked.row.el.click()')) {
+      if (s.includes('picked.row.el')) {
         counts.retryScan += 1;
-        const fn = new Function('document', `return (${s})`);
-        return fn(dom.document);
+        return runPage('retry');
       }
       if (s.includes('el.focus()')) {
         counts.typed += 1;
         return null;
       }
-      if (s.includes('return Boolean((ta')) return true; // hasInput
+      if (s.includes('return Boolean((ta')) {
+        counts.hasInput += 1;
+        if (Array.isArray(b.hasInputResults) && b.hasInputResults.length) return b.hasInputResults.shift();
+        return true;
+      }
       return { inChat: false, panelOpen: true, convCount: 1, hasMsgBtn: true, name: '' };
     },
   };
+  return b;
 }
 
 test('标题里夹零宽字符时，仍能按名字进会话（#379）', async () => {
@@ -157,6 +180,51 @@ test('两次都找不到时，报错里的「现有」也去掉零宽字符（#3
     },
   );
   assert.deepEqual(dom.clicked, [], '找不到时不能点任何会话');
+});
+
+test('not found 回显的调用方名字也去掉零宽字符（#379）', async () => {
+  const dom = makeDom([{ title: '张三', time: '刚刚', preview: '你好' }]);
+  const b = fakeBrowser(dom);
+  await assert.rejects(
+    () => enterChat(b, `不存${ZW}在的人`, { deadlineMs: Date.now() + 60_000 }),
+    (e) => {
+      assert.match(e.message, /找不到会话「不存在的人」/);
+      assert.ok(!e.message.includes(ZW), '回显不能带看不见的零宽字符');
+      return true;
+    },
+  );
+});
+
+test('ambiguous 回显的调用方名字也去掉零宽字符（#379）', async () => {
+  const dom = makeDom([
+    { title: '张三', time: '刚刚', preview: '你好' },
+    { title: '张三 2', time: '昨天 23:29', preview: '在吗' },
+  ]);
+  const b = fakeBrowser(dom);
+  await assert.rejects(
+    () => enterChat(b, `张${ZW}三`, { deadlineMs: Date.now() + 60_000 }),
+    (e) => {
+      assert.match(e.message, /会话名「张三」匹配到多个候选/);
+      assert.ok(!e.message.includes(ZW), '回显不能带看不见的零宽字符');
+      return true;
+    },
+  );
+});
+
+test('第二遍重试发出与第一遍相同的点击序列（#379）', async () => {
+  const dom = makeDom([{ title: '张三', time: '刚刚', preview: '你好' }]);
+  const b = fakeBrowser(dom);
+  b.hasInputResults = [false, true]; // 第一遍点开但还没看到输入框 → 走第二遍
+  const ok = await enterChat(b, '张三', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, true);
+  assert.equal(b.counts.firstScan, 1);
+  assert.equal(b.counts.retryScan, 1, '第二遍点击脚本必须执行');
+
+  const seq = (phase) => dom.log.filter((e) => e.phase === phase).map((e) => e.ev);
+  const first = seq('first');
+  const retry = seq('retry');
+  assert.ok(first.length > 1, '第一遍应是多层事件，不是单点 click()');
+  assert.deepEqual(retry, first, '第二遍必须复用同一套点击序列');
 });
 
 test('want「刚刚」规范化后为空时，绝不回退到列表第一项（#379 审查）', async () => {

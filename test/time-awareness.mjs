@@ -8,7 +8,7 @@
 //   2. idle 必须在本轮 journal.add **之前**取，否则永远是「刚刚」
 import assert from 'node:assert/strict';
 
-import { stateLineText, weekdayOf, idleLabel, formatPromptTime, stateLineFor, hostContextSuppressed, TIME_DISPLAY_MODES } from '../lib/time-awareness.js';
+import { stateLineText, weekdayOf, idleLabel, formatPromptTime, nowLabelText, stateLineFor, hostContextSuppressed, TIME_DISPLAY_MODES } from '../lib/time-awareness.js';
 import { ChatJournal } from '../lib/soul-memory.js';
 
 const ok = (m) => console.log('✓', m);
@@ -185,9 +185,65 @@ ok('idleLabel：分 / 小时 / 天，30 分钟内静默');
 		'index.js 的 stateLine 必须把 proactive.timeDisplay 传进 stateLineFor');
 	assert.ok(/configured:\s*currentConfig\.proactive\?\.suppressHostContext\s*===\s*true/.test(src),
 		'index.js 必须把 proactive.suppressHostContext 传给宿主屏蔽判定');
+	assert.ok(/return nowLabelText\(life\.stateSnapshot\(\)\.clock\.virtualIsoLocal,\s*currentConfig\.proactive\?\.timeDisplay\s*\?\?\s*'auto'\)/.test(src),
+		'index.js 的 nowLabel 必须跟随 proactive.timeDisplay');
 	assert.equal((src.match(/suppressHostContext:\s*hostContextSuppressedFor\(/g) ?? []).length, 2,
 		'mountSectionsFor 与 gateway.agentSections 两处都得走同一个判定');
 	ok('#380 接线：时间档位与宿主屏蔽开关都接进 index.js');
+}
+
+// ── 11. #380 nowLabel：主动开口 / 定时任务的前缀也跟随档位 ──
+{
+	const iso = '2026-11-19 18:11:00';
+	assert.equal(nowLabelText(iso, 'auto'), '现在是 2026-11-19 18:11', 'auto 保持原来的精确到分钟');
+	assert.equal(nowLabelText(iso, 'minute'), '现在是 2026-11-19 18:11', 'minute 精确到分钟');
+	assert.equal(nowLabelText(iso, 'date'), '现在是 2026-11-19', 'date 只给日期');
+	ok('#380 nowLabelText：auto/minute 保持原行为，date 不泄露时间');
+}
+
+// ── 12. #380 date 模式：主动开口唤醒文本不泄露完整时间（真走 triggerProactive）──
+{
+	const { tmpHome } = await import('./_tmp.mjs');
+	const prevHome = process.env.DSH_HOME;
+	process.env.DSH_HOME = tmpHome('dsh-380-wake-');
+	const { openDatabase } = await import('../lib/db.js');
+	const { ChatGateway } = await import('../lib/gateway.js');
+	const db = openDatabase();
+	try {
+		let wake = '';
+		const gw = new ChatGateway({
+			ctx: { get: () => undefined },
+			db,
+			clock: { now: () => Date.now() },
+			getConfig: () => ({ qq: { enabled: true }, masterQqUin: '10001' }),
+			log: () => {},
+			channel: { connected: true, selfId: '1000', send: async () => 'mid-1', isFriend: () => true },
+			soul: {
+				beginTurn: () => {},
+				nowLabel: () => nowLabelText('2026-11-19 18:11:00', 'date'),
+				resolvePerson: () => null, memorizeUnanswered: () => {},
+				availability: () => 'idle', personaName: () => '小鱼', recallInfo: () => []
+			}
+		});
+		gw.judgeTurn = async () => {};
+		const agent = { id: 'sess-380-wake', followup: async (payload) => { wake = payload.content[0].text; } };
+		gw.ensureSession = async () => agent;
+		gw.bound.set(agent.id, { channel_id: 'private:10001', session_id: agent.id, workspace_path: process.env.DSH_HOME, title: 'QQ·主人', paused: 0 });
+		const p = gw.triggerProactive('private:10001', '好久没说话了');
+		await new Promise((r) => setTimeout(r, 40));
+		assert.ok(wake.startsWith('【主动开口】'), `应取到唤醒文本，实际：${wake}`);
+		assert.ok(wake.includes('2026-11-19'), `日期仍要在，实际：${wake}`);
+		assert.ok(!/\d{2}:\d{2}/.test(wake), `date 模式唤醒文本不能出现完整时间，实际：${wake}`);
+		const waiterKey = [...gw.waiters.keys()][0];
+		gw.waiters.get(waiterKey)?.resolve(true);
+		clearTimeout(gw.waiters.get(waiterKey)?.timer);
+		gw.waiters.delete(waiterKey);
+		await p;
+	} finally {
+		db.close();
+		if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
+	}
+	ok('#380 date 模式：主动开口唤醒文本只剩日期，不泄露完整时间');
 }
 
 console.log('时间观念：测试全部通过');

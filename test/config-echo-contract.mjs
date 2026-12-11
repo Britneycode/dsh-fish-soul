@@ -532,6 +532,21 @@ ok(`逐键保存 → 回显一致（${roundTrips} 个键；只读跳过 ${readOn
 	ok('#380 时间显示非法枚举：拒绝或明确归一，不静默丢弃');
 }
 {
+	// #380 回归：旧配置里 timeDisplay 被手改成非法值时，保存无关字段不能跟着失败。
+	// 读取现值时非法旧值归一为 auto；body 明确提交非法值仍然拒绝且不写盘。
+	saveConfig({ proactive: { timeDisplay: 'bogus' } });
+	const unrelated = await post('/life/proactive-config', { dailyMaxCount: 12 });
+	assert.equal(unrelated.ok, true, `旧值非法时保存无关字段也应成功，实际 ${JSON.stringify(unrelated)}`);
+	assert.equal((await get('/life/state')).proactiveConfig.timeDisplay, 'auto', '非法旧值读取时应归一为 auto');
+	assert.equal(getPath(storedConfig(), ['proactive', 'timeDisplay']), 'auto', '归一后的 auto 应落盘，不能把 bogus 留着');
+	const before = JSON.stringify(storedConfig().proactive ?? {});
+	const rejected = await post('/life/proactive-config', { timeDisplay: 'bogus' });
+	assert.equal(rejected.ok, false, 'body 明确提交非法 timeDisplay 必须拒绝');
+	assert.equal(JSON.stringify(storedConfig().proactive ?? {}), before, '被拒时不能改动已存配置');
+	assert.equal((await get('/life/state')).proactiveConfig.timeDisplay, 'auto', '被拒时不能改动已存值');
+	ok('#380 旧配置非法值：无关字段照常保存；body 非法值仍拒绝且不写盘');
+}
+{
 	// 白名单：混入非法项必须整批拒，且不改动已存配置（不做「能用的留下」的部分成功）
 	await post('/channels/qq-config', { groupAllowList: ['123456789'] });
 	const before = JSON.stringify(storedConfig().qq?.groupAllowList ?? []);

@@ -155,5 +155,22 @@ function makeChannel(driverFor) {
 	ok('上层：sent / unconfirmed / failed 三态齐全，UI 认得新 kind');
 }
 
+// ── ⑨ #382：裸 19 位群 convId 必须放行并原样传给驱动 ──
+{
+	const BARE_GROUP = '7512345678901234567';
+	const seen = [];
+	const ch = makeChannel(() => ({
+		sendText: async (name, text, convId) => { seen.push({ name, text, convId }); return { ok: true, verified: true }; }
+	}));
+	const r = await ch.send('裸号测试群', [{ type: 'text', text: '在的' }], BARE_GROUP);
+	assert.equal(r.ok, true, '裸群 ID 不能因为形状被拒');
+	assert.equal(r.delivered, true);
+	assert.equal(seen.length, 1);
+	assert.equal(seen[0].convId, BARE_GROUP, '群 ID 原样传给驱动做目标匹配');
+	// 放松只针对合法的裸 19 位：垃圾形状仍要拒发。
+	await assert.rejects(() => ch.send('裸号测试群', [{ type: 'text', text: 'x' }], 'abc'), /身份/);
+	ok('#382 裸 19 位群 convId：放行并原样传给驱动；垃圾形状仍拒发');
+}
+
 clearInterval(keepAlive);
 console.log('\ndouyin-delivered ok');

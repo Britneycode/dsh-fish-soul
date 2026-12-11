@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {
 	parseSingleConversation, isSingleConversation, peerUidFromConversation,
-	soleConversationId, soleSingleConversationId, conversationIdentity, isPeerMessage, senderBelongsToConversation
+	soleConversationId, soleSingleConversationId, conversationIdentity, isPeerMessage, senderBelongsToConversation,
+	isDouyinConversationId, isGroupConversationId
 } from '../lib/douyin-conversation.js';
 
 const ME = '7000000000000000001';
@@ -85,4 +86,28 @@ console.log('✓ 抖音会话身份：会话 ID 解析 / 推对端 / 唯一性 /
 	assert.ok(soleSingleConversationId([groupNoId]).groupLike, '空 convId 的群也要被标成群');
 	assert.equal(soleSingleConversationId([single, groupNoId]).id, '', '单聊 + 空 convId 的群混在一起：不能把单聊当唯一证据');
 	console.log('✓ #169 兜底「唯一单聊」把群挡在外面');
+}
+
+// #382：抖音 Web 的群会话 ID 是**裸 19 位数字**（运行时日志 898 条实测），
+// 既不是单聊 `0:1:`，也不是注释里写的 `<数字>:<数字>:...`。
+// 结构校验必须接受它，否则读帧、目标匹配、发送前校验全部把它当成「没有身份」。
+{
+	const BARE = '7512345678901234567'; // 19 位，跟真实群 convId 同形状
+	assert.equal(isDouyinConversationId(BARE), true, '裸 19 位群 convId 必须被接受');
+	assert.equal(isDouyinConversationId(`  ${BARE}\n`), true, '容忍首尾空白后仍是合法群 ID');
+	assert.equal(isDouyinConversationId(`0:1:${ME}:${PEER}`), true, '单聊形状不回归');
+	assert.equal(isDouyinConversationId('7512345678901234567:987654321098765432:0'), true, '冒号式群形状不回归');
+	assert.equal(isGroupConversationId(BARE), true, '裸数字是群 ID');
+	assert.equal(isGroupConversationId('7512345678901234567:987654321098765432:0'), true, '冒号式是群 ID');
+	assert.equal(isGroupConversationId(`0:1:${ME}:${PEER}`), false, '单聊不是群 ID');
+
+	// 严格限定形状：不能把任意数字/垃圾放进来（会话 ID 是身份）
+	for (const bad of [
+		'', 'abc', '0:2:1:2', '0:1:x:2', '0:1:123:456:789',
+		'123456789012345678', '12345678901234567890', '0123456789012345678',
+		`${BARE}:`, `x${BARE}`, BARE.slice(1)
+	]) {
+		assert.equal(isDouyinConversationId(bad), false, `非法会话 ID 必须拒绝：${JSON.stringify(bad)}`);
+	}
+	console.log('✓ #382 裸 19 位群 convId 被接受；单聊/冒号群不回归；非法形状仍拒绝');
 }

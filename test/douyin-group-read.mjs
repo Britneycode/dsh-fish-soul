@@ -115,4 +115,32 @@ const groupMsg = (seq, text, name) => ({
 	ok('群会话：convId 被固定（串会话防线在）');
 }
 
+// ── #382：裸 19 位群会话 ID（实测形状）也要能入库、推进游标 ──
+//
+// 运行时日志里 898 条群 convId 全是裸数字，既不是 `0:1:` 也不是冒号形状。
+// 以前 isDouyinConversationId 不认它 ⇒ 推送/接口目标被清空、群被当成「推不出对端」。
+// 这里故意**不带 convType**：群判定必须能靠会话 ID 本身（裸 19 位）认出来。
+{
+	const BARE_GROUP = '7512345678901234567';
+	const msgs = [{ fromMe: false, seq: '960', text: '裸号群里的消息', time: Date.now(), senderId: SENDER, senderName: '群成员甲', convId: BARE_GROUP }];
+	let got = [];
+	const ch = new DouyinChannel({
+		db, host: {}, getConfig: () => ({ groups: [] }), selfSecUid: '9000000000000000001',
+		driver: { read: async () => ({ ok: true, messages: msgs, convId: BARE_GROUP }) },
+		onMessage: async (m) => { got.push(m); return { queued: true }; }
+	});
+	await ch.readConversation({ c: { time: '' }, name: '裸号测试群', key: 'conv-bare-group', st: null, sig: 'new', unread: true });
+	const rows = db.prepare("SELECT payload FROM douyin_inbox WHERE channel_id='douyin-group:裸号测试群'").all();
+	assert.equal(rows.length, 1, '裸 19 位群消息要能入库');
+	assert.equal(got.length, 1, '裸 19 位群消息要交给网关');
+	assert.equal(got[0].chatType, 'group', '必须按群处理，不能当单聊');
+	assert.equal(got[0].userId, `douyin:${SENDER}`, '群里仍按发言人 uid 认人');
+	assert.equal(got[0].convId, BARE_GROUP, '裸群 ID 原样带下去（发送要用它做目标匹配）');
+	const cur = getKv(db, 'conv-bare-group', null);
+	assert.notEqual(cur, null, '游标要写下来');
+	assert.equal(cur.group, true, '游标要记住这是群');
+	assert.equal(cur.convId, BARE_GROUP, '游标里的群 ID 是裸 19 位');
+	ok('#382 裸 19 位群 convId：入库 + 交网关 + 游标推进');
+}
+
 console.log('抖音群聊入库：测试全部通过');

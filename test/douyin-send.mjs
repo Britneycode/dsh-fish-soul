@@ -92,6 +92,17 @@ test('send：没有 convId / convId 形状不对 → 拒发且通道一次都没
 	db.close();
 });
 
+test('send：#382 裸 19 位群 convId 放行并原样交给通道', async () => {
+	const { db, adapter, sent } = makeAdapter();
+	const BARE_GROUP = '7512345678901234567'; // 实测群会话形状：裸 19 位数字
+	const r = await adapter.send({ channel_id: 'douyin-group:测试群' }, '在的', [], BARE_GROUP);
+	assert.equal(r.ok, true, '合法的裸群 ID 不能被形状闸门拦住');
+	assert.equal(sent.length, 1, '要真的交给通道');
+	assert.equal(sent[0].convId, BARE_GROUP, '群 ID 原样传下去做目标匹配');
+	assert.equal(sent[0].name, '测试群', 'douyin-group: 前缀要剥掉，名字只用来找会话');
+	db.close();
+});
+
 test('send：没接上通道 / 没有可发内容 → 拒发', async () => {
 	const db = openDatabase();
 	const bare = new DouyinAdapter({ db, getConfig: () => ({}) });

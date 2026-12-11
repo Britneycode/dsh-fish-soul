@@ -26,6 +26,8 @@ new DouyinInbox(db).status();
 
 const SELF = '1888295424633712';
 const GROUP_CONV = '7' + '000111222' + ':333:444'; // 命中 GROUP_CONV_RE（<数字>:<数字>:<数字>）
+// #382：实测的群会话 ID 是裸 19 位数字（运行时日志 898 条），不是冒号形状。
+const BARE_GROUP = '7512345678901234567';
 const GROUP_NAME = '测试群';
 const keyOf = (name) => `douyin.conv.${createHash('sha1').update(String(name)).digest('hex').slice(0, 16)}`;
 
@@ -106,6 +108,22 @@ test('③ 超时还学不到游标：真丢，记账 + 留痕', async () => {
 	assert.equal(ch.parkedGroupPush?.size ?? 0, 0, '超时该真丢、清空');
 	assert.ok((ch.pushStats.droppedNoGroupCursor ?? 0) >= 1, '真丢要记 droppedNoGroupCursor');
 	assert.ok(!inboxTexts().includes('这条会超时丢'), '超时丢弃的不该入库');
+});
+
+test('④ #382 裸 19 位群 convId：推送帧按群处理，登记游标后补收入库', async () => {
+	db.exec('DELETE FROM douyin_inbox');
+	db.prepare("DELETE FROM kv WHERE key LIKE 'douyin.conv.%'").run();
+	shared.host.browser.events = [groupFrame(BARE_GROUP, ['裸号群推送'], { senderId: SENDER })];
+	const noIdentityBefore = shared.pushStats.droppedNoIdentity ?? 0;
+	await shared.consumePushFrames();
+	assert.equal(shared.pushStats.droppedNoIdentity ?? 0, noIdentityBefore, '不能被当成「解不出身份的私信帧」丢掉');
+	assert.ok(shared.parkedGroupPush?.size >= 1, '没有游标时要攒进群侧（说明已经认出是群）');
+	// 登记群游标后下一轮补收 —— 和冒号式群走同一条路
+	setKv(db, keyOf('裸号群'), { name: '裸号群', convId: BARE_GROUP, group: true, members: { [SENDER]: '群成员甲' }, window: [], readAt: 0 });
+	shared.host.browser.events = [];
+	await shared.consumePushFrames();
+	assert.ok(inboxTexts().includes('裸号群推送'), `登记游标后必须补收入库，实际 ${JSON.stringify(inboxTexts())}`);
+	assert.equal(shared.parkedGroupPush?.size ?? 0, 0, '补收后清空');
 });
 
 console.log('douyin-group-push-park: all assertions passed');

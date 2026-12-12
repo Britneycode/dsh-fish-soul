@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 0.19.51 |
+| 版本 | 0.19.52 |
 | Node engines | >=22.5.0 |
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
@@ -16,7 +16,7 @@
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
 | 日常命令跑的套件数 | 341（= 真套件 − skip 正则命中的套件） |
-| HEAD | `d9dd48d` |
+| HEAD | `bf0b8f5` |
 
 ## 机械约束闸
 

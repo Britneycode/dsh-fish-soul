@@ -1,5 +1,6 @@
 /**
- * #394：currentPeer() 把置顶会话当成「当前打开的会话」，导致主动私信对非置顶会话全拒发。
+ * #394 / #398：currentPeer() 把置顶会话或列表首行当成「当前打开的会话」，
+ * 导致主动私信认错人、拿不到 convId 而拒发。
  *
  * 这里跑的是 currentPeer 里真实的页面脚本（从源码里按 `const CUR_JS = String.raw` 抽出，
  * 注入真实的 pageFindHelper()），喂假 DOM 执行；不复制一份匹配实现 —— 证明修的是生产路径。
@@ -57,14 +58,21 @@ function makeEl(tagName, className, { text = '', children = [], rect = { width: 
 /**
  * 造一页私信：输入框让 inChat 为真；会话项按 top 排。
  * rows 里 pinned 行带实测的 isStickOnTop class，active 行带选中 class。
+ * header 是聊天区标题栏（真实页面在 .componentsEntrywrapper 里）。
  */
-function runPage(rows) {
+function runPage(rows, { header = '' } = {}) {
   const items = rows.map((r) => makeEl('div', r.className ?? 'conversationConversationItemwrapper', {
     rect: { top: r.y, left: 0, width: 324, height: 67 },
     children: [makeEl('div', 'conversationConversationItemtitle', { text: r.name })],
   }));
   const input = makeEl('div', 'msg-input', { rect: { top: 1000, left: 0, width: 400, height: 40 }, attrs: { 'data-e2e': 'msg-input' } });
-  const root = makeEl('div', 'im-root', { children: [...items, input] });
+  const headerEls = header
+    ? [makeEl('div', 'StackLayoutStackChatHeaderuser', { text: header })]
+    : [];
+  const entry = makeEl('div', 'componentsEntrywrapper', {
+    children: [...headerEls, makeEl('div', 'StackLayoutStackChatHeadertitle', { text: '消息' })],
+  });
+  const root = makeEl('div', 'im-root', { children: [...items, input, entry] });
   const document = {
     querySelectorAll: (sel) => root.querySelectorAll(sel),
     querySelector: (sel) => root.querySelector(sel),
@@ -105,6 +113,22 @@ test('非置顶场景行为与旧版一致：按位置取最上面一项', () =>
 test('页面脚本里确实带置顶过滤（防止只改测试不改生产脚本）', () => {
   assert.ok(/isStickOnTop/.test(CUR_SCRIPT), 'currentPeer 的页面脚本要认 isStickOnTop 标记');
   assert.ok(typeof __test === 'object', '模块加载正常');
+});
+
+test('#398：无 active、目标不在首行时，按聊天区标题栏认当前会话', () => {
+  const r = runPage(rows('首行别人', '目标好友', '别的会话'), { header: '目标好友(320)' });
+  assert.equal(r.inChat, true);
+  assert.equal(r.via, 'chat-header', '标题栏是当前会话的可靠信号');
+  assert.equal(r.name, '目标好友', '不得拿首行的名字当当前会话');
+});
+
+test('#398：标题栏群成员数只剥括号，昵称尾部裸数字保留', () => {
+  const withDigits = runPage(rows('别的会话'), { header: '好友123' });
+  assert.equal(withDigits.name, '好友123', '昵称尾部裸数字不能剥');
+  const group = runPage(rows('别的会话'), { header: '群名(320)' });
+  assert.equal(group.name, '群名', '括号包裹的成员数要剥掉');
+  const sidebarOnly = runPage(rows('目标好友'), { header: '消息' });
+  assert.equal(sidebarOnly.name, '目标好友', '侧边栏「消息」不算标题栏，回退继续走列表');
 });
 
 console.log('douyin-current-peer: all assertions passed');

@@ -186,7 +186,7 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) .fs-switch:not([aria-c
 .fs-native-btn{flex:none;transition:transform var(--fs-dur-fast) var(--fs-ease-out)}
 .fs-native-btn:active:not(:disabled){transform:scale(.97)}
 .fs-native-btn.fs-native-danger{color:var(--status-error)}
-.fs-native-btn.fs-native-danger.fs-btn-danger-fill{border-color:var(--fs-danger-fill);background:var(--fs-danger-fill);color:#fff}
+.fs-native-btn.fs-native-danger.fs-btn-danger-fill{border-color:var(--fs-danger-fill,#b3382e);background:var(--fs-danger-fill,#b3382e);color:#fff}
 .fs-native-btn.fs-native-ghost{color:var(--fg-secondary);font-weight:500}
 @media (hover:hover){.fs-native-btn.fs-native-ghost:hover:not(:disabled){color:var(--fg-primary);background:var(--bg-hover)}}
 
@@ -203,12 +203,12 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) .fs-btn{box-shadow:ins
   .fs-btn.ghost:hover:not(:disabled){color:var(--fg-primary)}
   .fs-btn.primary:hover:not(:disabled){background:var(--accent-hover)}
   .fs-btn.danger:hover:not(:disabled){background:var(--bg-hover)}
-  .fs-btn-danger-fill:hover:not(:disabled),.fs-btn.danger.fs-btn-danger-fill:hover:not(:disabled),.fs-native-btn.fs-native-danger.fs-btn-danger-fill:hover:not(:disabled){background:color-mix(in srgb,var(--fs-danger-fill) 92%,#fff);color:#fff}
+  .fs-btn-danger-fill:hover:not(:disabled),.fs-btn.danger.fs-btn-danger-fill:hover:not(:disabled),.fs-native-btn.fs-native-danger.fs-btn-danger-fill:hover:not(:disabled){background:color-mix(in srgb,var(--fs-danger-fill,#b3382e) 92%,#fff);color:#fff}
 }
 .fs-btn:active:not(:disabled){background:var(--bg-active);transform:translateY(1px) scale(.985);box-shadow:inset 0 0 0 1px var(--fs-line-strong),inset 0 1px 2px rgba(0,0,0,.18)}
 .fs-btn.primary:active:not(:disabled){background:var(--accent);filter:brightness(.94);box-shadow:inset 0 1px 2px rgba(0,0,0,.2)}
 .fs-btn.ghost:active:not(:disabled){box-shadow:none}
-.fs-btn.fs-btn-danger-fill:active:not(:disabled),.fs-btn.danger.fs-btn-danger-fill:active:not(:disabled),.fs-native-btn.fs-btn-danger-fill:active:not(:disabled),.fs-native-btn.fs-native-danger.fs-btn-danger-fill:active:not(:disabled){background:var(--fs-danger-fill);color:#fff;filter:brightness(.92)}
+.fs-btn.fs-btn-danger-fill:active:not(:disabled),.fs-btn.danger.fs-btn-danger-fill:active:not(:disabled),.fs-native-btn.fs-btn-danger-fill:active:not(:disabled),.fs-native-btn.fs-native-danger.fs-btn-danger-fill:active:not(:disabled){background:var(--fs-danger-fill,#b3382e);color:#fff;filter:brightness(.92)}
 .fs-btn:disabled{opacity:.4;cursor:not-allowed}
 .fs-icon-btn{display:inline-flex;flex:none;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--fg-tertiary);cursor:pointer;transition:background var(--fs-dur-fast) var(--fs-ease-out),color var(--fs-dur-fast) var(--fs-ease-out),opacity var(--fs-dur-fast) ease,transform var(--fs-dur-fast) var(--fs-ease-out)}
 @media (hover:hover){.fs-icon-btn:hover{background:var(--bg-hover);color:var(--fg-secondary)}}

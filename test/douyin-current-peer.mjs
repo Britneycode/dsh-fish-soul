@@ -30,6 +30,8 @@ const CUR_SCRIPT = readCurScript();
 function matches(el, sel) {
   for (const part of sel.split(',').map((x) => x.trim()).filter(Boolean)) {
     if (part === 'textarea') { if (el.tagName === 'textarea') return true; continue; }
+    const dot = /^\.([A-Za-z0-9_-]+)$/.exec(part);
+    if (dot) { if (String(el.className || '').split(/\s+/).includes(dot[1])) return true; continue; }
     const cls = /^\[class\*="([^"]+)"\]$/.exec(part);
     if (cls) { if (String(el.className || '').includes(cls[1])) return true; continue; }
     const e2e = /^\[data-e2e="([^"]+)"\]$/.exec(part);
@@ -60,7 +62,7 @@ function makeEl(tagName, className, { text = '', children = [], rect = { width: 
  * rows 里 pinned 行带实测的 isStickOnTop class，active 行带选中 class。
  * header 是聊天区标题栏（真实页面在 .componentsEntrywrapper 里）。
  */
-function runPage(rows, { header = '' } = {}) {
+function runPage(rows, { header = '', globalHeader = '', entry = true } = {}) {
   const items = rows.map((r) => makeEl('div', r.className ?? 'conversationConversationItemwrapper', {
     rect: { top: r.y, left: 0, width: 324, height: 67 },
     children: [makeEl('div', 'conversationConversationItemtitle', { text: r.name })],
@@ -69,10 +71,15 @@ function runPage(rows, { header = '' } = {}) {
   const headerEls = header
     ? [makeEl('div', 'StackLayoutStackChatHeaderuser', { text: header })]
     : [];
-  const entry = makeEl('div', 'componentsEntrywrapper', {
-    children: [...headerEls, makeEl('div', 'StackLayoutStackChatHeadertitle', { text: '消息' })],
-  });
-  const root = makeEl('div', 'im-root', { children: [...items, input, entry] });
+  const entryEl = entry
+    ? makeEl('div', 'componentsEntrywrapper', {
+      children: [...headerEls, makeEl('div', 'StackLayoutStackChatHeadertitle', { text: '消息' })],
+    })
+    : null;
+  const outsideEl = !entry && globalHeader
+    ? makeEl('div', 'StackLayoutStackChatHeaderuser', { text: globalHeader })
+    : null;
+  const root = makeEl('div', 'im-root', { children: [...items, input, ...(entryEl ? [entryEl] : []), ...(outsideEl ? [outsideEl] : [])] });
   const document = {
     querySelectorAll: (sel) => root.querySelectorAll(sel),
     querySelector: (sel) => root.querySelector(sel),
@@ -129,6 +136,17 @@ test('#398：标题栏群成员数只剥括号，昵称尾部裸数字保留', (
   assert.equal(group.name, '群名', '括号包裹的成员数要剥掉');
   const sidebarOnly = runPage(rows('目标好友'), { header: '消息' });
   assert.equal(sidebarOnly.name, '目标好友', '侧边栏「消息」不算标题栏，回退继续走列表');
+});
+
+test('#398 review：半角计数「消息(N)」同样不算标题栏昵称', () => {
+  const r = runPage(rows('目标好友'), { header: '消息(320)' });
+  assert.equal(r.name, '目标好友', '半角侧边栏标题不能污染 name');
+});
+
+test('#398 review：找不到 componentsEntrywrapper 时不把整页标题栏当当前会话', () => {
+  const r = runPage(rows('目标好友'), { globalHeader: '页面别处的标题', entry: false });
+  assert.equal(r.via, 'first-item', '没有聊天面板容器时继续走列表兜底');
+  assert.equal(r.name, '目标好友', '不能误认聊天面板外的同名标题栏元素');
 });
 
 console.log('douyin-current-peer: all assertions passed');

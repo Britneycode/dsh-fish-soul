@@ -44,7 +44,7 @@ try {
 	assert.deepEqual(run('').map((r) => r.id), [high, mild], '③ownerId 为空（未解析到说话人）也不炸');
 	console.log('✓ ③ 缺失路径：person 行不存在 / self / ownerId 为空均 ×1.0');
 
-	// ④ 回归钉：高相关的 stranger 记忆 > 仅沾边的 close 记忆 —— 乘算只是温和微调，不能翻转相关性。
+	// ④ 回归钉：close 下所有候选都 ×1.15，高相关记忆仍高于仅沾边的记忆，乘算不翻转内容相关性排序。
 	const eClose = run('user:bob', true).recalled;
 	const eStranger = run('user:new', true).recalled;
 	const sHighClose = eClose.find((x) => x.id === high);
@@ -52,9 +52,9 @@ try {
 	assert.equal(sHighClose.relation, 1.15, '④explain 的真实算分层必须带 close 权重');
 	assert.equal(sHighStranger.relation, 1, '④explain 的真实算分层：stranger 是 ×1.0');
 	assert.ok(Math.abs(sHighClose.score / sHighStranger.score - 1.15) < 0.01, '④close 得分恰为 stranger 的 1.15 倍');
-	assert.ok(sHighClose.score > eClose.find((x) => x.id === mild).score, '④高相关的 stranger 记忆仍高于仅沾边的 close 记忆');
+	assert.ok(sHighClose.score > eClose.find((x) => x.id === mild).score, '④close 下高相关记忆仍高于仅沾边记忆，未被 ×1.15 翻转');
 	assert.ok(eStranger.find((x) => x.id === high).score > eStranger.find((x) => x.id === mild).score, '④stranger 下高相关仍第一');
-	console.log('✓ ④ 回归钉：乘算温和，高相关陌生人记忆 > 仅沾边的 close 记忆');
+	console.log('✓ ④ 回归钉：乘算温和，高相关记忆仍主导排序');
 
 	// ⑤ 接线：断言打在真正算分的 explain 层；把 person 行删掉后 relation 必须变化
 	add.run('wire','wire','close',10,NOW-1000000,NOW-1000);

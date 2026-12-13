@@ -263,4 +263,61 @@ box.stop();
  q.stop(); db2.close();
 }
 
+// 归档取消行不能被 expired 覆盖：同一轮 flush 里前一条的 send 在途时，后一条到期行被归档
+// 标成 canceled；到期判定必须保留取消态，也不能对已归档会话再发一条放弃动态。
+{
+ const db2 = new DatabaseSync(':memory:');
+ const now2 = 10_000_000;
+ let release; const gate = new Promise((resolve) => { release = resolve; });
+ const gaveUp = [];
+ const q = new Outbox({ db: db2, channel: { connected: true, async send(cid) { if (cid === 'private:exp-a') await gate; return 'id'; } },
+  windowMs: () => 600_000, now: () => now2, onGiveUp: (item, reason) => gaveUp.push([item.channel_id, reason]) });
+ q.enqueue({ channelId: 'private:exp-a', segs: seg('a'), text: 'a' });
+ q.enqueue({ channelId: 'private:exp-b', segs: seg('old'), text: 'old' });
+ db2.prepare('UPDATE outbox SET next_at = 1').run();
+ db2.prepare("UPDATE outbox SET created_at = 1 WHERE channel_id = 'private:exp-b'").run();
+ const pending = q.flush({ force: true });
+ assert.equal(db2.prepare("SELECT status FROM outbox WHERE channel_id = 'private:exp-b'").get().status, 'queued', '前置：到期行还在队列里等判定');
+ q.cancelQueued('private:exp-b', '会话已归档，排队中的回复不再发送');
+ release(); await pending;
+ assert.equal(db2.prepare("SELECT status FROM outbox WHERE channel_id = 'private:exp-b'").get().status, 'canceled', '归档取消后到期不能覆盖成 expired');
+ assert.equal(gaveUp.filter(([cid]) => cid === 'private:exp-b').length, 0, '已归档会话不该再发放弃动态');
+ q.stop(); db2.close();
+}
+// 归档取消行不能被 gave_up 覆盖：发送在途时被归档，随后以不可重试错误失败。
+{
+ const db2 = new DatabaseSync(':memory:');
+ let release; const gate = new Promise((resolve) => { release = resolve; });
+ const gaveUp = [];
+ const q = new Outbox({ db: db2, channel: { connected: true, async send() { await gate; throw new Error('连接已断开'); } },
+  windowMs: () => 600_000, now: () => 100_000, onGiveUp: (item, reason) => gaveUp.push([item.channel_id, reason]) });
+ q.enqueue({ channelId: 'private:gu', segs: seg('x'), text: 'x' });
+ db2.prepare('UPDATE outbox SET next_at = 1').run();
+ const pending = q.flush({ force: true });
+ assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'sending', '前置：flush 已进入 send');
+ q.cancelQueued('private:gu', '会话已归档，排队中的回复不再发送');
+ release(); await pending;
+ assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'canceled', '归档取消后不可重试失败不能覆盖成 gave_up');
+ assert.equal(gaveUp.length, 0, '已归档会话不该再发放弃动态');
+ q.stop(); db2.close();
+}
+// 没归档时 expired / gave_up 照旧：状态与放弃动态都不变。
+{
+ const db2 = new DatabaseSync(':memory:');
+ const now2 = 10_000_000;
+ const gaveUp = [];
+ const q = new Outbox({ db: db2, channel: { connected: true, async send() { throw new Error('连接已断开'); } },
+  windowMs: () => 600_000, now: () => now2, onGiveUp: (item, reason) => gaveUp.push([item.channel_id, reason]) });
+ q.enqueue({ channelId: 'private:normal', segs: seg('x'), text: 'x' });
+ db2.prepare('UPDATE outbox SET next_at = 1').run();
+ await q.flush({ force: true });
+ assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'gave_up', '未归档时不可重试失败照旧 gave_up');
+ assert.equal(gaveUp.length, 1, '未归档时放弃动态照发');
+ q.enqueue({ channelId: 'private:normal-old', segs: seg('y'), text: 'y' });
+ db2.prepare('UPDATE outbox SET next_at = 1, created_at = 1 WHERE status = ?').run('queued');
+ await q.flush({ force: true });
+ assert.equal(db2.prepare("SELECT status FROM outbox WHERE channel_id = 'private:normal-old'").get().status, 'expired', '未归档时到期照旧 expired');
+ q.stop(); db2.close();
+}
+
 console.log('✓ QQ 重发队列：退避、顺序、重连、崩溃恢复及未知状态保护');

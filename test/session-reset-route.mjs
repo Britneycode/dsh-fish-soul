@@ -314,6 +314,37 @@ ok('routes 下发共享通道，面板确认框才能说明 B站 / 抖音 一起
 }
 ok('归档与取消队列在同一事务：取消失败整体回滚');
 
+// 归档事务提交之后，在途 sendReply 才以可重试错误失败：不许再新入队 queued 行，
+// 下一轮 flush 也不许把它补发出去。用可控 Promise 把时序钉死，不靠真实并发。
+{
+	const raceSession = await gw.ensureSession({ channelId: 'private:30003', chatType: 'private', targetId: '30003', title: '' });
+	const raceSessionId = raceSession.id;
+	let release; const gate = new Promise((resolve) => { release = resolve; });
+	let entered; const started = new Promise((resolve) => { entered = resolve; });
+	const tried = [];
+	const realSend = gw.channel.send;
+	const realSleep = gw.sleep;
+	gw.sleep = async () => {}; // 去掉发送前的随机停顿，让时序只停在 send 上
+	gw.channel.send = async (cid) => { tried.push(cid); entered(); await gate; throw new Error('QQ 未连接'); };
+	try {
+		const pending = gw.sendReply(raceSessionId, { text: '归档后别再发', op: 'archive-race' });
+		await started;
+		assert.equal(db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE channel_id = 'private:30003'").get().n, 0, '前置：回复还在通道里，队列应为空');
+		const archivedRace = await gw.archiveSession(raceSessionId);
+		assert.equal(archivedRace?.sessionId, raceSessionId, '前置：会话已归档');
+		release();
+		await pending;
+		assert.equal(db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE channel_id = 'private:30003' AND status IN ('queued', 'sending')").get().n, 0, '归档提交后才失败的在途回复不能再入队');
+		tried.length = 0;
+		await gw.outbox.flush({ force: true });
+		assert.equal(tried.filter((cid) => cid === 'private:30003').length, 0, '下一轮 flush 不许把归档后的回复补发出去');
+	} finally {
+		gw.channel.send = realSend;
+		gw.sleep = realSleep;
+	}
+}
+ok('归档后才失败的在途回复不再入队，flush 也不补发');
+
 // ── 面板：真渲染 ChannelPane，点「归档 / 恢复」，断言请求只带 session_id ──
 {
 	const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
@@ -422,6 +453,7 @@ ok('归档与取消队列在同一事务：取消失败整体回滚');
 	assert.match(text, /共用这条会话的 B站 也一起停/, '共享会话要说明 B站 / 抖音 也一起被拦住');
 	assert.match(text, /记忆和聊天文本都保留/, '确认文案要写清数据没删');
 	assert.match(text, /恢复/, '确认文案要写清可恢复');
+	assert.match(text, /正在发送中的那条回复可能仍会发出/, '确认文案要如实说明物理上收不回的那一条');
 	await clickInDialog(await settle(), '归档');
 	const archiveCall = calls.find((c) => c.url.endsWith('/sessions/archive'));
 	assert(archiveCall, '点「归档」要发 /sessions/archive');

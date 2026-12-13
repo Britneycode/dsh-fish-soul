@@ -235,6 +235,9 @@ function fakePresets({ defaultId = 'standard', rows, docs, onMount } = {}) {
 	};
 }
 
+/** agent 作用域的 ctx（宿主里 agentCtx 带自己的 scope） */
+const agentCtxOf = (sp) => sp.scopeCtx('agent-a');
+
 const newGateway = (presets, cfg = {}) => {
 	const logs = [];
 	const gw = new ChatGateway({
@@ -259,6 +262,21 @@ const newGateway = (presets, cfg = {}) => {
 	await gw.setupAgent({ tools: { restrict: () => {} } }, 'private:10001');
 	assert.deepEqual(mounted, ['standard'], 'PTC 默认 → 挂 standard，绝不挂 PTC');
 	ok('接线：宿主 0.3 的 PTC 预设被认出并避开');
+}
+
+// C1b 接线：**id 看不出来**的 PTC 预设 —— 靠文档才认得出
+// （这条是「文档形状变了就漏判」那条 bug 的照妖镜：id 不含 ptc，
+//  老写法 typeof doc === 'string' 直接判成「不是 PTC」⇒ 漏判 ⇒ 会话挂上 PTC 根）
+{
+	const presets = fakePresets({
+		defaultId: 'workbench',
+		rows: [{ id: 'workbench', name: '工作台', order: 1 }, { id: 'standard', name: 'Standard', order: 2 }],
+		docs: { workbench: realDoc('ptc'), standard: realDoc('standard') }
+	});
+	const gw = newGateway(presets);
+	assert.equal(await gw.isPtcPreset(presets, 'workbench'), true, 'id 不含 ptc 也要靠文档认出 PTC');
+	assert.equal(await gw.chatPresetId(), 'standard', '认出来 ⇒ 换成 standard');
+	ok('接线：id 看不出来的 PTC 预设靠文档认出来');
 }
 
 // C2 接线：standard 预设里也有 dsh-workflow-ptc，但不能被误判成 PTC
@@ -297,12 +315,20 @@ const newGateway = (presets, cfg = {}) => {
 	const presets = fakePresets({ defaultId: 'chat', rows: [{ id: 'chat', order: 1 }], docs: { chat: realDoc('chat') } });
 	const gw = newGateway(presets);
 	const sp = fakeSystemPrompt();
-	const agentCtx = sp.scopeCtx('agent-a');
-	await gw.setupAgent(agentCtx, 'private:10001');
+	// 生产拓扑：预设作用域是 agent 作用域的父，预设的 persona 段（complete: true）挂在预设作用域
+	sp._setParent('agent-a', 'preset');
+	sp.section({ name: PERSONA_PREFIX_SECTION, order: 0, text: '该助手为DeepSeek', complete: true }, 'preset');
+	// 我们插件的人格卡 + 规则段挂在自己的 agent 作用域
+	sp.section({ name: 'fish-soul-persona', order: 89000, text: '你是小鱼，住在杭州。' }, 'agent-a');
+	sp.section({ name: 'fish-soul-rules', order: 89100, text: '说话简短。' }, 'agent-a');
+	await gw.setupAgent(agentCtxOf(sp), 'private:10001');
 	assert.ok(gw.logs.some((l) => l.startsWith('warn:') && l.includes('complete: true')), '要 warn：预设的人格段带 complete');
 	const after = sp.assemble('agent-a');
 	assert.equal(after.some((s) => s.complete === true), false, '不该再有 complete 段');
-	ok('接线：complete 人格预设被提示且已被压掉');
+	// 真正要保的东西：人格卡与规则段还在提示词里
+	assert.ok(after.some((s) => String(s.text).includes('你是小鱼')), '人格卡必须在');
+	assert.ok(after.some((s) => String(s.text).includes('说话简短')), '规则段必须在');
+	ok('接线：complete 人格预设被提示且已被压掉，人格卡与规则段都在');
 }
 
 // C5b 接线：预设**不带** complete（standard）⇒ 不注册保护段，宿主的人格段照旧

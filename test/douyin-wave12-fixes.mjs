@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import vm from 'node:vm';
 import { tmpHome } from './_tmp.mjs';
 
@@ -387,7 +387,7 @@ try {
 		if (!found) {
 			console.log('- 跳过真实 Chromium 端到端测试：未检测到 Chromium 系浏览器');
 		} else {
-			const { Browser } = await import('../lib/channels/vendor/douyin-bridge/browser.mjs');
+			const { Browser, browserProcesses, killTree } = await import('../lib/channels/vendor/douyin-bridge/browser.mjs');
 			const { enterChat } = await import('../lib/channels/vendor/douyin-bridge/douyin-panel.mjs');
 			const { sendDM, __test: dmTest } = await import('../lib/channels/vendor/douyin-bridge/douyin-dm.mjs');
 			const { callBridge, installCommentBridge, WRITE_ATTEMPTED_UNKNOWN } = await import('../lib/channels/vendor/douyin-bridge/douyin-comment.js');
@@ -577,7 +577,25 @@ try {
 
 				ok('真实 Chromium + CDP 端到端：游标 / enterChat / sendDM 防重 / readDMDom / prepareVideo / publishNote / 评论桥');
 			} finally {
-				await br.close().catch(() => {});
+				// 🔴 浏览器要**真关**，mock server 的连接要**真断**。
+				//
+				// br.close() 关不掉真浏览器：Windows 上 Edge 的启动进程 ~110ms 就 code=0
+				// 退出（真浏览器交给 watchdog 接管，browser.mjs:373 把 attached 置 true），
+				// 而 close() 只在 !attached 时 kill this.proc（browser.mjs:827）——
+				// 那时它已经是 null 了。实测：那个状态下 br.close() 之后浏览器**还活着**
+				// （CDP 端口照常应答、pid 还在）。
+				// ⇒ 真浏览器活着，它连着本机 mock server 的 socket 也活着
+				// ⇒ 下面这行 site.close(r) 的回调永远不来（连接处于「请求进行中」时
+				//   server.close 不管它）⇒ 这一项 await 挂住
+				//   ⇒ 第 9 项永远跑不到，进程也退不掉。
+				// br.quit() 走 CDP 的 Browser.close，不看 attached 与否都能关掉真浏览器。
+				await br.quit().catch(() => {});
+				// 兜底：连根杀干净（Windows 上 kill 只杀父进程，渲染 / GPU 进程会留成孤儿）
+				for (const pid of await browserProcesses(join(base, 'chromium-profile'), cdpPort, basename(found.path))) {
+					await killTree(pid);
+				}
+				// 连接先强断，再等 close 回调
+				site.closeAllConnections?.();
 				await new Promise((r) => site.close(r));
 			}
 		}
@@ -633,3 +651,9 @@ try {
 }
 
 console.log('\ndouyin-wave12-fixes ok');
+
+// 跑完就走（仓库惯例：douyin-browser.mjs / at-reads-video.mjs 都这么收尾）。
+// 断言失败时异常会往上抛 ⇒ 走不到下面两行 ⇒ 退出码仍然是非 0，没有把失败伪装成通过。
+// 先把 stdout 冲出去：process.exit() 会掐掉还没写完的管道输出（CI 里 stdout 是管道）。
+await new Promise((r) => process.stdout.write('', r));
+process.exit(0);

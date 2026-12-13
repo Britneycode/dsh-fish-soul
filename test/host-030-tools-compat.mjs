@@ -17,9 +17,10 @@ process.env.DSH_HOME = tmpHome('dsh-host-030-tools-');
 
 const { ChatGateway } = await import('../lib/gateway.js');
 const { AgentVisibleTools } = await import('../lib/agent-tools.js');
-const { registerExtraTools, buildChatToolWhen } = await import('../lib/index-tools.js');
+const { registerExtraTools, buildChatToolWhen, registerToolGuard } = await import('../lib/index-tools.js');
 const { openDatabase } = await import('../lib/db.js');
 const { VirtualClock } = await import('../lib/clock.js');
+const { platformOf } = await import('../lib/gateway-util.js');
 
 const ok = (m) => console.log('✓', m);
 
@@ -27,6 +28,7 @@ const ok = (m) => console.log('✓', m);
 class FakeHostTools {
 	constructor() {
 		this.globalRegs = new Map();
+		this.presetRegs = new Map();
 		this.globalIncludes = [];
 		this.layers = new Map();
 		this.restrictCalls = [];
@@ -52,6 +54,12 @@ class FakeHostTools {
 	/** 把某个工具从全局层拿走（模拟宿主没装这个工具）。 */
 	unregister(name) { this.globalRegs.delete(name); }
 
+	/**
+	 * 把某个工具挂到「预设作用域」上：宿主预设的 scope 是 agent 的父作用域（bindScopeParent），
+	 * 所以带 scope 的查询看得到，无 scope 的全局视图看不到 —— 这正是 tool-bash / tool-fs / tool-web 的处境。
+	 */
+	registerInPreset(def) { this.presetRegs.set(def.name, def); }
+
 	include(source) {
 		this.globalIncludes.push(source);
 		return () => { this.globalIncludes = this.globalIncludes.filter((s) => s !== source); };
@@ -61,6 +69,8 @@ class FakeHostTools {
 	#inherited(scope) {
 		const map = new Map();
 		for (const def of this.globalRegs.values()) map.set(def.name, def);
+		// 预设层是 agent 的父作用域：只有带 scope 的视图看得到（无 scope = 全局层）
+		if (scope !== undefined) for (const def of this.presetRegs.values()) map.set(def.name, def);
 		for (const source of this.globalIncludes) {
 			for (const def of (source.getAll(scope) ?? [])) map.set(def.name, def);
 		}
@@ -344,6 +354,58 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 	assert.equal(host.restrictCalls.length, 2, '两次尝试：第一次炸 → 退回基础名单再试一次（而不是把会话建崩）');
 	assert.deepEqual(host.restrictCalls[1].allow, ['remember', 'recall', 'forget', 'chat_search'], '第二次用的是基础名单');
 	ok('③-3 收窄失败：退回基础名单 + 记 warn，不抛错');
+}
+
+// ───────────── ④ extraAllow 的宿主工具名按 agent 作用域查（预设作用域的工具无作用域查不到） ─────────────
+{
+	// 宿主把 tool-bash / tool-fs / tool-web 这类工具挂在**预设作用域**上（预设 scope 是 agent 的父作用域），
+	// 而 `ctx.tools.get(name)` 不传 scope = 只看全局层 ⇒ 查不到 ⇒ 主人在设置页配的 extraAllow 静默失效。
+	const { host, gw } = scenario({ extraAllow: ['shell_exec'] });
+	host.registerInPreset({ name: 'shell_exec' });
+	const agent = { id: 'agent-preset' };
+	const allow = gw.allowedTools({ tools: host.forScope(agent) }, MASTER_QQ, agent);
+	assert.ok(allow.includes('shell_exec'), '预设作用域里的宿主工具名要按 agent 作用域查得到（否则 extraAllow 静默失效）');
+	assert.equal(host.get('shell_exec'), undefined, '无 scope 的查询看不到预设层（这正是要修的那条）');
+	assert.ok(host.get('shell_exec', agent) !== undefined, '带 agent 作用域就查得到');
+	ok('④ 候选名单：预设作用域里的宿主工具按 agent 作用域查得到');
+}
+{
+	// 护栏侧：masterExtra 也要按 agent 作用域查，否则主人私聊里这个工具永远被拒
+	const PRESET_TOOL = 'shell_exec';
+	let guard = null;
+	const ctx = {
+		tools: {
+			guard: (fn) => { guard = fn; return () => {}; },
+			get: (name, scope) => (name === PRESET_TOOL && scope !== undefined ? { name } : undefined)
+		},
+		effect: (fn) => { fn(); return () => {}; }
+	};
+	const fakeGw = {
+		voiceGuardReady: false,
+		turns: new Map(),
+		chatForSession: (id) => (id === 'master' ? { channel_id: MASTER_QQ } : id === 'guest' ? { channel_id: 'private:99999' } : null),
+		isOurSession: (id) => id === 'master' || id === 'guest',
+		isMasterChannel: () => false,
+		isMasterPrivateChat: (ch) => ch === MASTER_QQ,
+		douyinUinOf: () => '',
+		sessionOpenFor: () => false,
+		sessionAllowMode: () => 'memory'
+	};
+	registerToolGuard(ctx, {
+		getGateway: () => fakeGw,
+		getConfig: () => ({ masterQqUin: '10001', tools: { extraAllow: [PRESET_TOOL] } }),
+		platformOf,
+		isAllowedVoiceInput: () => false,
+		webConfig: () => ({ enabled: false, provider: 'host', perDay: 0 }),
+		webUsedToday: () => 0, countWebUse: () => {}, markHostWebSeen: () => {},
+		CHAT_TOOLS: ['remember'], WEB_TOOLS: ['web_search', 'web_fetch'], OWN_WEB_TOOL: 'fish_search',
+		isOpenMotionTool: () => false, log: () => {}
+	});
+	assert.equal(typeof guard, 'function', '护栏挂上了');
+	assert.equal(guard({ agent: { id: 'master' }, name: PRESET_TOOL, arguments: {} }), undefined,
+		'主人私聊放行预设作用域里的宿主工具（extraAllow 不再静默失效）');
+	assert.match(guard({ agent: { id: 'guest' }, name: PRESET_TOOL, arguments: {} }), /不能用/, '别人的私聊仍然拒绝');
+	ok('④ 护栏：主人私聊放行预设作用域的宿主工具，非主人仍然拒');
 }
 
 console.log('\n宿主 0.3.0 工具面适配：全部通过');

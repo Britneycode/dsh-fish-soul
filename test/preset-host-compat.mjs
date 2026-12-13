@@ -28,6 +28,9 @@ const {
 } = await import('../lib/preset-doc.js');
 const { protectAgentPersona, PERSONA_PREFIX_SECTION } = await import('../lib/persona-shadow.js');
 
+/** 宿主 dsh-scope 的作用域键 symbol（真宿主：Symbol('dsh.scope')，挂在 ctx 的 own symbols 上） */
+const SCOPE_SYMBOL = Symbol('dsh.scope');
+
 const ok = (s) => console.log(`  ✓ ${s}`);
 const db = openDatabase();
 
@@ -297,16 +300,22 @@ const newGateway = (presets, cfg = {}) => {
 }
 
 // C4 接线：挂上 PTC 工具根后，运行时判据要抓得到（只剩 run_code）
+// 宿主的 agent 作用域键挂在 ctx 的 own symbols 上（Symbol('dsh.scope')），真宿主跑过。
 {
 	const presets = fakePresets({ defaultId: 'standard' });
 	const gw = newGateway(presets);
-	const agentCtx = { tools: { getAll: () => [{ name: 'run_code' }] }, effect: (fn) => fn() };
+	const scope = {};
+	const agentCtx = { tools: { getAll: () => [{ name: 'run_code' }] }, effect: (fn) => fn(), [SCOPE_SYMBOL]: scope };
 	gw.notePtcScope(agentCtx);
 	assert.ok(gw.logs.some((l) => l.startsWith('error:') && l.includes('PTC 工具根')), '要报错：PTC 根下会话会哑');
 	// 工具不止 run_code ⇒ 不是 PTC 根 ⇒ 不报
 	const gw2 = newGateway(presets);
-	gw2.notePtcScope({ tools: { getAll: () => [{ name: 'run_code' }, { name: 'remember' }] }, effect: (fn) => fn() });
+	gw2.notePtcScope({ tools: { getAll: () => [{ name: 'run_code' }, { name: 'remember' }] }, effect: (fn) => fn(), [SCOPE_SYMBOL]: {} });
 	assert.equal(gw2.logs.some((l) => l.includes('PTC 工具根')), false, '不是 PTC 根就别报');
+	// ★ 取不到作用域键 ⇒ 不判（不传 scope 读的是「无作用域」那个根，跟这个 agent 无关）
+	const gw3 = newGateway(presets);
+	gw3.notePtcScope({ tools: { getAll: () => [{ name: 'run_code' }] }, effect: (fn) => fn() });
+	assert.equal(gw3.logs.some((l) => l.includes('PTC 工具根')), false, '取不到作用域键就别判');
 	ok('接线：运行时判据抓到 PTC 根并报错');
 }
 

@@ -16,7 +16,7 @@ const ok = (msg) => console.log('✓', msg);
 const home = tmpHome('dsh-session-reset-route-');
 process.env.DSH_HOME = home;
 
-const { openDatabase, findChatSession, setChatSessionStatus, archivedChatSessionForChannel } = await import('../lib/db.js');
+const { openDatabase, findChatSession, findChatSessionBySessionId, insertChatSession, setChatSessionStatus, archivedChatSessionForChannel } = await import('../lib/db.js');
 const { ChatGateway } = await import('../lib/gateway.js');
 const { registerRoutes } = await import('../lib/routes.js');
 
@@ -144,6 +144,12 @@ ok('归档 / 恢复的跨站与非法 id 拦截');
 
 // 2. 按 session_id 归档：列表不再出现、行仍在库里、记忆与文本没删
 assert.equal(archivedChatSessionForChannel(db, 'qq', 'private:30001'), null, '归档前不该查到 archived 行');
+// 归档前已排进 outbox 的回复：归档后不能再补发。标成取消态、行保留，不 DELETE 用户数据。
+const segJson = JSON.stringify([{ type: 'text', data: { text: '归档后别发' } }]);
+db.prepare("INSERT INTO outbox (channel_id, title, segs, text, next_at, created_at, status) VALUES ('private:30001', '', ?, '归档后别发', 0, ?, 'queued')").run(segJson, Date.now() - 1000);
+db.prepare("INSERT INTO outbox (channel_id, title, segs, text, next_at, created_at, status) VALUES ('private:39999', '', ?, '别的通道照发', 0, ?, 'queued')").run(segJson, Date.now() - 1000);
+const sent = [];
+gw.channel.send = async (...args) => { sent.push(args); return '1'; };
 const archived = await call('/sessions/archive', 'POST', { sessionId: archivedSessionId, title: '改过的显示名', channelId: 'group:another' }, { 'sec-fetch-site': 'same-origin' });
 assert.equal(archived.json.ok, true, `归档失败：${JSON.stringify(archived.json)}`);
 assert.equal(archived.json.sessionId, archivedSessionId);
@@ -158,17 +164,22 @@ assert.equal(gw.isOurSession(archivedSessionId), false, '归档后残留的 sess
 assert.equal(gw.chatForSession(archivedSessionId), null, '归档后 stale 事件拿不到聊天信息，也就不会回话');
 const retiredArchive = await call('/sessions/archive', 'POST', { sessionId: beforeRow.session_id }, { 'sec-fetch-site': 'same-origin' });
 assert.equal(retiredArchive.json.ok, false, '只能归档 active 会话，不能把已退役的旧行改成 archived');
-ok('归档按 session_id：列表消失，记忆与聊天文本保留');
+// outbox：该通道的排队行标成取消态（行还在），别的通道不受影响，flush 也不会再补发
+const canceled = db.prepare("SELECT status, last_error FROM outbox WHERE channel_id = 'private:30001'").get();
+assert.equal(canceled?.status, 'canceled', '归档后该通道排队中的回复要标成取消态');
+assert.match(canceled?.last_error ?? '', /归档/, '取消原因要写明归档');
+assert.equal(db.prepare("SELECT status FROM outbox WHERE channel_id = 'private:39999'").get()?.status, 'queued', '别的通道的队列不能被误伤');
+await gw.outbox.flush({ force: true });
+assert.equal(sent.filter((a) => a[0] === 'private:30001').length, 0, '归档后 flush 不许补发该通道');
+assert.equal(sent.filter((a) => a[0] === 'private:39999').length, 1, '没归档的通道照常补发');
+ok('归档按 session_id：列表消失，记忆与聊天文本保留，排队回复取消不再补发');
 
 // 3. 归档后通道再来消息：不重建会话、不回话（打真 dispatch，回复口一次都不许调）
 created.length = 0;
-const sent = [];
-gw.channel.send = async (...args) => { sent.push(args); return '1'; };
-const mm = { channel: 'qq', channelId: 'private:30001', chatType: 'private', targetId: '30001', nickname: '改过的显示名', userId: '30001', messageId: 'archive-probe-1', text: '归档后还会回吗' };
+sent.length = 0;
+const mm = { channel: 'qq', channelId: 'private:30001', chatType: 'private', targetId: '30001', nickname: '改过的显示名', userId: '30001', messageId: 'archive-probe-1', text: '归档后还会回吗', images: [] };
 mm.source = mm;
-await gw.dispatch('private:30001', [{ m: mm }]).catch((error) => {
-	assert.match(String(error?.message ?? error), /已归档/, '归档后的入站必须明确报「已归档」，不能静默吞掉');
-});
+await assert.rejects(() => gw.dispatch('private:30001', [{ m: mm }]), /已归档/, '归档后的入站必须明确报「已归档」，不能静默吞掉');
 assert.equal(findChatSession(db, 'qq', 'private:30001'), null, '归档后 ensureSession 不许把会话加回列表');
 assert.equal(created.length, 0, '归档后不许再建新会话');
 assert.equal(sent.length, 0, '归档后不许回话');
@@ -198,6 +209,10 @@ ok('恢复后列表可见、能复用原会话回话');
 	assert.equal(created.length, 1, '换新会话应显式建一条');
 	assert.equal(findChatSession(db, 'qq', 'private:30001')?.session_id, resetAfterArchive.json.sessionId, '新会话应是 active');
 	assert.equal(archivedChatSessionForChannel(db, 'qq', 'private:30001')?.session_id, archivedSessionId, '归档行应仍留在库里');
+	const conflict = await call('/sessions/restore', 'POST', { sessionId: archivedSessionId }, { 'sec-fetch-site': 'same-origin' });
+	assert.equal(conflict.json.ok, false, '同一聊天已有 active 新会话时恢复要被拒');
+	assert.match(conflict.json.error, /已有新会话/, '恢复被拒要说明原因，不能只说「没有这条会话」');
+	assert.equal(findChatSessionBySessionId(db, archivedSessionId)?.status, 'archived', '被拒的恢复不能改归档行状态');
 	const resumedAfterReset = await gw.ensureSession({ channelId: 'private:30001', chatType: 'private', targetId: '30001', title: '' });
 	assert.equal(resumedAfterReset.id, resetAfterArchive.json.sessionId, '已有 active 会话时，遗留 archived 行不能挡住回复');
 	assert.equal(created.length, 1, 'ensureSession 应复用 reset 建的会话');
@@ -228,17 +243,55 @@ ok('归档后显式换新会话：active 优先，不被遗留 archived 行挡�
 		note: () => {}
 	});
 	const qqMain = await gw78.ensureSession({ channelId: 'private:50001', chatType: 'private', targetId: '50001', title: '' });
+	// #78 遗留：B站 行因 QQ 主会话已存在而没被 retired，两条 active 并存。
+	const legacyBili = insertChatSession(db, { channel: 'bili', channelId: 'bili:777', sessionId: 'fish-soul-legacy-bili', workspacePath: '/ws', title: 'B站旧行', nowMs: Date.now() });
+	assert.equal(findChatSession(db, 'bili', 'bili:777')?.session_id, legacyBili.session_id, '前置：B站 遗留 active 行存在');
+	assert.equal(findChatSession(db, 'qq', 'private:50001')?.session_id, qqMain.id, '前置：QQ 主会话 active');
+
+	// 面板上归档的是 B站 那行：该通道必须真的不再回话，而不是继续走 active 的 QQ 主会话。
+	const archivedLegacy = await gw78.archiveSession(legacyBili.session_id);
+	assert.equal(archivedLegacy?.sessionId, legacyBili.session_id, '归档 B站 遗留行');
+	assert.equal(findChatSession(db, 'qq', 'private:50001')?.session_id, qqMain.id, '归档 B站 遗留行不能动 QQ 主会话');
+	created78.length = 0;
+	const sent78 = [];
+	gw78.channel.send = async (...args) => { sent78.push(args); return '1'; };
+	const mmLegacy = { channel: 'bili', channelId: 'bili:777', chatType: 'private', targetId: '777', nickname: '某人', userId: '777', messageId: 'bili-legacy-archive-1', text: '归档 B站 行后还会回吗', images: [] };
+	mmLegacy.source = mmLegacy;
+	await assert.rejects(() => gw78.dispatch('bili:777', [{ m: mmLegacy }]), /已归档/, '归档 B站 遗留行后，B站 通道必须真的不回话');
+	assert.equal(created78.length, 0, '归档 B站 遗留行后不许另开会话');
+	assert.equal(sent78.length, 0, '归档 B站 遗留行后 B站 通道不许回话');
+
+	// 恢复 B站 遗留行后回到可用（仍复用 QQ 主会话），证明没有把数据改死。
+	const restoredLegacy = await gw78.restoreSession(legacyBili.session_id);
+	assert.equal(restoredLegacy?.sessionId, legacyBili.session_id, 'B站 遗留行可以恢复');
+	const afterRestore = await gw78.ensureSession({ channelId: 'bili:777', chatType: 'private', targetId: '777', title: '' });
+	assert.equal(afterRestore.id, qqMain.id, '恢复后 B站 仍复用 QQ 主会话');
+
+	// 归档 QQ 主会话：从 B站 那边也要拦住。
 	await gw78.archiveSession(qqMain.id);
 	created78.length = 0;
-	const mm = { channel: 'bili', channelId: 'bili:777', chatType: 'private', targetId: '777', nickname: '某人', userId: '777', messageId: 'bili-archive-1', text: 'B站这边还会回吗' };
+	const mm = { channel: 'bili', channelId: 'bili:777', chatType: 'private', targetId: '777', nickname: '某人', userId: '777', messageId: 'bili-archive-1', text: 'B站这边还会回吗', images: [] };
 	mm.source = mm;
-	await gw78.dispatch('bili:777', [{ m: mm }]).catch((error) => {
-		assert.match(String(error?.message ?? error), /已归档/, '归档 QQ 主会话后，并入的 B站 私聊也不能重建');
-	});
+	await assert.rejects(() => gw78.dispatch('bili:777', [{ m: mm }]), /已归档/, '归档 QQ 主会话后，并入的 B站 私聊也不能重建');
 	assert.equal(created78.length, 0, '#78 合并通道不许绕过归档另开会话');
 	assert.equal(findChatSession(db, 'qq', 'private:50001'), null, '归档后主会话仍不在列表');
 }
-ok('#78：归档 QQ 主会话后，并入的 B站 私聊同样不重建、不回话');
+ok('#78：归档 B站 遗留行或 QQ 主会话后，B站 私聊都不再回话');
+
+// routes 真的把共享关系下发到面板（不是只在面板 fixture 里假设）。
+{
+	const nowMs = Date.now();
+	db.prepare("INSERT INTO person (canonical_id, qq_uin, bili_uid, display_name, first_seen_at, last_seen_at) VALUES ('p_route_share', '19991', '77791', '路由测试', ?, ?)").run(nowMs, nowMs);
+	insertChatSession(db, { channel: 'qq', channelId: 'private:19991', sessionId: 'fish-soul-route-qq', workspacePath: '/ws', title: 'QQ 主会话', nowMs });
+	insertChatSession(db, { channel: 'bili', channelId: 'bili:77791', sessionId: 'fish-soul-route-bili', workspacePath: '/ws', title: 'B站 遗留行', nowMs });
+	const state = await call('/channels/state', 'GET', {}, { 'sec-fetch-site': 'same-origin' });
+	assert.equal(state.json.ok, true, `读取会话状态失败：${JSON.stringify(state.json)}`);
+	const qqRow = state.json.sessions.chats.find((c) => c.sessionId === 'fish-soul-route-qq');
+	assert.deepEqual(qqRow?.sharedChannels, ['bili:77791'], 'routes 要把共享通道下发给面板');
+	const biliRow = state.json.sessions.chats.find((c) => c.sessionId === 'fish-soul-route-bili');
+	assert.deepEqual(biliRow?.sharedChannels, [], '被并进主会话的来源行不该反向声称共享');
+}
+ok('routes 下发共享通道，面板确认框才能说明 B站 / 抖音 一起停');
 
 // ── 面板：真渲染 ChannelPane，点「归档 / 恢复」，断言请求只带 session_id ──
 {
@@ -302,7 +355,7 @@ ok('#78：归档 QQ 主会话后，并入的 B站 私聊同样不重建、不回
 		qq: { enabled: true, connected: true, nickname: '小鱼', friendCount: 1 },
 		sessions: {
 			workspacePath: '/ws', dedicatedPath: '/ws', isDedicated: true, replyTarget: 'source', workspaces: [],
-			chats: [{ channelId: 'private:30001', title: '显示名和通道 id 不一样', sessionId: 'fish-soul-fixture-1', workspacePath: '/ws', paused: false }],
+			chats: [{ channelId: 'private:30001', title: '显示名和通道 id 不一样', sessionId: 'fish-soul-fixture-1', workspacePath: '/ws', paused: false, sharedChannels: ['bili:777'] }],
 			archived: [{ channelId: 'private:30002', title: '旧会话', sessionId: 'fish-soul-fixture-2' }]
 		}
 	};
@@ -345,6 +398,7 @@ ok('#78：归档 QQ 主会话后，并入的 B站 私聊同样不重建、不回
 	const text = textOf(confirmDialog(await settle()));
 	assert.match(text, /归档这条会话？/);
 	assert.match(text, /不会自动新建会话、也不会回话/, '确认文案要写清归档后不再回话');
+	assert.match(text, /共用这条会话的 B站 也一起停/, '共享会话要说明 B站 / 抖音 也一起被拦住');
 	assert.match(text, /记忆和聊天文本都保留/, '确认文案要写清数据没删');
 	assert.match(text, /恢复/, '确认文案要写清可恢复');
 	await clickInDialog(await settle(), '归档');

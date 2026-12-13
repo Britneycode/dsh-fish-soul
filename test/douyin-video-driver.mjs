@@ -9,9 +9,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { detectBrowsers } from '../lib/browsers.js';
-import { Browser } from '../lib/channels/vendor/douyin-bridge/browser.mjs';
+import { Browser, browserProcesses, killTree } from '../lib/channels/vendor/douyin-bridge/browser.mjs';
 import { tmpHome } from './_tmp.mjs';
 import { douyinSocialDriver } from '../lib/douyin-social.js';
 
@@ -179,6 +179,31 @@ try {
 
 	console.log('✓ 抖音视频 driver：等转码只看 video 元素（「上传中」不消也放行）、描述框用真鼠标事件、发布成功要地址和「已发布」同时成立');
 } finally {
-	try { await br.close(); } catch { /* 关不掉就算了 */ }
-	site.close();
+	// 🔴 收尾：浏览器要**真关**，mock server 的连接要**真断**，否则进程退不掉。
+	//
+	// 为什么不能只 br.close()：
+	//   Windows 上 Edge 的启动进程 ~110ms 就 code=0 退出（真浏览器交给 watchdog 接管，
+	//   browser.mjs:373 顺手把 attached 置 true）；而 close() 只在 !attached 时
+	//   kill this.proc（browser.mjs:827）—— 那时它已经是 null 了。
+	//   实测：把实例置成 watchdog 分支那个状态后，br.close() 之后浏览器**还活着**
+	//   （CDP 端口照常应答、pid 还在进程列表里）。
+	// br.quit() 走 CDP 的 Browser.close，不看 attached 与否都能把真浏览器关掉。
+	try { await br.quit(); } catch { /* 关不掉就算了 */ }
+	// 兜底：连根杀干净（Windows 上 kill 只杀父进程，渲染 / GPU 进程会留成孤儿）
+	for (const pid of await browserProcesses(join(home, 'profile'), cdpPort, basename(found.path))) {
+		await killTree(pid);
+	}
+	// mock server：连接先强断，再等 close 回调。
+	//   浏览器还活着时，它连着本机 mock server 的那条 socket 也活着 ——
+	//   连接一旦处于「请求进行中」（浏览器被内存压力卡住或半死时就是这个状态），
+	//   server.close 的回调**永远不来**，那条 socket 把事件循环钉住
+	//   ⇒ 断言全绿、进程却永不退出（timeout 记 124）。
+	site.closeAllConnections?.();
+	await new Promise((r) => site.close(r));
 }
+
+// 跑完就走（仓库惯例：douyin-browser.mjs / at-reads-video.mjs 都这么收尾）。
+// 断言失败时异常会往上抛 ⇒ 走不到下面两行 ⇒ 退出码仍然是非 0，没有把失败伪装成通过。
+// 先把 stdout 冲出去：process.exit() 会掐掉还没写完的管道输出（CI 里 stdout 是管道）。
+await new Promise((r) => process.stdout.write('', r));
+process.exit(0);

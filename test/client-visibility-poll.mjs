@@ -636,7 +636,7 @@ const flushMicrotasks = async (rounds = 8) => {
 	assert.match(css, /\.fs-diag-row\[data-level=warn\]\{[^}]*color-mix\(in srgb,var\(--status-warn\) 5%,transparent\)/);
 	assert.match(css, /\.fs-tag\[data-tone=danger\]\{[^}]*color-mix\(in srgb,var\(--status-error\) 10%,transparent\);color:color-mix\(in srgb,var\(--status-error\) 82%,var\(--fg-primary\)\)/);
 	assert.match(css, /html\[data-ds-theme-source\] body:not\(\[data-ds-dark-theme\]\) \.fs-tag\[data-tone=danger\]\{color:var\(--status-error\)\}/);
-	assert.match(css, /\.fs-btn-danger-fill:hover:not\(:disabled\)[^{]*\{background:color-mix\(in srgb,var\(--fs-danger-fill\) 92%,#fff\)/);
+	assert.match(css, /\.fs-btn-danger-fill:hover:not\(:disabled\)[^{]*\{background:color-mix\(in srgb,var\(--fs-danger-fill,#b3382e\) 92%,#fff\)/);
 
 	// 浅色语义色与微强调色
 	assertAA('light --status-success on --bg-surface', light['--status-success'], light['--bg-surface']);
@@ -662,6 +662,47 @@ const flushMicrotasks = async (rounds = 8) => {
 	assertAA('dark .fs-btn-danger-fill hover', WHITE, mixSrgb(dark['--fs-danger-fill'], WHITE, 92));
 	assertAA('light .fs-btn-danger-fill default', WHITE, light['--fs-danger-fill']);
 	assertAA('light .fs-btn-danger-fill hover', WHITE, mixSrgb(light['--fs-danger-fill'], WHITE, 92));
+
+	// 3c：宿主 portal 场景。confirm 弹窗由宿主 Modal createPortal 到 body，落在 .fs 外，
+	// 插件 --fs-danger-fill 取不到；没有兜底时 background/border 变成透明/currentColor，只剩白字。
+	const PORTAL_HOST_VARS = new Map([
+		['--dsw-alias-state-error-primary', '#ec1313'],
+	]);
+	// 宿主两种主题的 error-primary（#ec1313 / #f25a5a）对白字只有 4.50 / 3.29，AA 不达标；
+	// 兜底直接给插件红 #b3382e（5.96），不依赖宿主 token 是否存在。
+	const PORTAL_DANGER_FALLBACK = '#b3382e';
+	const resolveInPortal = (decl) => {
+		let out = decl.trim();
+		for (let guard = 0; guard < 8; guard += 1) {
+			const token = /var\((--[\w-]+)(?:,([^()]+))?\)/.exec(out);
+			if (!token) break;
+			const [, name, fallback] = token;
+			const value = PORTAL_HOST_VARS.get(name) ?? fallback?.trim();
+			assert(value !== undefined, `.fs 外引用未定义变量且无兜底: ${name}`);
+			out = out.replace(token[0], value);
+		}
+		assert(!/var\(/.test(out), `.fs 外仍有未解析变量: ${out}`);
+		return out;
+	};
+	const portalBg = (ruleText, label) => {
+		const m = /background:([^;}]+)/.exec(ruleText);
+		assert(m, `${label} 应声明 background`);
+		const resolved = resolveInPortal(m[1]);
+		const mix = /^color-mix\(in srgb,(#[0-9a-f]{6}) 92%,#fff\)$/i.exec(resolved);
+		return mix ? mixSrgb(parseHex(mix[1]), WHITE, 92) : parseHex(resolved);
+	};
+	const PORTAL_RULES = [
+		[/\.fs-native-btn\.fs-native-danger\.fs-btn-danger-fill\{[^}]*\}/, 'default'],
+		[/\.fs-native-btn\.fs-native-danger\.fs-btn-danger-fill:hover:not\(:disabled\)[^{]*\{[^}]*\}/, 'hover'],
+		[/\.fs-native-btn\.fs-native-danger\.fs-btn-danger-fill:active:not\(:disabled\)[^{]*\{[^}]*\}/, 'active'],
+	];
+	for (const [re, state] of PORTAL_RULES) {
+		const m = re.exec(css);
+		assert(m, `.fs 外危险按钮缺 ${state} 规则`);
+		assert.match(m[0], /color:#fff/, `.fs 外危险按钮 ${state} 规则应保持白字`);
+		assertAA(`portal .fs-native-btn danger ${state}`, WHITE, portalBg(m[0], `.fs 外危险按钮 ${state}`));
+	}
+	assert.match(css, /\.fs-native-btn\.fs-native-danger\.fs-btn-danger-fill\{[^}]*border-color:var\(--fs-danger-fill,#b3382e\)/, '.fs 外危险按钮默认态 border-color 应兜底');
 
 	console.log('✓ Test 3: panel.css 无冷色残留、backdrop 令牌化、深浅色 WCAG 2.1 AA 对比度全过');
 }

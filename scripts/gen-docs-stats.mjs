@@ -48,6 +48,8 @@ const libCount = countJs('lib');
 
 // 真启 Chromium 的套件（并行批里要排除的那批）
 const chromium = JSON.parse(readFileSync(join(root, 'test', 'chromium-suites.json'), 'utf8')).suites;
+// 日常并行命令实际跑多少：与 parallel.mjs 一样用 skip 正则过一遍（正则未锚定，名字撞上的套件也会被排除）
+const dailySuites = suites.filter((f) => !new RegExp(chromium.join('|')).test(f)).length;
 
 // 机械约束闸：**扫描 test/check-*.mjs 自动发现**，不手写清单 ——
 // 手写的清单必然漏（2026-11-28 加完 check-package-json-format 就漏了一次）。
@@ -115,7 +117,7 @@ const body = `# 项目规模与闸门（自动生成，别手改）
 | 真套件数 | **${suites.length}**（全部登记在 test 链：${chain.length} 条） |
 | 非套件辅助脚本 | ${diskMjs.length - suites.length}（smoke 子套件 / 并行器 / \`_wire\` / \`_tmp\` / bench） |
 | 真启 Chromium、必须单跑 | ${chromium.length}：${chromium.map((s) => `\`${s}\``).join(' / ')} |
-| 日常命令跑的套件数 | ${suites.length - chromium.length}（= 真套件 − Chromium 批） |
+| 日常命令跑的套件数 | ${dailySuites}（= 真套件 − skip 正则命中的套件） |
 | HEAD | \`${gitHead}\` |
 
 ## 机械约束闸

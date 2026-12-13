@@ -51,7 +51,7 @@ const db = openDatabase();
 
 // ── 3. 🔴 同一会话反复窗口错位 ⇒ 运行日志只记一条（不再每轮刷屏）──
 {
-	// 🔴 用**真的** DiagLog：去重（按 key 合并计数）是它做的，假桩测不到。
+	// 🔴 用**真的** DiagLog：去重（按 key 合并）是它做的，假桩测不到。
 	const diag = new DiagLog({ db });
 	const inbox = new DouyinInbox(db, diag);
 	const gap = { channelId: 'douyin-group:国服玉环（成长版）', reason: '消息窗口无法完整对齐或超过补收条数，可能有遗漏，请手动检查' };
@@ -62,8 +62,8 @@ const db = openDatabase();
 	assert.equal(gapRows, 1, '表里只留一条未确认的缺口');
 	const notes = diag.list().filter((e) => e.key.startsWith('douyin-inbox-gap'));
 	assert.equal(notes.length, 1, `🔴 运行日志只该记一条，实际记了 ${notes.length} 条 —— 每轮刷屏就是这么来的`);
-	assert.equal(notes[0].count, 30, '合并成一条，count 记着发生了多少次');
-	ok('窗口错位反复发生：运行日志只记一条（不刷屏）');
+	assert.equal(notes[0].count, 1, '同 key 同 detail 只刷新时间戳，不再显示「重复 30 次」（#347）');
+	ok('窗口错位反复发生：运行日志只记一条（不刷屏，也不放大次数）');
 }
 
 // ── 4. 确认过之后又出现 ⇒ 重新记一条（用户要看得见它回来了）──

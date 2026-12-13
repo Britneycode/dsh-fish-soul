@@ -8,7 +8,7 @@
 //   2. idle 必须在本轮 journal.add **之前**取，否则永远是「刚刚」
 import assert from 'node:assert/strict';
 
-import { stateLineText, weekdayOf, idleLabel } from '../lib/time-awareness.js';
+import { stateLineText, weekdayOf, idleLabel, formatPromptTime, nowLabelText, stateLineFor, hostContextSuppressed, TIME_DISPLAY_MODES } from '../lib/time-awareness.js';
 import { ChatJournal } from '../lib/soul-memory.js';
 
 const ok = (m) => console.log('✓', m);
@@ -120,6 +120,130 @@ ok('idleLabel：分 / 小时 / 天，30 分钟内静默');
 	assert.ok(/scheduleEnabled:\s*life\.scheduleEnabled\(\)/.test(src),
 		'index.js 的 stateLine 必须把 life.scheduleEnabled() 传给 stateLineText');
 	ok('#196 接线：stateLine 把 life.scheduleEnabled() 传进 stateLineText');
+}
+
+// ── 7. #380 时间显示三档：auto（原行为）/ date / minute ──
+{
+	assert.deepEqual([...TIME_DISPLAY_MODES], ['auto', 'date', 'minute']);
+	const iso = '2026-11-19 18:11:00';
+	// auto：常态对齐到 30 分钟，问到时间才给原始值（含秒）——与改动前逐字节一致
+	assert.equal(formatPromptTime(iso, 'auto', false), '2026-11-19 18:00', 'auto 常态对齐');
+	assert.equal(formatPromptTime('2026-11-19 18:47:00', 'auto', false), '2026-11-19 18:30', 'auto 后半段对齐到 30');
+	assert.equal(formatPromptTime(iso, 'auto', true), iso, 'auto 问到时间保持原值（含秒）');
+	// date：只给日期
+	assert.equal(formatPromptTime(iso, 'date', false), '2026-11-19', 'date 只留日期');
+	assert.equal(formatPromptTime(iso, 'date', true), '2026-11-19', 'date 即使问到时间也不带时分');
+	// minute：精确到分钟，不带秒
+	assert.equal(formatPromptTime(iso, 'minute', false), '2026-11-19 18:11', 'minute 精确到分钟');
+	assert.equal(formatPromptTime(iso, 'minute', true), '2026-11-19 18:11', 'minute 不受 needExactTime 影响');
+	// 非法档位 / 认不出的时间串：不猜、不把 undefined 喂给模型
+	assert.equal(formatPromptTime(iso, 'bogus', false), '2026-11-19 18:00', '未知档位按 auto');
+	assert.equal(formatPromptTime('', 'date'), '', '空串原样返回');
+	assert.equal(formatPromptTime(undefined, 'minute'), '', 'undefined 不变成字符串');
+	ok('#380 formatPromptTime：auto 保持原行为，date / minute 各自生效');
+}
+
+// ── 8. #380 stateLineFor：时间档位真的进了「此刻状态」整行 ──
+{
+	const snapshot = {
+		clock: { virtualIsoLocal: '2026-11-19 18:11:00', virtualDate: '2026-11-19' },
+		today: { dailyMoodTone: '平静', currentSlot: null }
+	};
+	const auto = stateLineFor({ snapshot, session: null, timeDisplay: 'auto' });
+	assert.ok(auto.includes('虚拟时间 2026-11-19 18:00（周四）'), `auto 常态对齐到 30 分钟，实际：${auto}`);
+	const date = stateLineFor({ snapshot, timeDisplay: 'date' });
+	assert.ok(date.includes('虚拟时间 2026-11-19（周四）'), `date 不带时间，实际：${date}`);
+	assert.ok(!date.includes('18:'), `date 不该出现时分，实际：${date}`);
+	const minute = stateLineFor({ snapshot, timeDisplay: 'minute' });
+	assert.ok(minute.includes('虚拟时间 2026-11-19 18:11（周四）'), `minute 精确到分钟，实际：${minute}`);
+	// auto 下用户问到时间才给精确值；这条防「为了新档位把 needExactTime 逻辑弄丢」
+	const asked = stateLineFor({ snapshot, session: { speakers: [{ query: '现在几点' }] }, timeDisplay: 'auto' });
+	assert.ok(asked.includes('虚拟时间 2026-11-19 18:11:00（周四）'), `auto + 问时间要给原始值，实际：${asked}`);
+	// 日程开关仍走同一个入参（#196 行为不能回退）
+	const noSchedule = stateLineFor({ snapshot, timeDisplay: 'minute', scheduleEnabled: false });
+	assert.ok(!noSchedule.includes('基调') && !noSchedule.includes('今天没排日程'), `关掉日程后不该注入基调/日程，实际：${noSchedule}`);
+	ok('#380 stateLineFor：auto / date / minute 都体现在整行里，问答精确与日程开关不回退');
+}
+
+// ── 9. #380 宿主 runtime context 屏蔽：独立开关不受工具放行影响 ──
+{
+	// 旧行为：受限会话（sessionOpen=false）屏蔽；工具放开的主人私聊不屏蔽
+	assert.equal(hostContextSuppressed({ configured: false, channelId: 'private:10001', sessionOpen: false }), true, '受限会话照旧屏蔽');
+	assert.equal(hostContextSuppressed({ configured: false, channelId: 'private:10001', sessionOpen: true }), false, '工具放开且没开开关：保持旧行为不屏蔽');
+	// 新开关：工具放开的会话也屏蔽
+	assert.equal(hostContextSuppressed({ configured: true, channelId: 'private:10001', sessionOpen: true }), true, '开了开关，放开工具的会话也屏蔽');
+	// 没有通道（桌面会话等）本来就屏蔽
+	assert.equal(hostContextSuppressed({ configured: false }), true, '没有通道时屏蔽');
+	ok('#380 hostContextSuppressed：独立开关压过工具放行，默认行为不变');
+}
+
+// ── 10. #380 接线：index.js 必须把配置和开关真的传给新函数 ──
+{
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
+	assert.ok(/timeDisplay:\s*currentConfig\.proactive\?\.timeDisplay\s*\?\?\s*'auto'/.test(src),
+		'index.js 的 stateLine 必须把 proactive.timeDisplay 传进 stateLineFor');
+	assert.ok(/configured:\s*currentConfig\.proactive\?\.suppressHostContext\s*===\s*true/.test(src),
+		'index.js 必须把 proactive.suppressHostContext 传给宿主屏蔽判定');
+	assert.ok(/return nowLabelText\(life\.stateSnapshot\(\)\.clock\.virtualIsoLocal,\s*currentConfig\.proactive\?\.timeDisplay\s*\?\?\s*'auto'\)/.test(src),
+		'index.js 的 nowLabel 必须跟随 proactive.timeDisplay');
+	assert.equal((src.match(/suppressHostContext:\s*hostContextSuppressedFor\(/g) ?? []).length, 2,
+		'mountSectionsFor 与 gateway.agentSections 两处都得走同一个判定');
+	ok('#380 接线：时间档位与宿主屏蔽开关都接进 index.js');
+}
+
+// ── 11. #380 nowLabel：主动开口 / 定时任务的前缀也跟随档位 ──
+{
+	const iso = '2026-11-19 18:11:00';
+	assert.equal(nowLabelText(iso, 'auto'), '现在是 2026-11-19 18:11', 'auto 保持原来的精确到分钟');
+	assert.equal(nowLabelText(iso, 'minute'), '现在是 2026-11-19 18:11', 'minute 精确到分钟');
+	assert.equal(nowLabelText(iso, 'date'), '现在是 2026-11-19', 'date 只给日期');
+	ok('#380 nowLabelText：auto/minute 保持原行为，date 不泄露时间');
+}
+
+// ── 12. #380 date 模式：主动开口唤醒文本不泄露完整时间（真走 triggerProactive）──
+{
+	const { tmpHome } = await import('./_tmp.mjs');
+	const prevHome = process.env.DSH_HOME;
+	process.env.DSH_HOME = tmpHome('dsh-380-wake-');
+	const { openDatabase } = await import('../lib/db.js');
+	const { ChatGateway } = await import('../lib/gateway.js');
+	const db = openDatabase();
+	try {
+		let wake = '';
+		const gw = new ChatGateway({
+			ctx: { get: () => undefined },
+			db,
+			clock: { now: () => Date.now() },
+			getConfig: () => ({ qq: { enabled: true }, masterQqUin: '10001' }),
+			log: () => {},
+			channel: { connected: true, selfId: '1000', send: async () => 'mid-1', isFriend: () => true },
+			soul: {
+				beginTurn: () => {},
+				nowLabel: () => nowLabelText('2026-11-19 18:11:00', 'date'),
+				resolvePerson: () => null, memorizeUnanswered: () => {},
+				availability: () => 'idle', personaName: () => '小鱼', recallInfo: () => []
+			}
+		});
+		gw.judgeTurn = async () => {};
+		const agent = { id: 'sess-380-wake', followup: async (payload) => { wake = payload.content[0].text; } };
+		gw.ensureSession = async () => agent;
+		gw.bound.set(agent.id, { channel_id: 'private:10001', session_id: agent.id, workspace_path: process.env.DSH_HOME, title: 'QQ·主人', paused: 0 });
+		const p = gw.triggerProactive('private:10001', '好久没说话了');
+		await new Promise((r) => setTimeout(r, 40));
+		assert.ok(wake.startsWith('【主动开口】'), `应取到唤醒文本，实际：${wake}`);
+		assert.ok(wake.includes('2026-11-19'), `日期仍要在，实际：${wake}`);
+		assert.ok(!/\d{2}:\d{2}/.test(wake), `date 模式唤醒文本不能出现完整时间，实际：${wake}`);
+		const waiterKey = [...gw.waiters.keys()][0];
+		gw.waiters.get(waiterKey)?.resolve(true);
+		clearTimeout(gw.waiters.get(waiterKey)?.timer);
+		gw.waiters.delete(waiterKey);
+		await p;
+	} finally {
+		db.close();
+		if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
+	}
+	ok('#380 date 模式：主动开口唤醒文本只剩日期，不泄露完整时间');
 }
 
 console.log('时间观念：测试全部通过');

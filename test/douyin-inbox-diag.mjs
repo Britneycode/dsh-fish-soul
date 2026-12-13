@@ -211,6 +211,8 @@ function renderDiagPane(entries) {
     useEffect: () => {},
     useCallback: (fn) => fn,
     useMemo: (fn) => fn(),
+    // DiagPane 用 react.useRef 记住「已挂载」和复制计时器 —— 给一个可写的 current
+    useRef: (init) => ({ current: init }),
   };
   vm.runInNewContext(source, { window: { __ModuleLoader__: { load: ({ factory: f }) => { factory = f; } } } });
   const { DiagPane } = factory(() => react);

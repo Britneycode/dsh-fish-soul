@@ -147,6 +147,7 @@ assert.equal(archivedChatSessionForChannel(db, 'qq', 'private:30001'), null, '�
 // 归档前已排进 outbox 的回复：归档后不能再补发。标成取消态、行保留，不 DELETE 用户数据。
 const segJson = JSON.stringify([{ type: 'text', data: { text: '归档后别发' } }]);
 db.prepare("INSERT INTO outbox (channel_id, title, segs, text, next_at, created_at, status) VALUES ('private:30001', '', ?, '归档后别发', 0, ?, 'queued')").run(segJson, Date.now() - 1000);
+db.prepare("INSERT INTO outbox (channel_id, title, segs, text, next_at, created_at, status) VALUES ('private:30001', '', ?, '归档时正在发送', 0, ?, 'sending')").run(segJson, Date.now() - 1000);
 db.prepare("INSERT INTO outbox (channel_id, title, segs, text, next_at, created_at, status) VALUES ('private:39999', '', ?, '别的通道照发', 0, ?, 'queued')").run(segJson, Date.now() - 1000);
 const sent = [];
 gw.channel.send = async (...args) => { sent.push(args); return '1'; };
@@ -168,6 +169,7 @@ assert.equal(retiredArchive.json.ok, false, '只能归档 active 会话，不能
 const canceled = db.prepare("SELECT status, last_error FROM outbox WHERE channel_id = 'private:30001'").get();
 assert.equal(canceled?.status, 'canceled', '归档后该通道排队中的回复要标成取消态');
 assert.match(canceled?.last_error ?? '', /归档/, '取消原因要写明归档');
+assert.equal(db.prepare("SELECT status FROM outbox WHERE channel_id = 'private:30001' AND text = '归档时正在发送'").get()?.status, 'canceled', '归档时正在发送中的行也要标成取消态，失败重排不能把它复活');
 assert.equal(db.prepare("SELECT status FROM outbox WHERE channel_id = 'private:39999'").get()?.status, 'queued', '别的通道的队列不能被误伤');
 await gw.outbox.flush({ force: true });
 assert.equal(sent.filter((a) => a[0] === 'private:30001').length, 0, '归档后 flush 不许补发该通道');
@@ -292,6 +294,25 @@ ok('#78：归档 B站 遗留行或 QQ 主会话后，B站 私聊都不再回话'
 	assert.deepEqual(biliRow?.sharedChannels, [], '被并进主会话的来源行不该反向声称共享');
 }
 ok('routes 下发共享通道，面板确认框才能说明 B站 / 抖音 一起停');
+
+// 归档与取消队列在同一事务：取消失败时必须整体回滚，不能留下「已归档但队列还在」的半状态。
+{
+	const txnAgent = await gw.createSession({ channelId: 'private:30002', chatType: 'private', targetId: '30002', title: '事务测试' }, join(home, 'ws-txn'));
+	const txnSessionId = findChatSession(db, 'qq', 'private:30002')?.session_id;
+	assert.equal(txnSessionId, txnAgent.id, '前置：事务测试会话已建好');
+	const realCancel = gw.outbox.cancelQueued;
+	gw.outbox.cancelQueued = () => { throw new Error('取消队列失败'); };
+	try {
+		await assert.rejects(() => gw.archiveSession(txnSessionId), /取消队列失败/, '取消队列失败必须让归档失败');
+	} finally {
+		gw.outbox.cancelQueued = realCancel;
+	}
+	assert.equal(findChatSessionBySessionId(db, txnSessionId)?.status, 'active', '事务回滚后会话必须仍是 active');
+	assert.equal(archivedChatSessionForChannel(db, 'qq', 'private:30002'), null, '回滚后不能留下 archived 行');
+	assert.equal((await gw.archiveSession(txnSessionId))?.sessionId, txnSessionId, '恢复取消能力后归档应成功');
+	assert.equal(findChatSessionBySessionId(db, txnSessionId)?.status, 'archived');
+}
+ok('归档与取消队列在同一事务：取消失败整体回滚');
 
 // ── 面板：真渲染 ChannelPane，点「归档 / 恢复」，断言请求只带 session_id ──
 {

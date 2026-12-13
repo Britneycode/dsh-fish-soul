@@ -223,4 +223,43 @@ box.stop();
  q.stop(); db2.close();
 }
 
+// 归档与 flush 的竞态：flush 已把行标成 sending 并卡在 send，此时会话归档；随后这次发送
+// 以可重试错误失败，失败重排绝不能把已取消的行写回 queued，下一轮也不许补发。
+{
+ const db2 = new DatabaseSync(':memory:');
+ let release; const gate = new Promise((resolve) => { release = resolve; });
+ const sentRace = [];
+ const q = new Outbox({ db: db2, channel: { connected: true, async send(cid, segs) { sentRace.push(segs[0].data.text); await gate; throw new Error('QQ 未连接'); } }, windowMs: () => 600_000, now: () => 100_000 });
+ q.enqueue({ channelId: 'private:race', segs: seg('race'), text: 'race' });
+ db2.prepare('UPDATE outbox SET next_at = 1').run();
+ const pending = q.flush({ force: true });
+ assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'sending', '前置：flush 已把行标成 sending 并进入 send');
+ // 归档走的就是 cancelQueued：它必须连 sending 一起取消，否则重排守卫拦不住。
+ assert.equal(q.cancelQueued('private:race', '会话已归档，排队中的回复不再发送'), 1, '归档要取消正在发送中的行');
+ release();
+ await pending;
+ assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'canceled', '发送失败不能把已取消的行写回 queued');
+ sentRace.length = 0;
+ db2.prepare('UPDATE outbox SET next_at = 1').run();
+ await q.flush({ force: true });
+ assert.equal(sentRace.length, 0, '下一轮 flush 不许补发归档通道');
+ assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'canceled', '取消态保持，不被后续 flush 改写');
+ q.stop(); db2.close();
+}
+// 24h 卫生清理：canceled 是还没发出去的用户消息文本，绝不能删；既有终态照旧清理。
+{
+ const db2 = new DatabaseSync(':memory:');
+ const now2 = 2_000_000_000_000;
+ const q = new Outbox({ db: db2, channel: { connected: true, async send() { return 'id'; } }, windowMs: () => 600_000, now: () => now2 });
+ const old = now2 - 25 * 3600_000;
+ const ins = db2.prepare("INSERT INTO outbox (channel_id, title, segs, text, attempts, next_at, created_at, status) VALUES (?, '', '[]', ?, 0, 0, ?, ?)");
+ ins.run('private:c', 'canceled', old, 'canceled');
+ ins.run('private:s', 'sent', old, 'sent');
+ ins.run('private:g', 'gave_up', old, 'gave_up');
+ await q.flush({ force: true });
+ assert.equal(db2.prepare("SELECT COUNT(*) n FROM outbox WHERE status = 'canceled'").get().n, 1, '清理不许删取消行（用户数据）');
+ assert.equal(db2.prepare("SELECT COUNT(*) n FROM outbox WHERE status IN ('sent', 'gave_up')").get().n, 0, '既有终态照旧清理');
+ q.stop(); db2.close();
+}
+
 console.log('✓ QQ 重发队列：退避、顺序、重连、崩溃恢复及未知状态保护');

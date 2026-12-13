@@ -353,6 +353,26 @@ const newGateway = (presets, cfg = {}) => {
 	ok('接线：不带 complete 的预设不乱动');
 }
 
+// C5c 接线：宿主实际挂上的预设**可能不是**我们请求的那个 ⇒ 按实际挂上的那个判
+// （宿主 mount 回的是真实挂上的 id；请求的预设坏了/被换掉时两者会不同）
+{
+	const presets = fakePresets({
+		defaultId: 'standard',
+		rows: [{ id: 'standard', order: 1 }, { id: 'chat', order: 2 }],
+		docs: { standard: realDoc('standard'), chat: realDoc('chat') }
+	});
+	// 我们请求 standard，宿主实际挂上了 chat（chat 的人格段带 complete）
+	presets.mount = async () => ({ id: 'chat' });
+	const gw = newGateway(presets);
+	const sp = fakeSystemPrompt();
+	const agentCtx = sp.scopeCtx('agent-a');
+	await gw.setupAgent(agentCtx, 'private:10001');
+	assert.ok(gw.logs.some((l) => l.startsWith('warn:') && l.includes('complete: true')), '要按实际挂上的那个预设判 complete');
+	const after = sp.assemble('agent-a');
+	assert.equal(after.some((s) => s.complete === true), false, '不该再有 complete 段');
+	ok('接线：按实际挂上的预设判（不是我们请求的那个）');
+}
+
 // C6 接线：走真实的 registerAgentSections ⇒ 保护注册后，人格段仍在装配结果里
 {
 	const sp = fakeSystemPrompt();

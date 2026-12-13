@@ -235,7 +235,7 @@ box.stop();
  const pending = q.flush({ force: true });
  assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'sending', '前置：flush 已把行标成 sending 并进入 send');
  // 归档走的就是 cancelQueued：它必须连 sending 一起取消，否则重排守卫拦不住。
- assert.equal(q.cancelQueued('private:race', '会话已归档，排队中的回复不再发送'), 1, '归档要取消正在发送中的行');
+ const canceledCount = q.cancelQueued('private:race', '会话已归档，排队中的回复不再发送');
  release();
  await pending;
  assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'canceled', '发送失败不能把已取消的行写回 queued');
@@ -244,6 +244,7 @@ box.stop();
  await q.flush({ force: true });
  assert.equal(sentRace.length, 0, '下一轮 flush 不许补发归档通道');
  assert.equal(db2.prepare('SELECT status FROM outbox').get().status, 'canceled', '取消态保持，不被后续 flush 改写');
+ assert.equal(canceledCount, 1, '归档要取消正在发送中的行');
  q.stop(); db2.close();
 }
 // 24h 卫生清理：canceled 是还没发出去的用户消息文本，绝不能删；既有终态照旧清理。

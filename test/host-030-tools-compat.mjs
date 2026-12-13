@@ -49,6 +49,9 @@ class FakeHostTools {
 		return () => { regs.delete(def.name); };
 	}
 
+	/** 把某个工具从全局层拿走（模拟宿主没装这个工具）。 */
+	unregister(name) { this.globalRegs.delete(name); }
+
 	include(source) {
 		this.globalIncludes.push(source);
 		return () => { this.globalIncludes = this.globalIncludes.filter((s) => s !== source); };
@@ -83,6 +86,8 @@ class FakeHostTools {
 	}
 
 	restrict(scope, spec) {
+		// 每次尝试都记下来：抛错的那次也要记，否则失败重试会被洗掉（断言打的是被兜底洗过的外层）
+		this.restrictCalls.push({ scope, allow: spec?.allow === undefined ? undefined : [...spec.allow] });
 		if (this.throwOnRestrict) throw new Error('宿主 restrict 炸了');
 		const allow = spec?.allow;
 		// 宿主：allow 的名字必须来自「继承来的」工具（restrictable = 全局层 + 作用域链上除自己那层）
@@ -92,7 +97,6 @@ class FakeHostTools {
 			throw new Error(`tools.restrict() names unknown inherited tool${unknown.length > 1 ? 's' : ''} ${unknown.map((n) => `"${n}"`).join(', ')}`);
 		}
 		this.#layer(scope).restrictions.push({ allow: allow === undefined ? undefined : new Set(allow) });
-		this.restrictCalls.push({ scope, allow: allow === undefined ? undefined : [...allow] });
 		return () => {};
 	}
 
@@ -160,6 +164,7 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 	// 插件自己的无条件工具进全局层；条件工具进「按 Agent 可见」那张表
 	for (const name of ['remember', 'recall', 'forget', 'chat_search']) host.register({ name });
 	host.register({ name: 'web_search' });
+	host.register({ name: 'web_fetch' });
 	host.register({ name: 'mcp__openmotion__load_tools' });
 	for (const name of [...CONDITIONAL_TOOLS, 'scheduled_tasks_list', 'scheduled_tasks_update']) {
 		agentTools.register({ name });
@@ -300,13 +305,24 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 
 // ───────────────────────── ③ 未知名容错 / 空名单 / 收窄失败 ─────────────────────────
 {
-	// ③-1 主人配了宿主没有的工具名 → 会话照样建得起来
+	// ③-1a 主人配了宿主没有的工具名 → 会话照样建得起来
 	const { host, gw } = scenario({ extraAllow: ['not_registered_tool'] });
 	const agent = { id: 'agent-extra' };
 	await gw.setupAgent({ tools: host.forScope(agent) }, MASTER_QQ, agent);
-	assert.equal(host.restrictCalls.length, 1, '收窄照常发生（没被未知名炸掉）');
-	assert.equal(host.restrictCalls[0].allow.includes('not_registered_tool'), false, '宿主不认识的工具名被滤掉');
-	ok('③-1 extraAllow 里宿主没有的工具名：滤掉而不是炸掉（会话照样建得起来）');
+	assert.equal(host.restrictCalls.length, 1, '一次就收窄成功（没有失败重试）');
+	assert.equal(host.restrictCalls[0].allow.includes('not_registered_tool'), false, '宿主不认识的工具名在交给宿主之前就被滤掉');
+	ok('③-1a extraAllow 里宿主没有的工具名：滤掉而不是炸掉（会话照样建得起来）');
+}
+{
+	// ③-1b 宿主没装某个联网工具 → 那个名字不能进 allow（宿主会抛 unknown inherited tool）
+	const { host, gw } = scenario({ web: { enabled: true, provider: 'host' } });
+	host.unregister('web_fetch');
+	const agent = { id: 'agent-noweb' };
+	await gw.setupAgent({ tools: host.forScope(agent) }, MASTER_QQ, agent);
+	assert.equal(host.restrictCalls.length, 1, '一次就收窄成功（没有失败重试）');
+	assert.equal(host.restrictCalls[0].allow.includes('web_fetch'), false, '宿主没有的联网工具不进 allow');
+	assert.equal(host.restrictCalls[0].allow.includes('web_search'), true, '宿主有的联网工具照旧放行');
+	ok('③-1b 宿主没装的联网工具：不进 allow（不靠失败重试兜）');
 }
 {
 	// ③-2 allow 名单算出来是空的 → 退回基础名单（绝不把空名单交给宿主）
@@ -325,7 +341,8 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 	host.throwOnRestrict = true;
 	const agent = { id: 'agent-fail' };
 	await gw.setupAgent({ tools: host.forScope(agent) }, MASTER_QQ, agent);
-	assert.equal(host.restrictCalls.length, 0, '收窄失败没有把会话建崩（setupAgent 正常返回）');
+	assert.equal(host.restrictCalls.length, 2, '两次尝试：第一次炸 → 退回基础名单再试一次（而不是把会话建崩）');
+	assert.deepEqual(host.restrictCalls[1].allow, ['remember', 'recall', 'forget', 'chat_search'], '第二次用的是基础名单');
 	ok('③-3 收窄失败：退回基础名单 + 记 warn，不抛错');
 }
 

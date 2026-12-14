@@ -204,9 +204,28 @@ class WxLink {
       _wx: { wxid, chat, local_id: m.local_id },
     });
   }
+  /**
+   * 确保微信当前会话就是目标会话。
+   *
+   * MimicWX 发送前会检查「是否已在目标聊天」，但它的检测在窗口未选中任何会话
+   * （聊天区空白）时会误判为「已在聊天」→ 跳过切换 → 粘贴的文本进不去 → 发送失败。
+   * 所以发送前主动切一次会话，避免这个误判。
+   */
+  async ensureChat(wxid) {
+    try {
+      const r = await this.api('/chat', { method: 'POST', body: JSON.stringify({ who: wxid }) });
+      if (r && r.success === false) log('WARN', `切换会话失败 ${wxid}: ${JSON.stringify(r)}`);
+      // 给 UI 一点时间完成切换
+      await new Promise((res) => setTimeout(res, 1200));
+    } catch (e) {
+      log('WARN', `切换会话异常 ${wxid}: ${e.message}`);
+    }
+  }
+
   async send(userId, text) {
     const wxid = idToWxid(userId);
     if (!wxid) throw new Error('unknown wx user ' + userId);
+    await this.ensureChat(wxid);
     const r = await this.api('/send', { method: 'POST', body: JSON.stringify({ to: wxid, text }) });
     if (!r || !r.sent) throw new Error('wx send failed: ' + JSON.stringify(r));
     log('INFO', `WX 出站 → ${wxid}: ${text.slice(0, 30)}`);
@@ -216,6 +235,7 @@ class WxLink {
   async sendVoice(userId, fileData) {
     const wxid = idToWxid(userId);
     if (!wxid) throw new Error('unknown wx user ' + userId);
+    await this.ensureChat(wxid);
     let b64 = String(fileData || '');
     if (b64.startsWith('base64://')) b64 = b64.slice(9);
     const buf = Buffer.from(b64, 'base64');

@@ -345,6 +345,83 @@ ok('归档与取消队列在同一事务：取消失败整体回滚');
 }
 ok('归档后才失败的在途回复不再入队，flush 也不补发');
 
+// ── #415 ③：restoreSession 必须走会话独占锁 ─────────────────────────────
+// 恢复与「换新会话」抢同一条会话行。没有锁时，恢复的「查重 → 改状态」会插进
+// 换新会话的临界区中间：面板上显示「恢复成功」，那条会话却马上被退役掉（恢复等于没生效）。
+// 量的是「交错次数」与「结果是否虚报」，不是「有没有调过锁函数」。
+{
+	const LOCK_CHANNEL = 'private:41001';
+	const LOCK_ARCHIVED = 'fish-soul-415c-archived';
+	let createEntered;
+	const createStarted = new Promise((resolve) => { createEntered = resolve; });
+	let statusInsideCreate = '';
+	const agentsLock = {
+		async create(opts) {
+			createEntered();
+			// 换新会话的临界区还没结束（agents.create 还没返回）——
+			// 这时候恢复不许把归档行改回 active，否则两条路径就在交错。
+			await new Promise((r) => setTimeout(r, 60));
+			statusInsideCreate = findChatSessionBySessionId(db, LOCK_ARCHIVED)?.status ?? '';
+			return { agent: { id: opts.sessionId, session: { id: opts.sessionId }, options: { model: 'm0' }, followup: async () => {} }, dispose: async () => {} };
+		},
+		async resume(opts) {
+			return { agent: { id: opts.resumeSessionId, session: { id: opts.resumeSessionId }, options: { model: 'm0' }, followup: async () => {} }, dispose: async () => {} };
+		},
+		get: () => undefined
+	};
+	const gwLock = new ChatGateway({
+		ctx: { get: (name) => (name === 'agents' ? agentsLock : undefined), tools: { restrict: () => () => {} } },
+		db,
+		clock: { now: () => Date.now() },
+		getConfig: () => ({ qq: { enabled: true }, masterQqUin: '10001' }),
+		log: () => {},
+		channel: { connected: true, selfId: '1000', send: async () => '1', isFriend: () => true },
+		bili: null,
+		douyin: null,
+		soul: { beginTurn: () => {}, nowLabel: () => '现在', resolvePerson: () => null, memorizeUnanswered: () => {}, availability: () => 'idle', personaName: () => '小鱼', recallInfo: () => [], journalOut: () => {} },
+		note: () => {}
+	});
+	insertChatSession(db, { channel: 'qq', channelId: LOCK_CHANNEL, sessionId: LOCK_ARCHIVED, workspacePath: join(home, 'ws-415c'), title: '恢复锁测试', nowMs: Date.now() });
+	setChatSessionStatus(db, LOCK_ARCHIVED, 'archived');
+
+	const resetP = gwLock.resetSession(LOCK_CHANNEL, '并发测试');
+	await createStarted;
+	const restoreR = await gwLock.restoreSession(LOCK_ARCHIVED);
+	await resetP;
+
+	assert.equal(statusInsideCreate, 'archived', `恢复不许插进换新会话的临界区（实测临界区里归档行是 ${statusInsideCreate}）`);
+	assert.ok(restoreR?.error, `已有新会话时恢复必须报「已有新会话」，不许报成功（实际：${JSON.stringify(restoreR)}）`);
+	const activeRows = db.prepare("SELECT session_id FROM chat_session WHERE channel = 'qq' AND channel_id = ? AND status = 'active'").all(LOCK_CHANNEL);
+	assert.equal(activeRows.length, 1, `同一聊天只能有一条 active（实测 ${activeRows.length} 条）`);
+	assert.notEqual(activeRows[0].session_id, LOCK_ARCHIVED, '恢复被拒时那条归档行不许变成 active');
+	assert.equal(findChatSessionBySessionId(db, LOCK_ARCHIVED)?.status, 'archived', '恢复被拒不能改动归档行');
+	ok('#415③：恢复与换新会话并发时不交错，且不虚报成功');
+
+	// 直接量：恢复的写入不许插进另一个同会话独占临界区中间（交错次数 = 0）。
+	{
+		const LOCK_CHANNEL2 = 'private:41002';
+		const LOCK_ARCHIVED2 = 'fish-soul-415c-archived-2';
+		insertChatSession(db, { channel: 'qq', channelId: LOCK_CHANNEL2, sessionId: LOCK_ARCHIVED2, workspacePath: join(home, 'ws-415c-2'), title: '恢复锁测试2', nowMs: Date.now() });
+		setChatSessionStatus(db, LOCK_ARCHIVED2, 'archived');
+		const ownerKey = gwLock.sessionOwnerChat({ channelId: LOCK_CHANNEL2, chatType: 'private', targetId: '41002', title: '' }).channelId;
+		let statusInsideOther = '';
+		let otherEntered;
+		const otherStarted = new Promise((resolve) => { otherEntered = resolve; });
+		const other = gwLock.runExclusiveForSession(ownerKey, async () => {
+			otherEntered();
+			await new Promise((r) => setTimeout(r, 40));
+			statusInsideOther = findChatSessionBySessionId(db, LOCK_ARCHIVED2)?.status ?? '';
+		});
+		await otherStarted;
+		const restoreR2 = await gwLock.restoreSession(LOCK_ARCHIVED2);
+		await other;
+		assert.equal(statusInsideOther, 'archived', `恢复不许插进同会话的独占临界区（实测临界区里归档行是 ${statusInsideOther}）`);
+		assert.equal(restoreR2?.sessionId, LOCK_ARCHIVED2, '恢复要真的生效（不能被锁吞掉）');
+		assert.equal(findChatSessionBySessionId(db, LOCK_ARCHIVED2)?.status, 'active', '恢复后归档行应变 active');
+	}
+	ok('#415③：恢复排在同会话独占操作之后执行');
+}
+
 // ── 面板：真渲染 ChannelPane，点「归档 / 恢复」，断言请求只带 session_id ──
 {
 	const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')

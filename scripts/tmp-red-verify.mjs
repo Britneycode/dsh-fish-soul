@@ -8,16 +8,18 @@ const TEST = 'test/memory-unanswered-idempotent.mjs';
 const run = () => {
   const r = spawnSync(process.execPath, [TEST], { encoding: 'utf8' });
   const out = (r.stdout || '') + (r.stderr || '');
-  const failed = [...out.matchAll(/^✖ (.+?) \(/gm)].map((m) => m[1].trim());
-  const passed = [...out.matchAll(/^✔ (.+?) \(/gm)].map((m) => m[1].trim());
-  return { exit: r.status, failed, passed, out };
+  return {
+    exit: r.status,
+    failed: [...out.matchAll(/^✖ (.+?) \(/gm)].map((m) => m[1].trim()),
+    passed: [...out.matchAll(/^✔ (.+?) \(/gm)].map((m) => m[1].trim()),
+    out,
+  };
 };
 const restore = (f) => execFileSync('git', ['checkout', 'HEAD', '--', f], { stdio: 'pipe' });
-const write = (f, s) => fs.writeFileSync(f, s, 'utf8');
 
 const scenarios = [
   {
-    name: 'A 撤掉幂等键查重（把 ① 整段关掉，语法仍然正确）',
+    name: 'A 撤掉幂等键查重（① 整段关掉，语法仍正确）',
     file: SM,
     apply: (s) => s.replace(
       "\tif (key !== '') {\n\t\tconst hit = db.prepare(\"SELECT id FROM memory WHERE character_id = 'feiyu' AND source_message_id = ? AND status = 'active' LIMIT 1\").get(key);\n\t\tif (hit) { touch(hit.id); return { inserted: false, reason: 'idempotent', id: hit.id, key }; }\n\t}",
@@ -59,18 +61,25 @@ const scenarios = [
       ].join('\n')
     ),
   },
+  {
+    name: 'D 把正文判重退回「最近 50 条」窗口（旧实现的样子）',
+    file: SM,
+    apply: (s) => s.replace(
+      "AND status = 'active'\")\n\t\t\t.all(ownerId,",
+      "AND status = 'active' ORDER BY updated_at DESC LIMIT 50\")\n\t\t\t.all(ownerId,"
+    ),
+  },
 ];
 
 let allOk = true;
 for (const sc of scenarios) {
   const orig = fs.readFileSync(sc.file, 'utf8');
   const bad = sc.apply(orig);
-  if (bad === orig) { console.log(`✖ ${sc.name} —— 补丁没命中（脚本没改到文件）`); allOk = false; restore(sc.file); continue; }
-  write(sc.file, bad);
+  if (bad === orig) { console.log(`✖ ${sc.name} —— 补丁没命中`); allOk = false; restore(sc.file); continue; }
+  fs.writeFileSync(sc.file, bad, 'utf8');
   const chk = spawnSync(process.execPath, ['--check', sc.file], { encoding: 'utf8' });
   if (chk.status !== 0) {
-    console.log(`✖ ${sc.name} —— 坏版本语法就不对（不能拿来当红验证）`);
-    console.log(chk.stderr.split('\n').slice(0, 4).join('\n'));
+    console.log(`✖ ${sc.name} —— 坏版本语法就不对（不能当红验证）`);
     allOk = false; restore(sc.file); continue;
   }
   const r = run();
@@ -78,11 +87,8 @@ for (const sc of scenarios) {
   const ok = r.exit !== 0 && r.failed.length > 0;
   if (!ok) allOk = false;
   console.log(`${ok ? '✅ 真红' : '❌ 没红'} | ${sc.name}`);
-  console.log(`   exit=${r.exit}  红的组=${r.failed.length} ${JSON.stringify(r.failed.slice(0, 6))}`);
-  console.log(`   仍绿的组=${r.passed.length} ${JSON.stringify(r.passed.slice(0, 4))}`);
+  console.log(`   exit=${r.exit}  红的组=${r.failed.length} ${JSON.stringify([...new Set(r.failed)].slice(0, 6))}`);
 }
-
-// 还原后必须是绿的
 const final = run();
 console.log(`\n还原后：exit=${final.exit} 通过=${final.passed.length} 失败=${final.failed.length}`);
 if (final.exit !== 0) { allOk = false; console.log(final.out.split('\n').slice(-25).join('\n')); }

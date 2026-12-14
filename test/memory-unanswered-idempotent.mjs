@@ -59,28 +59,29 @@ test('② 之二：正文相同但 messageId 不同 = 两条消息，各记一�
   assert.equal(rows().filter((r) => r.content.includes('同一句话')).length, 2);
 });
 
-test('③ 窗口无关（兜底路径）：先灌 60 行别的记忆（超过旧的 50 条窗口），重放同正文仍不新增', () => {
+test('③ 窗口无关（兜底路径）：那条很早、被后来的 60 行挤出「最近 50 条」窗口，重放仍不新增', () => {
   const before = total();
+  // 先记一条很早的（updated_at 最小）
+  call(msg({ text: '窗口测试' }), { now: 1_000 });
+  // 再灌 60 行更新的噪音 ⇒ 把上面那条挤出「最近 50 条」窗口
   const add = db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, source_session, created_at, updated_at, status)
     VALUES ('feiyu', 'user:master', 'douyin-private', 'douyin:未云', 'event', ?, '', 1, 0, '', ?, ?, 'active')`);
-  for (let i = 0; i < 60; i++) add.run(`噪音记忆 ${i}`, 1_000 + i, 1_000 + i);
+  for (let i = 0; i < 60; i++) add.run(`噪音记忆 ${i}`, 2_000 + i, 2_000 + i);
   // 没有 messageId ⇒ 走正文判重这条兜底路。旧的实现只取「最近 50 条」，
-  // 噪音一多就把原来那条挤出窗口 ⇒ 又写一行。这条断言专治那个窗口。
-  const m = msg({ text: '窗口测试' });
-  call(m);
-  call(m);
+  // 那条被挤出去就查不到 ⇒ 又写一行。这条断言专治那个窗口。
+  call(msg({ text: '窗口测试' }), { now: 3_000 });
   assert.equal(total(), before + 61, '只应新增 60 行噪音 + 1 行新消息');
   assert.equal(rows().filter((r) => r.content.includes('窗口测试')).length, 1, '窗口测试那条只能有一行');
 });
 
-test('③ 之二：有 messageId 时，灌 60 行越过旧窗口后重放仍不新增（幂等优先于正文判重）', () => {
+test('③ 之二：有 messageId 时，那条被挤出旧窗口后重放仍不新增（幂等优先于正文判重）', () => {
   const before = total();
+  const m = msg({ messageId: 'cccc111122223333-2026-12-13-0', text: '窗口测试二' });
+  call(m, { now: 1_000 });
   const add = db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, source_session, created_at, updated_at, status)
     VALUES ('feiyu', 'user:master', 'douyin-private', 'douyin:未云', 'event', ?, '', 1, 0, '', ?, ?, 'active')`);
   for (let i = 0; i < 60; i++) add.run(`噪音记忆乙 ${i}`, 2_000 + i, 2_000 + i);
-  const m = msg({ messageId: 'cccc111122223333-2026-12-13-0', text: '窗口测试二' });
-  call(m);
-  call(m);
+  call(m, { now: 3_000 });
   assert.equal(total(), before + 61, '只应新增 60 行噪音 + 1 行新消息');
   assert.equal(rows().filter((r) => r.content.includes('窗口测试二')).length, 1, '窗口测试二那条只能有一行');
 });

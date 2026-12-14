@@ -380,4 +380,52 @@ assert.deepEqual(mod.CHANNELS, ['stable', 'preview'], '可选渠道就这两个'
 assert.equal(mod.npmUrlFor('preview'), NPM_LATEST);
 assert.equal(mod.npmUrlFor('stable'), NPM_STABLE);
 
+// ── ⑪ /update/config：畸形请求体要回 400，不能变成 500（#414 ⑤）──
+//    裸 JSON.parse 遇到畸形请求体会抛异常 ⇒ 宿主那边是 500，主人只看到「保存失败」，
+//    面板也不知道是自己点错了。同仓库 /prompts/save 早就是这个范式（routes-prompts.js）。
+{
+	const savedBodies = [];
+	const post = async (body) => {
+		let out = null;
+		let threw = null;
+		try {
+			await handleUpdateRoute({
+				method: 'POST', path: '/update/config', req: {},
+				readBody: async () => body,
+				sameOrigin: () => true,
+				send: (code, payload) => { out = { code, payload }; },
+				deps: { ctx: {}, saveConfig: async (patch) => { savedBodies.push(patch); } }
+			});
+		} catch (error) { threw = error; }
+		return { out, threw };
+	};
+
+	// ① 畸形 JSON：解析失败 ⇒ 400 + 能看懂的文案，**不许抛出去**（抛出去就是 500）
+	for (const bad of ['{', 'not json', '{"autoCheck": tru}', '{"autoCheck":true,}', '[1,2']) {
+		const { out, threw } = await post(bad);
+		assert.equal(threw, null, `畸形请求体不该抛异常（${bad}）：${threw && threw.message}`);
+		assert.ok(out, `畸形请求体也要回一个响应（${bad}）`);
+		assert.equal(out.code, 400, `畸形请求体要 400，不是 500（${bad}）`);
+		assert.equal(out.payload.ok, false, `错误响应要带 ok=false（${bad}）`);
+		assert.match(String(out.payload.error), /JSON/, `错误文案要说清是 JSON 的问题（${bad}）`);
+	}
+
+	// ② 合法 JSON 但不是对象（null / 数字 / 字符串）：后面的 'autoCheck' in b 会抛 TypeError
+	//    ⇒ 同样要在这里挡成 400，不能让它变成 500
+	for (const bad of ['null', '123', '"abc"']) {
+		const { out, threw } = await post(bad);
+		assert.equal(threw, null, `非对象的 JSON 不该抛异常（${bad}）：${threw && threw.message}`);
+		assert.ok(out, `非对象的 JSON 也要回一个响应（${bad}）`);
+		assert.equal(out.code, 400, `非对象的 JSON 要 400（${bad}）`);
+	}
+
+	assert.deepEqual(savedBodies, [], '坏请求不许把配置存下去');
+
+	// ③ 正常请求照旧能通（修异常不能顺手把好路也堵了）
+	const ok = await post(JSON.stringify({ channel: 'stable' }));
+	assert.equal(ok.threw, null);
+	assert.equal(ok.out.code, 200, '合法请求仍然要 200');
+	assert.deepEqual(savedBodies, [{ update: { channel: 'stable' } }], '合法请求照旧存配置');
+}
+
 console.log('update-channel ok');

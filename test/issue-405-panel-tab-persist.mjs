@@ -171,7 +171,9 @@ const ticks = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =>
 	await ticks();
 	main.flush();
 
-	const saved = JSON.parse(String(storage.getItem(NAV_KEY)));
+	const rawNav = storage.getItem(NAV_KEY);
+	assert(rawNav, `切过标签后应把位置写进本机存储，实际：${String(rawNav)}`);
+	const saved = JSON.parse(String(rawNav));
 	assert.equal(saved.tab, 'daily', `位置存储里应记住分组 daily，实际：${JSON.stringify(saved)}`);
 	assert.equal(saved.subtab, 'relay', `位置存储里应记住子页 relay，实际：${JSON.stringify(saved)}`);
 

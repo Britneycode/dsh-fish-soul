@@ -303,6 +303,26 @@ wss.on('connection', (ws, req) => {
       try { ws.send(JSON.stringify(body)); } catch (e) {}
     };
     try {
+      // 微信发送走 UI，实测 16 秒，远超 fish-soul 的 15 秒调用超时。
+      // 微信发送本身是异步的（发出去即完成，不需要等确认），
+      // 所以立即返回成功，后台异步执行，避免下游误判超时后重复发送。
+      if (action === 'send_private_msg' || action === 'send_group_msg') {
+        const targetId = Number(params.user_id || params.group_id);
+        if (idToWxid(targetId)) {
+          const segs = params.message;
+          reply({ message_id: Date.now() }, true);
+          void (async () => {
+            try {
+              const recSeg = Array.isArray(segs) ? segs.find((x) => x && x.type === 'record') : null;
+              if (recSeg) await wx.sendVoice(targetId, recSeg.data && recSeg.data.file);
+              else await wx.send(targetId, segsToText(segs));
+            } catch (e) {
+              log('WARN', `后台发送失败 ${action} → ${targetId}: ${e.message}`);
+            }
+          })();
+          return;
+        }
+      }
       const data = await handleAction(action, params);
       reply(data, true);
     } catch (e) {

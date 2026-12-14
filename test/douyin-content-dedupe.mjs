@@ -1,13 +1,19 @@
 /**
- * #335 抖音私信内容查重 —— 「跨天重放」「同气泡读两遍」与「又说一遍不被吞」的回归测试。
+ * #335 / #413 抖音私信内容查重 —— 「跨天重放」「同气泡读两遍」「又说一遍不被吞」的回归测试。
  *
  * 背景：DOM 路消息没有稳定身份，时间从气泡「刚刚/N分钟前」反解、跨轮询漂移，
  * 导致 `UNIQUE(channel_id, message_id)` 拦不住同一条内容被反复入库（重复回复 + 烧 token）。
  *
- * 修法（lib/douyin-inbox.js 的 record）：入库前按 `normForVerify(text)` 内容查重——
- *   · `_uncertain`（轮询路窗口对不上补收的旧气泡）：内容相同即拦（无视时间差，跨天重放的时间本就可能反解失败）；
- *   · 正常轮询（同一条气泡被读两遍）：内容相同 且 气泡时间差 ≤ 60s 才拦；
- *   · 「隔几小时又说同一句话」：时间差 > 60s ⇒ 不拦（漏回是失联，重复只是烦）。
+ * 修法（lib/douyin-inbox.js 的 record）：入库前按**内容键**查重 ——
+ *   · 内容键 = `normForVerify(text)` + 媒体地址的稳定键（`mediaKeyOf`）：
+ *     表情 / 图片消息的正文是占位词【表情】，只比正文会把**不同的两张图**判成同一条（#404②）。
+ *   · 正常轮询的同一条气泡被读两遍：内容键相同 且 气泡时间差 ≤ 60s 才拦；
+ *   · 窗口对不上补收的旧气泡（`_uncertain`）：内容键相同 且 时间差 ≤ 10 分钟才拦。
+ *     🔴 #413 契约变更：以前这一支**无视时间差** ⇒ 近 7 天里说过同一句话就再也收不到
+ *     （用户表现「她没理我」）。同一条消息两条路读到的平台时间只差秒级；
+ *     差很久基本是两句不同的话。
+ *   · 时间戳缺失（反解失败）⇒ 一律**不当重复**：宁可重复一次，也不能吞掉真消息
+ *     （仓库原则：重复只是烦，漏回是失联）。
  *
  * 打的是真 DouyinInbox + 真 SQLite（内存库），不复制被测逻辑。
  */
@@ -28,12 +34,12 @@ const mkInbox = () => {
 };
 
 /** 造一条待入库消息（normalizeDouyinMessage 之后、record 之前的形状）。 */
-function msg({ text, timeMs, messageId, uncertain = false }) {
+function msg({ text, timeMs, messageId, uncertain = false, images = [] }) {
 	const m = {
 		channel: 'douyin', chatType: 'private', channelId: CH, targetId: '测试会话',
 		userId: 'douyin:111', nickname: '测试会话', peerName: '测试会话', convId: '0:1:0:111',
 		senderId: '111', subType: '', messageId, mentioned: true, replyId: null,
-		text, images: [], links: [], timeMs,
+		text, images, links: [], timeMs,
 	};
 	if (uncertain) m._uncertain = true;
 	return m;
@@ -52,14 +58,36 @@ test('形态二：同一条气泡被读两遍（同文本 + 气泡时间差秒�
 	assert.equal(count(db), 1, '同一条气泡读两遍，第二遍必须被内容查重拦下');
 });
 
-test('形态一：跨天重放旧气泡（_uncertain + 内容相同，时间差 6 小时）→ 拦', () => {
+test('#413：窗口对不上补收的旧气泡（_uncertain + 同文本 + 时间差 6 小时）→ 不吞', () => {
 	const { db, inbox } = mkInbox();
 	const yesterday = Date.now() - 6 * 3600_000;
 	inbox.record(KEY, cursor(), [msg({ text: '这个还行', timeMs: yesterday, messageId: 'bbb-2026-12-07-0' })]);
 	assert.equal(count(db), 1);
-	// 6 小时后窗口滚走、补收把旧气泡当新的（_uncertain），内容相同 → 拦（无视时间差）
+	// 6 小时后窗口滚走、补收把旧气泡当新的（_uncertain）：内容相同但**时间差 6 小时**
+	// ⇒ 这是两句不同的话，必须放行。
+	// （#413：以前这一支无视时间差 ⇒ 近 7 天里说过同一句话就再也收不到 ⇒ 用户表现「她没理我」）
 	inbox.record(KEY, cursor(), [msg({ text: '这个还行', timeMs: Date.now(), messageId: 'bbb-2026-12-08-0', uncertain: true })]);
-	assert.equal(count(db), 1, '跨天重放的旧气泡必须被拦');
+	assert.equal(count(db), 2, '同文本但时间差 6 小时的两条必须都入库（#413）');
+});
+
+test('#413：同一条气泡被补收（_uncertain + 同文本 + 时间差 5 分钟）→ 仍要拦', () => {
+	const { db, inbox } = mkInbox();
+	const t = Date.now() - 3600_000;
+	inbox.record(KEY, cursor(), [msg({ text: '刚想起一件事', timeMs: t, messageId: 'bbb2-1-0' })]);
+	assert.equal(count(db), 1);
+	// 不确定路有 10 分钟容忍窗：同一个气泡两条路读到的时间差在分钟级 ⇒ 仍算重复。
+	// 差 5 分钟落在 60 秒窗口之外，只能由不确定路那条拦住 —— 这条断言专门咬住它。
+	inbox.record(KEY, cursor(), [msg({ text: '刚想起一件事', timeMs: t + 5 * 60_000, messageId: 'bbb2-2-0', uncertain: true })]);
+	assert.equal(count(db), 1, '同一条气泡被补收（时间差在不确定路容忍窗内）必须被拦下');
+});
+
+test('#413：_uncertain + 同文本但时间反解失败（timeMs=0）→ 不吞', () => {
+	const { db, inbox } = mkInbox();
+	inbox.record(KEY, cursor(), [msg({ text: '这个还行', timeMs: 0, messageId: 'bbb3-1-0' })]);
+	assert.equal(count(db), 1);
+	// 缺时间没法比 ⇒ 不当重复（宁可重复一次，也不能吞掉真消息）
+	inbox.record(KEY, cursor(), [msg({ text: '这个还行', timeMs: 0, messageId: 'bbb3-2-0', uncertain: true })]);
+	assert.equal(count(db), 2, '缺时间戳时不得当成重复（#413 的取舍：宁重复勿漏回）');
 });
 
 test('红线：隔两小时的「又说一遍同一句」（非 uncertain）→ 不吞，两条都收', () => {
@@ -96,4 +124,21 @@ test('查重按 channel 隔离：别的会话的同文本不影响本会话', ()
 	const other = { ...msg({ text: '在干嘛', timeMs: Date.now(), messageId: 'fff-2-0' }), channelId: 'douyin:另一个' };
 	inbox.record('douyin.conv.other', { name: '另一个', window: [], readAt: Date.now() }, [other]);
 	assert.equal(Number(db.prepare("SELECT COUNT(*) n FROM douyin_inbox WHERE channel_id='douyin:另一个'").get().n), 1);
+});
+
+test('#413 可观测性：被内容判重拦下的消息必须留痕（没有诊断器也要 warn 一次）', () => {
+	const { db, inbox } = mkInbox();
+	const t = Date.now() - 3600_000;
+	const warns = [];
+	const orig = console.warn;
+	console.warn = (...args) => { warns.push(args.map(String).join(' ')); };
+	try {
+		inbox.record(KEY, cursor(), [msg({ text: '在干嘛呢', timeMs: t, messageId: 'ggg-1-0' })]);
+		inbox.record(KEY, cursor(), [msg({ text: '在干嘛呢', timeMs: t + 13_600, messageId: 'ggg-2-0' })]);
+	} finally {
+		console.warn = orig;
+	}
+	assert.equal(count(db), 1, '第二条被内容判重拦下');
+	assert.ok(warns.length > 0, '被拦下的消息必须留痕：没有诊断器时也要 warn 一次');
+	assert.ok(warns.some((w) => w.includes('判重')), `warn 要说明是判重拦下的，实际：${JSON.stringify(warns)}`);
 });

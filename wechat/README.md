@@ -2,23 +2,24 @@
 
 > 面向 fish-soul 维护者的集成提案。本文档描述如何把**真实微信小号**接入 fish-soul 现有渠道体系，使其与 QQ / B站 / 抖音并列，共享人格、记忆与主动开口能力。
 >
-> 本目录自包含：微信接入所需的全部代码与文档都在这里，不依赖本仓库之外的 fork。
+> 本目录自包含：微信接入所需的全部代码、文档与 MimicWX 适配补丁都在这里。上游 MimicWX 是第三方项目，需单独 clone 后打补丁（见下）。
 
 ## 零、目录说明
 
 ```
 wechat/
-├── README.md                        ← 本文档
+├── README.md                        ← 本文档（含 MimicWX 适配说明）
 ├── adapter.mjs                      ← OneBot 聚合适配器（QQ + 微信合流）
 ├── send_voice.py                    ← 微信语音发送脚本（UI 录音 + 虚拟麦克风）
 └── patches/
-    └── mimicwx-4.1.13.29.patch      ← 上游 MimicWX 的适配补丁
+    └── mimicwx-4.1.13.29.patch      ← 上游 MimicWX 的适配补丁（3 处改动）
 ```
 
 **MimicWX 不在本仓库内**，它是独立的上游项目，需要单独获取并打补丁：
 
 - 上游仓库：`https://github.com/ccwawamiya/MimicWX-Linux`（fork 自 `wx-11/MimicWX-Linux`，MIT）
-- 适配补丁：`patches/mimicwx-4.1.13.29.patch`，共 3 处改动（见第四节）
+- 上游已停止维护（最后提交 2026-03），本补丁记录了我们验证过的适配改动
+- 适配补丁：`patches/mimicwx-4.1.13.29.patch`，共 3 处改动（详见「附录：MimicWX 适配说明」）
 
 打补丁方式：
 
@@ -284,3 +285,72 @@ pactl set-default-source virtmic_sink.monitor
 4. 不需要额外的适配器进程。
 
 适配器方案（路径 A）适合快速验证，长期维护建议迁移到路径 B。两者可以共存——适配器可以保留作为"微信 → 任意 OneBot 框架"的通用桥。
+
+---
+
+# 附录：MimicWX 适配说明
+
+> 本附录对应 `patches/mimicwx-4.1.13.29.patch`。上游已停止维护（最后提交 2026-03），这里记录我们 2026-12-14 在 AIQQ-PC（Deepin 25，物理机部署）上完成适配与真机验证的改动，供后续微信版本升级时复用。
+
+## A.1 与上游的三处差异
+
+**1. `docker/extract_key.py` — setCipherKey 偏移量更新**
+
+- 上游：`0x6586C90`（对应微信 Linux 4.1.0.16）
+- 本补丁：`0x87AC790`（对应微信 Linux **4.1.13.29**，官方最新）
+- 真机验证：扫码登录后断点命中（`HIT! page_size=4096, cipher_version=4`），32 字节密钥成功落盘并解密消息库
+
+**2. `src/main.rs` — API 端口 8899 → 8898**
+
+宿主机的 8899 被 DSH 插件 `dsh-console-hm` 占用（其默认端口，可配置）。mimicwx 的 API 地址是编译期常量，故改源码换 8898。
+
+**3. `Dockerfile` — 微信 deb 改为本地 COPY + sha256 校验**
+
+上游在构建时 wget 官方「最新版」链接，导致下载到未适配的新版本。改为 COPY 已核对 sha256 的 4.1.13.29 deb：
+
+```
+d5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b
+```
+
+官方换版会被校验卡住，防止构建出偏移量不适配的镜像。`debs/` 目录不入库（200M+），构建前自行下载放入。
+
+## A.2 偏移量适配方法（微信升级时照做）
+
+微信每次更新，`setCipherKey` 偏移都会变。适配步骤（实测约 30~60 分钟）：
+
+1. 下载新旧两个版本的官方 deb，`dpkg-deb -x` 解包，取主二进制（deb 内路径 `opt/wechat/wechat`）
+2. 用旧版本偏移 + `readelf -lW` 换算 vaddr → 文件偏移（PIE：`file_off = vaddr - seg_vaddr + seg_off`），取函数开头 24~28 字节做签名
+3. 在新二进制里搜签名：28 字节唯一命中即可信；16 字节常有几十个命中，按命中点前后 256 字节相似度排序，断层第一的那个就是
+4. 交叉验证：反汇编新旧两处逐条对齐（push 序列/栈帧/寄存器应一致，imm32 尺寸常量允许变化）；函数边界（上一函数尾跳 + int3 padding）应对齐
+5. 改 `docker/extract_key.py` 的 `SETCIPHERKEY_OFFSET`，真机扫码验证断点命中
+
+## A.3 物理机部署（非容器）
+
+上游只提供 Docker 方案；我们在宿主机（Deepin 25）直接跑，微信为宿主机官方 deb。
+
+**依赖**：
+- `at-spi2-core`（Deepin 默认没有，需 apt 安装）
+- rust 工具链、gdb
+- 编译依赖：`libxcb*-dev libdbus-1-dev libatspi2.0-dev libglib2.0-dev`
+- `yama ptrace_scope=0`（GDB attach 需要）
+
+**启动流程**：
+带 `QT_ACCESSIBILITY=1` / `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` / 正确的 `DBUS_SESSION_BUS_ADDRESS` 启动微信 → GDB 断点挂 `setCipherKey` → 用户扫码登录 → 密钥落盘 `/tmp/wechat_key.txt` → 启动 mimicwx（自动发现 AT-SPI2 bus）。
+
+**关键坑**：
+- 微信必须在带无障碍环境变量的会话里启动，否则 AT-SPI2 树里看不到它
+- 微信每次重启 pid 变化，GDB 要重新挂
+- **fanotify 必须给权限**：`sudo setcap cap_sys_admin+ep /path/to/mimicwx`。不加会退化为轮询，且 `/messages/new` 游标不推进（会丢消息）——这是排查「明明收到消息但接口返回空」的第一嫌疑
+- 桌面快捷方式可做一键拉起（幂等：微信没跑就启动、无密钥就挂 GDB、mimicwx 没跑就启动）
+
+## A.4 已知问题（截至 2026-12-14）
+
+| 问题 | 状态 |
+|---|---|
+| fanotify WAL 监听初始化失败 | ✅ 已解决：`setcap cap_sys_admin+ep` |
+| 自动监听弹独立窗口超时（登录后立即弹） | ⚠️ 存在：微信窗口未就绪；`config.toml` 的 `auto` 列表建议先留空，手动 `/listen` 可用 |
+| 出站语音、原生表情包等 | 沿用上游限制（见本文第六节语音方案） |
+
+## A.5 验证记录
+
+2026-12-14：4.1.13.29 偏移量经双版本签名比对定位并真机验证；物理机部署完成；API 8898 `/status` 返回 `{"status":"已登录","db_available":true}`；文字收发、语音发送、群聊收发均实测通过。

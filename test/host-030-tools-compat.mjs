@@ -20,7 +20,7 @@ const { AgentVisibleTools } = await import('../lib/agent-tools.js');
 const { registerExtraTools, buildChatToolWhen, registerToolGuard } = await import('../lib/index-tools.js');
 const { openDatabase } = await import('../lib/db.js');
 const { VirtualClock } = await import('../lib/clock.js');
-const { platformOf } = await import('../lib/gateway-util.js');
+const { platformOf, splitChannelId } = await import('../lib/gateway-util.js');
 
 const ok = (m) => console.log('✓', m);
 
@@ -410,6 +410,8 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 		getGateway: () => fakeGw,
 		getConfig: () => ({ masterQqUin: '10001', tools: { extraAllow: [PRESET_TOOL] } }),
 		platformOf,
+		splitChannelId,
+		MEMORY_TOOLS: ['remember', 'recall', 'forget', 'chat_search'],
 		isAllowedVoiceInput: () => false,
 		webConfig: () => ({ enabled: false, provider: 'host', perDay: 0 }),
 		webUsedToday: () => 0, countWebUse: () => {}, markHostWebSeen: () => {},

@@ -30,9 +30,9 @@ const call = (msg, over = {}) => rememberUnanswered(db, worker, {
   realDay: DAY,
   ...over,
 });
-const rows = (where = 'douyin:未云') => db.prepare('SELECT * FROM memory WHERE channel_id = ?').all(where);
+const rows = (where = 'douyin:甲') => db.prepare('SELECT * FROM memory WHERE channel_id = ?').all(where);
 const total = () => db.prepare('SELECT COUNT(*) c FROM memory').get().c;
-const msg = (over = {}) => ({ channel: 'douyin', channelId: 'douyin:未云', chatType: 'private', text: '在吗', ...over });
+const msg = (over = {}) => ({ channel: 'douyin', channelId: 'douyin:甲', chatType: 'private', text: '在吗', ...over });
 
 test('① 同一条源消息重放 10 次，只落一行', () => {
   const m = msg({ messageId: 'aaaa111122223333-2026-12-13-0' });
@@ -48,7 +48,7 @@ test('② 对方改昵称（channel_id 变了）后，同一条消息仍不重�
   call(renamed);
   assert.equal(total(), 2, '改名后不该多出第三行（第一行是 ① 那条测试留下的）');
   assert.equal(rows('douyin:新昵称').length, 0, '改名后的会话里不该多出一行');
-  assert.equal(rows('douyin:未云').filter((r) => r.content.includes('在吗')).length, 2, '原会话里两条同正文但不同 id 的消息各一行');
+  assert.equal(rows('douyin:甲').filter((r) => r.content.includes('在吗')).length, 2, '原会话里两条同正文但不同 id 的消息各一行');
 });
 
 test('② 之二：正文相同但 messageId 不同 = 两条消息，各记一行（新契约）', () => {
@@ -65,7 +65,7 @@ test('③ 窗口无关（兜底路径）：那条很早、被后来的 60 行挤
   call(msg({ text: '窗口测试' }), { now: 1_000 });
   // 再灌 60 行更新的噪音 ⇒ 把上面那条挤出「最近 50 条」窗口
   const add = db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, source_session, created_at, updated_at, status)
-    VALUES ('feiyu', 'user:master', 'douyin-private', 'douyin:未云', 'event', ?, '', 1, 0, '', ?, ?, 'active')`);
+    VALUES ('feiyu', 'user:master', 'douyin-private', 'douyin:甲', 'event', ?, '', 1, 0, '', ?, ?, 'active')`);
   for (let i = 0; i < 60; i++) add.run(`噪音记忆 ${i}`, 2_000 + i, 2_000 + i);
   // 没有 messageId ⇒ 走正文判重这条兜底路。旧的实现只取「最近 50 条」，
   // 那条被挤出去就查不到 ⇒ 又写一行。这条断言专治那个窗口。
@@ -79,7 +79,7 @@ test('③ 之二：有 messageId 时，那条被挤出旧窗口后重放仍不�
   const m = msg({ messageId: 'cccc111122223333-2026-12-13-0', text: '窗口测试二' });
   call(m, { now: 1_000 });
   const add = db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, source_session, created_at, updated_at, status)
-    VALUES ('feiyu', 'user:master', 'douyin-private', 'douyin:未云', 'event', ?, '', 1, 0, '', ?, ?, 'active')`);
+    VALUES ('feiyu', 'user:master', 'douyin-private', 'douyin:甲', 'event', ?, '', 1, 0, '', ?, ?, 'active')`);
   for (let i = 0; i < 60; i++) add.run(`噪音记忆乙 ${i}`, 2_000 + i, 2_000 + i);
   call(m, { now: 3_000 });
   assert.equal(total(), before + 61, '只应新增 60 行噪音 + 1 行新消息');
@@ -126,7 +126,7 @@ test('⑥ 幂等键按通道分形状', () => {
 
 test('⑦ QQ 跨天同号消息不会被漏记', () => {
   const before = total();
-  const m = { channel: 'qq', channelId: 'private:3630958828', chatType: 'private', text: '昨天的一句', messageId: '-830492549' };
+  const m = { channel: 'qq', channelId: 'private:10000', chatType: 'private', text: '昨天的一句', messageId: '-830492549' };
   call(m, { where: 'QQ私聊', realDay: '2026-12-13' });
   call(m, { where: 'QQ私聊', realDay: '2026-12-14' });
   assert.equal(total(), before + 2, '跨天的同号消息应各记一行（消息号会跨天复用）');

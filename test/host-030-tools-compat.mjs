@@ -100,8 +100,10 @@ class FakeHostTools {
 		this.restrictCalls.push({ scope, allow: spec?.allow === undefined ? undefined : [...spec.allow] });
 		if (this.throwOnRestrict) throw new Error('宿主 restrict 炸了');
 		const allow = spec?.allow;
-		// 宿主：allow 的名字必须来自「继承来的」工具（restrictable = 全局层 + 作用域链上除自己那层）
-		const known = new Set(this.#inherited(undefined).keys());
+		// 宿主：allow 的名字必须来自「继承来的」工具（restrictable = 全局层 + 作用域链上除自己那层，
+		// 含挂在 agent 父作用域的预设工具）—— 对齐 dsh-tools/src/index.ts:329-335。
+		// 旧写法取 #inherited(undefined) 只认全局层，比真宿主更严，会把 shell_exec 误判成 unknown。
+		const known = new Set(this.#inherited(scope).keys());
 		const unknown = (allow ?? []).filter((n) => !known.has(n));
 		if (unknown.length > 0) {
 			throw new Error(`tools.restrict() names unknown inherited tool${unknown.length > 1 ? 's' : ''} ${unknown.map((n) => `"${n}"`).join(', ')}`);
@@ -368,6 +370,19 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 	assert.equal(host.get('shell_exec'), undefined, '无 scope 的查询看不到预设层（这正是要修的那条）');
 	assert.ok(host.get('shell_exec', agent) !== undefined, '带 agent 作用域就查得到');
 	ok('④ 候选名单：预设作用域里的宿主工具按 agent 作用域查得到');
+}
+{
+	// ④-2 接线：最终交给宿主 restrict({allow}) 的名单仍要含预设作用域的 extraAllow 工具。
+	//    候选查得到还不够 —— 曾经被 hostToolNameSet（无 scope 的 getAll）在 :389 洗掉，静默失效。
+	const { host, gw } = scenario({ extraAllow: ['shell_exec'] });
+	host.registerInPreset({ name: 'shell_exec' });
+	const agent = { id: 'agent-preset-final-allow' };
+	await gw.setupAgent({ tools: host.forScope(agent) }, MASTER_QQ, agent);
+	assert.equal(host.restrictCalls.length, 1, '一次收窄成功（预设工具被宿主接受，没有失败重试）');
+	assert.ok(host.restrictCalls[0].allow.includes('shell_exec'),
+		'最终交给宿主 restrict 的 allow 含预设作用域的 extraAllow 工具（不能被 known 过滤洗掉）');
+	assert.ok(host.names(agent).includes('shell_exec'), '收窄后这个 Agent 仍看得到 shell_exec');
+	ok('④-2 最终 allow：预设作用域的 extraAllow 工具真的进了 restrict({allow})（不再静默失效）');
 }
 {
 	// 护栏侧：masterExtra 也要按 agent 作用域查，否则主人私聊里这个工具永远被拒

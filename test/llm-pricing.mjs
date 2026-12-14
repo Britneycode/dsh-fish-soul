@@ -111,7 +111,7 @@ try {
 	const expected = ((1000 * 3 + 500 * 9) + (800 * 3 + 400 * 9) + 200 * 0.05 + 100 * 0.05) / 1e6;
 	assert.ok(Math.abs(bm.cost - expected) < 1e-9, `手填价花费 ${bm.cost} ≈ ${expected}`);
 	assert.equal(bm.costSource, 'manual', '手填优先标记');
-	assert.equal(bm.cacheRead, 200, 'byModel cacheRead 汇总');
+	assert.equal(bm.cacheRead, 300, 'byModel cacheRead 汇总（高峰 200 + 空闲 100）');
 	ok('usage()：手填价优先，缓存命中价算进花费');
 
 	// 内置价兜底：没手填时按内置表 + 峰谷算（deepseek-chat 内置 { in:2, out:8, cacheIn:0.04, off:{in:1,out:4,cacheIn:0.02} }）
@@ -124,6 +124,17 @@ try {
 	assert.ok(Math.abs(bm2.cost - expectedBuiltin) < 1e-9, `内置价花费 ${bm2.cost} ≈ ${expectedBuiltin}`);
 	assert.equal(bm2.costSource, 'builtin', '内置价标记');
 	ok('usage()：内置价兜底 + DeepSeek 峰谷价算对');
+
+	// 空闲时段的缓存命中也必须进 byModel 汇总（#415 ②）：
+	// record() 在 peak=false（夜间/周末）时把命中记进 offCacheRead 而不是 cacheRead，
+	// 汇总时漏加 offCacheRead ⇒ 空闲时段的「缓存命中 token」统计偏低。
+	const offOnlyRouter = makeRouter(() => offMs);
+	offOnlyRouter.record('chat', 'ds-off-peak-only', { inputTokens: 10, outputTokens: 5, cacheReadTokens: 777, peak: false, estimated: false, failed: false });
+	const offOnlyUsage = offOnlyRouter.usage(7);
+	assert.equal(offOnlyUsage.byModel['ds-off-peak-only'].cacheRead, 777, '空闲时段缓存命中单独进 byModel 汇总');
+	// 汇总口径 = 高峰桶 + 空闲桶（高峰 200 + 空闲 100 = 300）
+	assert.equal(offOnlyUsage.byModel['deepseek-chat'].cacheRead, 300, '高峰 200 + 空闲 100 都进汇总');
+	ok('usage()：空闲时段的缓存命中也进 byModel 汇总');
 
 	// ④ SNAPSHOT_DATE 存在且是日期格式（面板要显示它）
 	assert.match(SNAPSHOT_DATE, /^\d{4}-\d{2}-\d{2}$/, '快照日期格式');

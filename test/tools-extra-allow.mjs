@@ -9,7 +9,7 @@ const { openDatabase } = await import('../lib/db.js');
 const { ChatGateway } = await import('../lib/gateway.js');
 const { registerToolGuard } = await import('../lib/index-tools.js');
 const { registerRoutes } = await import('../lib/routes.js');
-const { platformOf } = await import('../lib/gateway-util.js');
+const { platformOf, splitChannelId } = await import('../lib/gateway-util.js');
 
 const db = openDatabase();
 const ok = (m) => console.log('✓', m);
@@ -73,6 +73,8 @@ const UNKNOWN = 'not_registered_tool';
 		getGateway: () => fakeGw,
 		getConfig: () => cfg,
 		platformOf,
+		splitChannelId,
+		MEMORY_TOOLS: ['remember', 'recall', 'forget', 'chat_search'],
 		isAllowedVoiceInput: () => false,
 		webConfig: () => ({ enabled: false, provider: 'host', perDay: 0 }),
 		webUsedToday: () => 0, countWebUse: () => {}, markHostWebSeen: () => {},

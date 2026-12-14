@@ -2,32 +2,46 @@
 
 > 面向 fish-soul 维护者的集成提案。本文档描述如何把**真实微信小号**接入 fish-soul 现有渠道体系，使其与 QQ / B站 / 抖音并列，共享人格、记忆与主动开口能力。
 >
-> 本目录自包含：微信接入所需的全部代码、文档与 MimicWX 适配补丁都在这里。上游 MimicWX 是第三方项目，需单独 clone 后打补丁（见下）。
+> 本目录自包含：微信接入的全部代码、文档，以及**已适配好的 MimicWX 完整源码**（`mimicwx-src/`，342KB）都在这里，clone 即可编译，无需再打补丁。
 
 ## 零、目录说明
 
 ```
 wechat/
-├── README.md                        ← 本文档（含 MimicWX 适配说明）
+├── README.md                        ← 本文档
 ├── adapter.mjs                      ← OneBot 聚合适配器（QQ + 微信合流）
 ├── send_voice.py                    ← 微信语音发送脚本（UI 录音 + 虚拟麦克风）
+├── mimicwx-src/                     ← MimicWX 完整源码（已含 4.1.13.29 适配）
+│   ├── src/                         ← 7 个 Rust 源文件
+│   ├── docker/extract_key.py        ← 密钥提取（偏移已更新）
+│   ├── Dockerfile                   ← 微信 deb 钉版本
+│   └── ...                          ← Cargo.toml / config.toml / docker-compose.yml 等
 └── patches/
-    └── mimicwx-4.1.13.29.patch      ← 上游 MimicWX 的适配补丁（3 处改动）
+    └── mimicwx-4.1.13.29.patch      ← 与上游的差异补丁（3 处改动，供追溯）
 ```
 
-**MimicWX 不在本仓库内**，它是独立的上游项目，需要单独获取并打补丁：
+**MimicWX 来源与许可**：
 
-- 上游仓库：`https://github.com/ccwawamiya/MimicWX-Linux`（fork 自 `wx-11/MimicWX-Linux`，MIT）
-- 上游已停止维护（最后提交 2026-03），本补丁记录了我们验证过的适配改动
-- 适配补丁：`patches/mimicwx-4.1.13.29.patch`，共 3 处改动（详见「附录：MimicWX 适配说明」）
+- 上游：`https://github.com/ccwawamiya/MimicWX-Linux`（fork 自 `wx-11/MimicWX-Linux`），MIT
+- 上游已停止维护（最后提交 2026-03）
+- `mimicwx-src/` 是我们适配后的完整副本，`patches/mimicwx-4.1.13.29.patch` 记录了相对上游的 3 处改动（详见「附录：MimicWX 适配说明」）
 
-打补丁方式：
+**直接编译**（不需要 clone 上游、不需要打补丁）：
+
+```bash
+cd wechat/mimicwx-src
+cargo build --release
+```
+
+**如果想让源码保持与上游同步**，也可以从上游 clone 后应用补丁：
 
 ```bash
 git clone https://github.com/ccwawamiya/MimicWX-Linux
 cd MimicWX-Linux
 git apply /path/to/wechat/patches/mimicwx-4.1.13.29.patch
 ```
+
+> 注意：`mimicwx-src/` 不含 `target/`（编译产物，555MB）和 `debs/`（微信安装包，222MB）。构建前需自行下载微信 deb 放入 `debs/`，或改用 Dockerfile 里的官方链接。
 
 ## 一、为什么是这个方案
 
@@ -270,10 +284,11 @@ pactl set-default-source virtmic_sink.monitor
 |---|---|
 | OneBot 适配器 | `wechat/adapter.mjs`（Node.js，依赖仅 `ws`） |
 | 语音发送脚本 | `wechat/send_voice.py`（Python 3，依赖 pyatspi + xdotool + pactl） |
-| MimicWX 适配补丁 | `wechat/patches/mimicwx-4.1.13.29.patch` |
-| MimicWX 上游 | `https://github.com/ccwawamiya/MimicWX-Linux`（需单独 clone） |
-| 密钥偏移 | MimicWX `docker/extract_key.py:30` |
-| API 端口 | MimicWX `src/main.rs:317` |
+| MimicWX 完整源码 | `wechat/mimicwx-src/`（已适配，`cargo build --release` 即可） |
+| MimicWX 差异补丁 | `wechat/patches/mimicwx-4.1.13.29.patch`（相对上游的 3 处改动） |
+| MimicWX 上游 | `https://github.com/ccwawamiya/MimicWX-Linux`（MIT） |
+| 密钥偏移 | `mimicwx-src/docker/extract_key.py` |
+| API 端口 | `mimicwx-src/src/main.rs` |
 
 ## 十、给维护者的建议
 

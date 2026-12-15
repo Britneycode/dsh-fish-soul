@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { tmpHome } from './_tmp.mjs';
+import { pushNameHints, rememberPushName, PUSH_NAME_HINT_TTL_MS } from '../lib/channels/douyin-push-names.js';
 
 // 🔴 推送路的昵称绑定必须「可撤销」（PR B）。
 //
@@ -209,4 +210,17 @@ test('攒着的帧用预览名字补入库时，也不写游标的 convId', asyn
   assert.equal(ch.parkedPush.size, 0, '补完要从待补队列里删掉');
   const cursor = getKv(db, keyOf('陌生人'), null);
   assert.equal(cursor.convId, undefined, '补入库用的还是预览反绑来的名字 ⇒ 同样不写游标 convId');
+});
+
+test('纯函数：记忆与 TTL 由模块自己管（记进去 ⇒ 命中；过期 ⇒ 不命中并清掉）', () => {
+  const ctx = { db: null, pushHintMap: new Map() };
+  rememberPushName(ctx, 'douyin:1', '某人');
+  assert.equal(pushNameHints(ctx).get('douyin:1'), '某人', '记进去就能命中');
+  rememberPushName(ctx, '', '空身份');          // 身份为空 ⇒ 不记
+  rememberPushName(ctx, 'douyin:2', '');        // 名字为空 ⇒ 不记
+  assert.equal(pushNameHints(ctx).size, 1, '空的身份 / 空的名字不记');
+
+  ctx.pushHintMap.get('douyin:1').at -= (PUSH_NAME_HINT_TTL_MS + 1000);
+  assert.equal(pushNameHints(ctx).get('douyin:1'), undefined, '过期就不命中');
+  assert.equal(ctx.pushHintMap.size, 0, '过期的要顺手清掉（内存不能无限涨）');
 });

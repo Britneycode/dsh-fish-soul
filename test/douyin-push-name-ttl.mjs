@@ -102,7 +102,8 @@ test('预览反绑的昵称：只进内存（不落库），下一帧不用再�
   ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
   await ch.consumePushFrames();
 
-  assert.equal(inboxRows().length, 1, 'DOM 里能对上就该立刻收（这条不能退化）');
+  assert.equal(inboxRows().length, 0, '预览反绑的名字不可信 ⇒ 不能直接入库（否则同一条消息落两行）');
+  assert.equal(ch.pushStats.parked, 1, '不可信 ⇒ 先攒着，等轮询路确认昵称');
   assert.equal(getKv(db, `douyin.name.${IDENTITY}`, null), null,
     '预览反绑的昵称不能写进库（写进去就是永久错绑）');
   assert.equal(ch.pushNameHints().get(IDENTITY), '陌生人', '认到的昵称记在内存里');
@@ -164,17 +165,19 @@ test('TTL 到期：映射不再命中（下一轮重新学）', async () => {
   assert.equal(ch.pushNameHints().get(IDENTITY), '陌生人');
 });
 
-test('名字不可信（预览反绑）：入库照收，但**不写游标的 convId**（不钉住会话 ID）', async () => {
+test('名字不可信（预览反绑）：**不入库**，只攒着等轮询路确认（不钉住会话 ID，也不落多行）', async () => {
   reset();
   const ch = makeChannel({ rows: [{ name: '陌生人', preview: '在吗' }] });
   ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
   await ch.consumePushFrames();
 
-  assert.equal(inboxRows().length, 1, '消息要收到（认人靠 identity，不受影响）');
+  // 🔴 契约变更（MAJOR-3）：不可信的名字**不再入库**。
+  //    channel_id 按昵称拼 ⇒ 用撞名的预览反绑名入库，同一条消息会按两个
+  //    昵称各入一行（唯一约束是 (channel_id, message_id)，两个 channel_id 不冲突）。
+  assert.equal(inboxRows().length, 0, '不可信名字入库 ⇒ 同一条消息按两个昵称落两行（用户报的症状）');
+  assert.equal(ch.pushStats.parked, 1, '不可信 ⇒ 攒着等轮询路确认昵称');
   const cursor = getKv(db, keyOf('陌生人'), null);
-  assert.ok(cursor, '游标行还是要写（记着这个名字读过）');
-  assert.equal(cursor.convId, undefined, '不可信的名字不能把会话 ID 钉进游标（那正是固化那一步）');
-  assert.equal(cursor.identity, undefined, '身份同理（identity 属于 convId，没钉就不该有）');
+  assert.equal(cursor, null, '连游标行都不该写（没有可信昵称，就没有可信游标）');
 });
 
 test('名字可信（轮询游标里确认过）：照旧写游标的 convId，不受影响', async () => {
@@ -193,7 +196,7 @@ test('名字可信（轮询游标里确认过）：照旧写游标的 convId，�
   assert.equal(cursor.identity, IDENTITY);
 });
 
-test('攒着的帧用预览名字补入库时，也不写游标的 convId', async () => {
+test('攒着的帧：预览反绑的名字**不能**用来补收；轮询路确认过的名字才行', async () => {
   reset();
   const ch = makeChannel({ rows: [] });          // 第一轮：DOM 里没有 ⇒ 只能攒着
   ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
@@ -201,15 +204,25 @@ test('攒着的帧用预览名字补入库时，也不写游标的 convId', asyn
   assert.equal(ch.parkedPush.size, 1, '先攒着');
   assert.equal(inboxRows().length, 0);
 
-  // 第二轮：DOM 里有了 ⇒ 从这一帧学到昵称 ⇒ 顺手把上一轮攒的补入库
+  // 第二轮：DOM 里有了 ⇒ 学到昵称（只进内存）⇒ 但名字不可信 ⇒ 仍然不能补收
   ch.host.browser.rows = [{ name: '陌生人', preview: '在吗呀' }];
   ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗呀'], { seq: 2 })];
   await ch.consumePushFrames();
 
-  assert.equal(inboxRows().length, 2, '新帧 + 补收的旧帧都要在');
+  assert.equal(inboxRows().length, 0, '预览反绑名不可信 ⇒ 不能用它补收（会落两行）');
+  assert.equal(ch.parkedPush.size, 1, '还攒着（等轮询路确认昵称）');
+
+  // 轮询路读到这个会话 ⇒ 游标里有确认过的昵称（可信来源）
+  setKv(db, keyOf('陌生人'), {
+    name: '陌生人', sig: 'x', convId: STRANGER_CONV, identity: IDENTITY, window: [], readAt: 0,
+  });
+  ch.host.browser.events = [];
+  await ch.consumePushFrames();
+
+  assert.equal(inboxRows().length, 2, '可信名字 ⇒ 补收（新帧 + 攒着的旧帧）');
   assert.equal(ch.parkedPush.size, 0, '补完要从待补队列里删掉');
   const cursor = getKv(db, keyOf('陌生人'), null);
-  assert.equal(cursor.convId, undefined, '补入库用的还是预览反绑来的名字 ⇒ 同样不写游标 convId');
+  assert.equal(cursor.convId, STRANGER_CONV, '可信名字照旧把会话 ID 写进游标');
 });
 
 test('纯函数：记忆与 TTL 由模块自己管（记进去 ⇒ 命中；过期 ⇒ 不命中并清掉）', () => {
@@ -223,4 +236,68 @@ test('纯函数：记忆与 TTL 由模块自己管（记进去 ⇒ 命中；过�
   ctx.pushHintMap.get('douyin:1').at -= (PUSH_NAME_HINT_TTL_MS + 1000);
   assert.equal(pushNameHints(ctx).get('douyin:1'), undefined, '过期就不命中');
   assert.equal(ctx.pushHintMap.size, 0, '过期的要顺手清掉（内存不能无限涨）');
+});
+
+test('MAJOR-2：存量 `douyin.name.*` 归不可信 —— 不进可信结果，也不据此钉会话 ID', async () => {
+  reset();
+  // 存量：老版本把预览反绑来的名字**永久**写进了 douyin.name.<identity>。
+  setKv(db, `douyin.name.${IDENTITY}`, '预览反绑的旧名字');
+
+  const ch = makeChannel({ rows: [] });
+  assert.equal(ch.pushNames().get(IDENTITY), undefined,
+    '存量 douyin.name.* 不许出现在可信结果里（可信来源只有轮询游标）');
+  assert.equal(ch.pushNameHints().get(IDENTITY), '预览反绑的旧名字',
+    '它仍然被认出来（只是来源不可信）—— 不可信 ≠ 不认');
+
+  // 推送帧来一条：只有存量名字（不可信）⇒ 不能入库、不能钉 convId
+  ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
+  await ch.consumePushFrames();
+  assert.equal(inboxRows().length, 0, '不可信名字入库 ⇒ 同一条消息会按两个昵称落两行');
+  assert.equal(ch.pushStats.parked, 1, '不可信 ⇒ 攒着等轮询路确认');
+  assert.equal(getKv(db, keyOf('预览反绑的旧名字'), null), null,
+    '不能因为存量名字就写出游标（那正是固化那一步）');
+});
+
+test('MAJOR-3：同一条消息不会因为两个昵称落两行（预览名入库 ⇒ 轮询路真名再入库一次）', async () => {
+  reset();
+  const ch = makeChannel({ rows: [{ name: '预览名', preview: '在吗' }] });
+  ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
+  await ch.consumePushFrames();
+  assert.equal(inboxRows().length, 0, '第一轮只有预览名 ⇒ 不入库');
+
+  // 轮询路读到这个会话（真名）⇒ 补收
+  setKv(db, keyOf('真名'), {
+    name: '真名', sig: 'x', convId: STRANGER_CONV, identity: IDENTITY, window: [], readAt: 0,
+  });
+  ch.host.browser.events = [];
+  await ch.consumePushFrames();
+
+  const rows = inboxRows();
+  assert.equal(rows.length, 1, '同一条消息只落一行（channel_id 必须唯一）');
+  assert.equal(rows[0].channelId, 'douyin:真名', '落在可信名字上');
+  assert.equal(rows[0].userId, IDENTITY, '认人靠会话身份，不靠昵称');
+});
+
+test('park 时要留痕：warn 里写清「无法确定归属」和原因（撞名）', async () => {
+  reset();
+  const logs = [];
+  const ch = makeChannel({ rows: [{ name: '甲', preview: '在吗' }, { name: '乙', preview: '在吗' }], logs });
+  ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
+  await ch.consumePushFrames();
+
+  const warn = logs.filter((l) => l.level === 'warn').map((l) => l.msg).join('\n');
+  assert.ok(/无法确定归属/.test(warn), `park 必须留痕（写明无法确定归属），实际：${warn}`);
+  assert.ok(/撞名/.test(warn), `撞名要写明原因，实际：${warn}`);
+});
+
+test('park 时要留痕：零命中（DOM 认不出来）也要写明原因', async () => {
+  reset();
+  const logs = [];
+  const ch = makeChannel({ rows: [{ name: '别的会话', preview: '晚安' }], logs });
+  ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
+  await ch.consumePushFrames();
+
+  const warn = logs.filter((l) => l.level === 'warn').map((l) => l.msg).join('\n');
+  assert.ok(/无法确定归属/.test(warn), `park 必须留痕，实际：${warn}`);
+  assert.ok(/零命中/.test(warn), `零命中要写明原因，实际：${warn}`);
 });

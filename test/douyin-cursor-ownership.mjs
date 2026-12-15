@@ -412,7 +412,9 @@ test('小工具：删游标行 / 合并窗口', () => {
   deleteCursorRow(db, 'douyin.conv.old');
   assert.equal(getKv(db, 'douyin.conv.old', null), null);
   deleteCursorRow(db, ''); // 空 key 不能炸
-  assert.deepEqual(mergeWindows(['a', 'b'], [['b', 'c']], 2), ['b', 'c']);
+  // 旧的在前、新的在后；只留最近 keep 条
+  assert.deepEqual(mergeWindows(['new1', 'new2'], [['old1', 'old2']], 3), ['old2', 'new1', 'new2']);
+  assert.deepEqual(mergeWindows(['new1'], [['old1']], 0), ['old1', 'new1']);
   db.close();
 });
 

@@ -163,3 +163,13 @@ console.log('  ✓ 开始入口：可隐藏、持久化并在界面设置中恢�
 	assert.ok(!/^\.fs\s/.test(sel), `重置不要以 .fs 开头（特异性不为 0）：${sel}`);
 	console.log(`  ✓ 控件重置零特异性：${sel}`);
 }
+
+// DSH 0.3.0+ primitives.Checkbox 在 <label> 下渲染两个直接 <span>（span.control 勾选框 + span 文字标签）。
+// 若写成 .fs-native-check.label-hidden>span，会把勾选框自身一并裁成 1×1px；必须只藏 :last-child。
+{
+	assert.ok(css.includes('.fs-native-check.label-hidden>span:last-child{'),
+		'panel.css 必须用 .fs-native-check.label-hidden>span:last-child 仅隐藏文字标签');
+	assert.doesNotMatch(css, /\.fs-native-check\.label-hidden>span\{/,
+		'禁止使用 .fs-native-check.label-hidden>span{，否则会把 DSH 0.3.0 Checkbox 的 span.control 勾选框也藏成 1×1px');
+	console.log('  ✓ Checkbox hideLabel：仅隐藏最后一项标签 span，不裁掉勾选框');
+}

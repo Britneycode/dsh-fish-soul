@@ -21,6 +21,13 @@ assert.equal(pluginManagerOf({ 'plugin-manager': {} }), null, '没有 updateBund
 	assert.equal(pluginManagerOf({ get: () => ({}) }), null, 'get 到的不是服务');
 	assert.equal(pluginManagerOf({ get: () => { throw new Error('boom'); } }), null, 'get 抛错要兜住');
 	assert.equal(pluginManagerOf({ get: () => pm, 'plugin-manager': {} }), pm, '属性那条没有也不该盖掉 get 那条');
+
+	// DSH 0.3.0+ 服务名改为 pluginManager（Cordis 精确键匹配），同时保留 plugin-manager 兼容兜底
+	const pmLegacy = { updateBundle: async () => ({ legacy: true }) };
+	assert.equal(pluginManagerOf({ get: (n) => (n === 'pluginManager' ? pm : undefined) }), pm, 'DSH 0.3.0+ ctx.get(pluginManager)');
+	assert.equal(pluginManagerOf({ pluginManager: pm }), pm, 'DSH 0.3.0+ ctx.pluginManager 属性');
+	assert.equal(pluginManagerOf({ get: (n) => (n === 'plugin-manager' ? pm : undefined) }), pm, '旧版 ctx.get(plugin-manager) 兜底');
+	assert.equal(pluginManagerOf({ get: (n) => (n === 'pluginManager' ? pm : n === 'plugin-manager' ? pmLegacy : undefined) }), pm, '同时存在时优先 pluginManager');
 }
 
 // 宿主没有服务
@@ -84,6 +91,12 @@ assert.equal((await applyUpdate({ ctx: { 'plugin-manager': { updateBundle: async
 	assert.match(r.payload.error, /没有插件管理服务/);
 	r = await run('POST', '/update/apply', { 'plugin-manager': { updateBundle: async () => ({ from: '0.15.33', to: '0.15.34', result: { application: 'restart-required', restartReason: 'no-hmr' } }) } });
 	assert.equal(r.payload.ok, true);
+	assert.equal(r.payload.to, '0.15.34');
+	const ctx030 = { get: (n) => (n === 'pluginManager' ? { updateBundle: async () => ({ from: '0.15.33', to: '0.15.34', result: { application: 'restart-required', restartReason: 'no-hmr' } }) } : undefined) };
+	r = await run('GET', '/update/state', ctx030);
+	assert.equal(r.payload.canApply, true, 'DSH 0.3.0+ 只提供 pluginManager 时 canApply 必须为 true');
+	r = await run('POST', '/update/apply', ctx030);
+	assert.equal(r.payload.ok, true, 'DSH 0.3.0+ 只提供 pluginManager 时 /update/apply 必须成功');
 	assert.equal(r.payload.to, '0.15.34');
 	// 跨源拒绝
 	let forbidden = null;

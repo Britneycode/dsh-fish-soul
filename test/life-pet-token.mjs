@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
-import { registerRoutes } from '../lib/routes.js';
+import { registerRoutes, mountApiGate } from '../lib/routes.js';
 import { LifeEngine } from '../lib/life.js';
 
 const NOW = 1700000000000;
@@ -201,6 +201,28 @@ function makeHarness(initialConfig = {}) {
 	assert.ok(conf.desktopPet.tokenMasked.includes('•'), 'masked 必须打码');
 	assert.ok(!conf.desktopPet.tokenMasked.includes(TOKEN), 'state 不得泄露明文 token');
 	console.log('  ✓ /models/state：desktopPet 只给 hasToken + masked，不明文');
+}
+
+// ── ⑤ DSH 0.3.0+ webServer 路由鉴权策略：/life/context 与 /life/interaction 放行匿名进入 lifeAuthed，其余路由 required ──
+{
+	const routes = [];
+	const fakeCtx = { effect: (fn) => fn(), webServer: { register: (r) => { routes.push(r); return () => {}; } } };
+	mountApiGate(fakeCtx, () => {});
+	registerRoutes(fakeCtx, { getConfig: () => ({}), saveConfig: () => {}, log: () => {} });
+	assert.equal(routes.length, 2, 'mountApiGate 与无 gate 的 registerRoutes 都必须注册 prefix 路由');
+	for (const route of routes) {
+		assert.equal(typeof route.auth, 'function', '必须传 auth 选择器覆盖 DSH 0.3.0 默认 required');
+		assert.equal(route.auth({ method: 'GET', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/context') }), 'anonymous');
+		assert.equal(route.auth({ method: 'GET', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/context?x=1') }), 'anonymous');
+		assert.equal(route.auth({ method: 'POST', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/interaction') }), 'anonymous');
+		assert.equal(route.auth({ method: 'POST', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/context') }), 'required');
+		assert.equal(route.auth({ method: 'GET', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/interaction') }), 'required');
+		assert.equal(route.auth({ method: 'POST', url: new URL('http://127.0.0.1/api/plugins/fish-soul/desktop/pet-token') }), 'required');
+		assert.equal(route.auth({ method: 'GET', url: new URL('http://127.0.0.1/api/plugins/fish-soul/models/state') }), 'required');
+		assert.equal(route.auth({ method: 'POST', url: new URL('http://127.0.0.1/api/plugins/fish-soul/update/apply') }), 'required');
+		assert.equal(route.auth({ method: 'GET', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/context/extra') }), 'required');
+	}
+	console.log('  ✓ webServer auth：仅 /life/context 与 /life/interaction 放行匿名，管理路由保持 required');
 }
 
 console.log('✓ 桌面宠物互通令牌：空 token 兼容 / 非空 Bearer 闸 / generate-revoke 管理 / state 暴露');

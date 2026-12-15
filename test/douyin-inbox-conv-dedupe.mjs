@@ -12,6 +12,14 @@
  * seq 是**会话内序号**（真机：会话 A 的 seq 1~44，会话 B 的 seq 312~331）
  * ⇒ 两个会话的同号 seq 会互相吞消息。键必须是**会话维度**：`(conv_id, message_id)`。
  *
+ * 🔴 2026-12-15 独立复审（BLOCKER）：**只按 (会话, 消息号) 去重会静默吞掉真消息**。
+ *    这一版的会话标识**会被污染**（同一个 convId 被好几个会话共用）⇒
+ *    「同会话 + 同消息号」可能是**两个会话里的两条不同消息** ⇒ 丢掉后一条 = 主人永远
+ *    收不到那一条 = 失联（仓库最不能接受的那种坏，见 lib/channels/douyin-pure.js：
+ *    「重复只是烦，漏回是失联」）。
+ *    ⇒ **正文也进键**：正文相同 ⇒ 同一条消息的副本 ⇒ 合并（保留先到的那行）+ 告警；
+ *      正文不同 ⇒ 两条不同的消息 ⇒ **两行都留** + 「疑似撞车」告警。
+ *
  * 打的是真 DouyinInbox + 真 SQLite（内存库），走**真实写入入口** `record()`，
  * 不在测试里复制一份判重逻辑（复制一份等于没测）。
  */
@@ -30,10 +38,10 @@ const KEY_B = 'douyin.conv.test-b';
 const cursor = (name) => ({ name, window: [], readAt: Date.now() });
 
 /** 内存库缺 kv 表（record 里 setKv 写游标要用）——补建。 */
-const mkInbox = () => {
+const mkInbox = (diag = null) => {
 	const db = new DatabaseSync(':memory:');
 	db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-	return { db, inbox: new DouyinInbox(db) };
+	return { db, inbox: new DouyinInbox(db, diag) };
 };
 
 /** 造一条待入库消息（normalizeDouyinMessage 之后、record 之前的形状）。 */
@@ -57,16 +65,23 @@ function catchWarns(fn) {
 	return warns;
 }
 
-test('R2+R3：同一 messageId + 同一会话 + 两个昵称 ⇒ 只落 1 行 + 恰好 1 条 warn（保留先到的那行）', () => {
-	const { db, inbox } = mkInbox();
+/** 收集运行日志（缺口提示走这里）。 */
+function mkDiag() {
+	const logs = [];
+	return { logs, add: (key, detail, level) => { logs.push({ key, detail, level }); } };
+}
+
+test('同会话 + 同消息号 + 两个昵称 + **正文相同** ⇒ 只落 1 行 + 恰好 1 条告警（保留先到的那行）', () => {
+	const diag = mkDiag();
+	const { db, inbox } = mkInbox(diag);
 	const t = Date.now();
-	// 两遍的**正文故意不同** ⇒ 内容判重解释不了「为什么只剩一行」，
-	// 唯一可能的解释就是「会话维度的去重键」在起作用。
+	// 两遍的**正文完全相同** ⇒ 这才是「同一条消息的两个副本」（昵称换了一个）。
+	// ⚠️ 正文**不同**的情况是另一组用例：那是两条不同的消息，一条都不能丢。
 	const warns = catchWarns(() => {
-		inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '甲这边看到的第一句', timeMs: t, messageId: 's99999', channelId: CH_A })]);
-		inbox.record(KEY_B, cursor('乙会话'), [msg({ text: '乙这边看到的第一句', timeMs: t, messageId: 's99999', channelId: CH_B })]);
+		inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '同一条消息', timeMs: t, messageId: 's99999', channelId: CH_A })]);
+		inbox.record(KEY_B, cursor('乙会话'), [msg({ text: '同一条消息', timeMs: t, messageId: 's99999', channelId: CH_B })]);
 	});
-	assert.equal(total(db), 1, '同一条消息（同一会话 + 同一消息号）只能落一行');
+	assert.equal(total(db), 1, '同一条消息（同一会话 + 同一消息号 + 同一正文）只能落一行');
 	const row = db.prepare('SELECT channel_id, message_id, conv_id FROM douyin_inbox').get();
 	assert.equal(row.channel_id, CH_A, '保留先到的那一行（不改它的 channel_id）');
 	assert.equal(row.message_id, 's99999');
@@ -76,7 +91,46 @@ test('R2+R3：同一 messageId + 同一会话 + 两个昵称 ⇒ 只落 1 行 + 
 	assert.ok(w[0].includes(CONV_A), '告警要说清是哪个会话：' + w[0]);
 });
 
-test('R2：同一 messageId + **不同**会话 ⇒ 两行都落（seq 是会话内序号，不能互相吞）', () => {
+test('🔴 BLOCKER：同会话 + 同消息号 + 两个昵称 + **正文不同** ⇒ 两行都留，且**两条都能被投递**', () => {
+	const diag = mkDiag();
+	const { db, inbox } = mkInbox(diag);
+	const t = Date.now();
+	// 复审实测的坑：会话标识会被污染（同一个 convId 被好几个会话共用）⇒
+	// 「同 conv + 同消息号」可能是两个会话里的**两条不同消息** ⇒ 以前后一条被静默吞掉 ⇒ 失联。
+	const warns = catchWarns(() => {
+		inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '甲这边看到的第一句', timeMs: t, messageId: 's99998', channelId: CH_A })]);
+		inbox.record(KEY_B, cursor('乙会话'), [msg({ text: '乙这边看到的第一句', timeMs: t, messageId: 's99998', channelId: CH_B })]);
+	});
+	assert.equal(total(db), 2, '正文不同的两条消息都得分两行（吞一条 = 失联）');
+	// ⚠️ 只打行数会漏掉「dismissed 的行永远投不出去」这个真坑 ⇒ 真的跑一次 next()。
+	const first = inbox.next();
+	assert.ok(first, '第一条要能取出来');
+	assert.equal(inbox.start(first.id), true, '第一条要能开始处理');
+	inbox.settle([first.id], true);
+	const second = inbox.next();
+	assert.ok(second, '第二条也要能取出来（被判 dismissed 的行永远投不出去）');
+	assert.notEqual(Number(first.id), Number(second.id), '两条不同的消息');
+	const texts = db.prepare('SELECT payload FROM douyin_inbox ORDER BY id').all().map((r) => JSON.parse(r.payload).text);
+	assert.deepEqual(texts.sort(), ['乙这边看到的第一句', '甲这边看到的第一句'], '两条正文都在');
+	const w = warns.filter((x) => x.includes('疑似撞车'));
+	assert.equal(w.length, 1, `必须恰好一条「疑似撞车」告警，实际：${JSON.stringify(warns)}`);
+	assert.ok(!warns.some((x) => x.includes('另一个昵称')), '正文不同 ⇒ 不能报「同一条消息」（那是误判）：' + JSON.stringify(warns));
+});
+
+test('🔴 被合并掉的那一条要**走缺口提示**（用户得看得见「可能漏了私信」）', () => {
+	const diag = mkDiag();
+	const { inbox } = mkInbox(diag);
+	const t = Date.now();
+	catchWarns(() => {
+		inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '同一条消息', timeMs: t, messageId: 's99997', channelId: CH_A })]);
+		inbox.record(KEY_B, cursor('乙会话'), [msg({ text: '同一条消息', timeMs: t, messageId: 's99997', channelId: CH_B })]);
+	});
+	const gaps = diag.logs.filter((l) => String(l.key).startsWith('douyin-inbox-gap:'));
+	assert.equal(gaps.length, 1, '拦住一条消息要记一条缺口提示，实际：' + JSON.stringify(diag.logs));
+	assert.ok(String(gaps[0].detail?.reason ?? '').includes('重复入库拦截'), '缺口提示要说清拦了什么：' + JSON.stringify(gaps[0]));
+});
+
+test('同消息号 + **不同**会话 ⇒ 两行都落（seq 是会话内序号，不能互相吞）', () => {
 	const { db, inbox } = mkInbox();
 	const t = Date.now();
 	inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '甲会话里的话', timeMs: t, messageId: 's1', channelId: CH_A, convId: CONV_A })]);
@@ -114,10 +168,10 @@ test('内容判重仍按昵称隔离：换昵称后同一句话两边都收（�
 	assert.equal(total(db), 2, '内容判重按昵称隔离 ⇒ 换昵称后同一句话两边都收（不跨会话吞消息）');
 });
 
-test('老库迁移：同会话同消息号的老重复行 ⇒ 保留一行、其余标 dismissed、正文一字未改、幂等', () => {
+test('老库迁移：同正文的老重复行保留一行、其余**先备份**再标 dismissed、正文一字未改、幂等', () => {
 	const db = new DatabaseSync(':memory:');
 	db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-	// 老库形状：**没有** conv_id 列
+	// 老库形状：**没有** conv_id / content_key 列
 	db.exec(`CREATE TABLE douyin_inbox (
    id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, message_id TEXT NOT NULL,
    payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '',
@@ -130,7 +184,7 @@ test('老库迁移：同会话同消息号的老重复行 ⇒ 保留一行、其
 	db.prepare('INSERT INTO douyin_inbox(channel_id,message_id,payload,status,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(CH_B, 'dup-1', p2, 'pending', now, now);
 
 	const warns = catchWarns(() => { new DouyinInbox(db); });
-	const rows = db.prepare('SELECT id, channel_id, message_id, conv_id, status, payload FROM douyin_inbox ORDER BY id').all();
+	const rows = db.prepare('SELECT id, channel_id, message_id, conv_id, content_key, status, payload FROM douyin_inbox ORDER BY id').all();
 	assert.equal(rows.length, 2, '不 DELETE：两行都还在（仓库惯例：只标 dismissed）');
 	assert.equal(rows.filter((r) => r.status === 'dismissed').length, 1, '多出来的那一行被标 dismissed');
 	assert.equal(rows.filter((r) => r.status !== 'dismissed').length, 1, '只留一行有效');
@@ -140,6 +194,12 @@ test('老库迁移：同会话同消息号的老重复行 ⇒ 保留一行、其
 	assert.equal(rows[1].payload, p2, '正文（payload）一个字都不能动');
 	assert.equal(rows[0].conv_id, CONV_A, 'conv_id 要从 payload 回填');
 	assert.equal(rows[1].conv_id, CONV_A, 'conv_id 要从 payload 回填');
+	assert.notEqual(rows[1].content_key, '', 'content_key 要回填');
+	// 🔴 MINOR-1：改用户既有行**之前必须备份**（恢复 = 把备份行的 status 抄回去）。
+	const backup = db.prepare('SELECT source_id, channel_id, message_id, conv_id, content_key, payload, status FROM douyin_inbox_dup_backup').all();
+	assert.equal(backup.length, 1, '被标 dismissed 的那行要先整行备份');
+	assert.equal(backup[0].channel_id, CH_B, '备份的是被标记的那行');
+	assert.equal(backup[0].payload, p2, '备份要带正文（能恢复）');
 	const idx = db.prepare("PRAGMA index_list('douyin_inbox')").all().map((i) => i.name);
 	assert.ok(idx.includes('douyin_inbox_conv_msg'), `部分唯一索引要建起来，实际：${JSON.stringify(idx)}`);
 	assert.ok(warns.some((w) => w.includes('重复行')), '迁移要留一条诊断日志：' + JSON.stringify(warns));
@@ -151,4 +211,64 @@ test('老库迁移：同会话同消息号的老重复行 ⇒ 保留一行、其
 	new DouyinInbox(db);
 	const after = snap();
 	assert.deepEqual(after, before, '迁移必须幂等：连开三次结果一致');
+	// 备份也要幂等：不会重复插（source_id 唯一索引 + INSERT OR IGNORE）
+	assert.equal(db.prepare('SELECT COUNT(*) n FROM douyin_inbox_dup_backup').get().n, 1, '备份不重复插');
+});
+
+test('🔴 老库迁移：**正文不同**的老重复行 ⇒ 两行都留、一行都不标 dismissed（不能永久不投递）', () => {
+	const db = new DatabaseSync(':memory:');
+	db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+	db.exec(`CREATE TABLE douyin_inbox (
+   id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, message_id TEXT NOT NULL,
+   payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '',
+   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(channel_id, message_id)
+  )`);
+	const p1 = JSON.stringify({ channel: 'douyin', channelId: CH_A, convId: CONV_A, text: '甲会话里的一句', messageId: 'dup-2', timeMs: Date.now() });
+	const p2 = JSON.stringify({ channel: 'douyin', channelId: CH_B, convId: CONV_A, text: '乙会话里的另一句', messageId: 'dup-2', timeMs: Date.now() });
+	const now = Date.now();
+	db.prepare('INSERT INTO douyin_inbox(channel_id,message_id,payload,status,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(CH_A, 'dup-2', p1, 'pending', now, now);
+	db.prepare('INSERT INTO douyin_inbox(channel_id,message_id,payload,status,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(CH_B, 'dup-2', p2, 'pending', now, now);
+
+	const warns = catchWarns(() => { new DouyinInbox(db); });
+	const rows = db.prepare('SELECT id, channel_id, status, payload FROM douyin_inbox ORDER BY id').all();
+	assert.equal(rows.length, 2, '两行都还在');
+	assert.equal(rows.filter((r) => r.status === 'dismissed').length, 0, '正文不同 ⇒ 一行都不标 dismissed（标了 = 永久不投递 = 失联）');
+	assert.equal(rows.filter((r) => r.status === 'pending').length, 2, '两行都还能被投递');
+	assert.equal(db.prepare('SELECT COUNT(*) n FROM douyin_inbox_dup_backup').get().n, 0, '没改任何行 ⇒ 不用备份');
+	assert.ok(warns.some((w) => w.includes('疑似撞车')), '要留一条「疑似撞车」诊断：' + JSON.stringify(warns));
+	const idx = db.prepare("PRAGMA index_list('douyin_inbox')").all().map((i) => i.name);
+	assert.ok(idx.includes('douyin_inbox_conv_msg'), '部分唯一索引要建得起来（正文进键 ⇒ 两行不冲突）：' + JSON.stringify(idx));
+});
+
+test('判据查询用得上索引（不是全表扫描）', () => {
+	const { db } = mkInbox();
+	const plan = db.prepare("EXPLAIN QUERY PLAN SELECT id, channel_id, content_key FROM douyin_inbox WHERE conv_id=? AND message_id=? AND channel_id<>?").all('c', 'm', 'x');
+	const text = plan.map((p) => Object.values(p).map(String).join(' ')).join(' | ');
+	// 🔴 NIT-2：部分索引带 WHERE ⇒ SQLite 无法从 `conv_id=?` 推出 `conv_id<>''`
+	//    ⇒ 判据查询会退化成全表扫描 ⇒ 另建的普通索引 (conv_id, message_id) 必须被用上。
+	assert.ok(text.includes('douyin_inbox_conv_msg_scan'), '判据查询要用上普通索引：' + text);
+	assert.ok(/SEARCH/.test(text), '判据查询要走索引查找而不是扫表：' + text);
+	assert.ok(!/\bSCAN douyin_inbox\b/.test(text), '不能是全表扫描：' + text);
+});
+
+test('老库形状：已经有 conv_id、但还没有 content_key ⇒ 两列都要能补上（别把补列写进别的 if 里）', () => {
+	const db = new DatabaseSync(':memory:');
+	db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+	// 这是「上一版本分支」留下的库形状：加过 conv_id、还没加 content_key。
+	db.exec(`CREATE TABLE douyin_inbox (
+   id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, message_id TEXT NOT NULL,
+   conv_id TEXT NOT NULL DEFAULT '',
+   payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '',
+   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(channel_id, message_id)
+  )`);
+	const now = Date.now();
+	const p1 = JSON.stringify({ channel: 'douyin', channelId: CH_A, convId: CONV_A, text: '只有一列的老库', messageId: 'dup-3', timeMs: now });
+	db.prepare('INSERT INTO douyin_inbox(channel_id,message_id,conv_id,payload,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(CH_A, 'dup-3', CONV_A, p1, 'pending', now, now);
+	const warns = catchWarns(() => { new DouyinInbox(db); });
+	const cols = db.prepare('PRAGMA table_info(douyin_inbox)').all().map((c) => String(c.name));
+	assert.ok(cols.includes('content_key'), 'content_key 列必须补上：' + JSON.stringify(cols));
+	assert.equal(db.prepare('SELECT COUNT(*) n FROM douyin_inbox').get().n, 1, '老行不能少');
+	assert.ok(!warns.some((w) => w.includes('失败')), '迁移不许报错：' + JSON.stringify(warns));
+	const row = db.prepare('SELECT content_key FROM douyin_inbox').get();
+	assert.notEqual(row.content_key, '', 'content_key 要回填');
 });

@@ -14,7 +14,7 @@ import { tmpHome } from './_tmp.mjs';
 
 process.env.DSH_HOME = tmpHome('fish-unanswered-idem-');
 const { openDatabase } = await import('../lib/db.js');
-const { rememberUnanswered, unansweredKeyOf, unansweredDayOf, realDayOf } = await import('../lib/soul-memory.js');
+const { rememberUnanswered, unansweredKeyOf, unansweredDayOf, realDayOf, DUP_SCAN_LIMIT } = await import('../lib/soul-memory.js');
 const { messageIdFor, normalizeDouyinMessage } = await import('../lib/channels/douyin-pure.js');
 
 const db = openDatabase();
@@ -106,7 +106,7 @@ test('⑤ 拿不到 messageId 时退回正文判重（兜底路径不回归）',
 });
 
 test('⑥ 幂等键按通道分形状', () => {
-  // 抖音：uid（指纹不含发送者）+ 会话标识（指纹也不含会话）两段都要
+  // 抖音：uid（指纹不含发送者）+ 会话类型 + 会话标识（指纹也不含会话）三段都要
   const dy = (over = {}) => ({ channel: 'douyin', chatType: 'private', channelId: 'douyin:甲', userId: 'douyin:100001', convId: '0:1:900:100001', messageId: 'x1', ...over });
   assert.equal(unansweredKeyOf(dy(), DAY), 'douyin:100001:p:0:1:900:100001:x1');
   // 改名（channel_id 变）不改会话标识 ⇒ 键不变
@@ -268,6 +268,46 @@ test('⑧ 接线：记忆插入只发生在 rememberUnanswered 里（委托关�
 test('⑨ realDayOf 用真实日历日（UTC+8）', () => {
   assert.equal(realDayOf(Date.UTC(2026, 11, 13, 16, 30)), '2026-12-14', 'UTC 16:30 应是 UTC+8 的次日 0:30');
   assert.equal(realDayOf(Date.UTC(2026, 11, 13, 15, 30)), '2026-12-13');
+});
+
+// 造同 owner 同 channel 的噪音行（占判重窗口的名额）。
+const addNoise = (ownerId, channelId, n) => {
+  const add = db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, source_session, created_at, updated_at, status)
+    VALUES ('feiyu', ?, 'douyin-private', ?, 'event', ?, '', 1, 0, '', ?, ?, 'active')`);
+  for (let i = 0; i < n; i++) add.run(ownerId, channelId, '占位噪音行 ' + i, 2_000 + i, 2_000 + i);
+};
+
+test('⑰ 正文兜底扫描有明确上界：窗口内的旧行仍参与判重，超上界的更早行不再参与', () => {
+  // 上界以内的旧行 ⇒ 仍参与判重 ⇒ 重放不新增（这是「窗口无关」那条契约的延续）
+  const chA = 'douyin:上界内';
+  const ownerA = 'user:bound-a';
+  const mA = msg({ text: '上界内的重复句', channelId: chA });
+  const beforeA = total();
+  call(mA, { ownerId: ownerA });
+  assert.equal(total(), beforeA + 1, '首次应记一行');
+  // 再灌到「正好上限」行 ⇒ 目标行仍在窗口内（最新 DUP_SCAN_LIMIT 行里）
+  addNoise(ownerA, chA, DUP_SCAN_LIMIT - 1);
+  const beforeA2 = total();
+  call(mA, { ownerId: ownerA });
+  assert.equal(total(), beforeA2, '窗口内的旧行仍参与判重 ⇒ 重放不新增');
+
+  // 超出上界的更早行 ⇒ 按注释写明的行为：**不再参与判重** ⇒ 极端情况下会重复记一行
+  const chB = 'douyin:上界外';
+  const ownerB = 'user:bound-b';
+  const mB = msg({ text: '上界外的重复句', channelId: chB });
+  const beforeB = total();
+  call(mB, { ownerId: ownerB });
+  assert.equal(total(), beforeB + 1, '首次应记一行');
+  // 再灌满上限行 ⇒ 目标行被挤出「最新 DUP_SCAN_LIMIT 行」窗口
+  addNoise(ownerB, chB, DUP_SCAN_LIMIT);
+  const beforeB2 = total();
+  call(mB, { ownerId: ownerB });
+  assert.equal(total(), beforeB2 + 1, '超上界的更早行不再参与判重 ⇒ 会多记一行（注释里写明的行为）');
+});
+
+test('⑱ 迁移把没被用上的 source_message_id 索引撤掉了（pragma 断言，不是 grep）', () => {
+  const names = db.prepare("PRAGMA index_list('memory')").all().map((r) => String(r.name));
+  assert.ok(!names.includes('idx_memory_source_msg'), 'idx_memory_source_msg 不该存在；实际索引：' + names.join(' | '));
 });
 
 after(() => { db.close(); });

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { tmpHome } from './_tmp.mjs';
 import { pushNameHints, rememberPushName, PUSH_NAME_HINT_TTL_MS } from '../lib/channels/douyin-push-names.js';
+import { matchConversationByPreviewDetailed } from '../lib/channels/douyin-pure.js';
 
 // 🔴 推送路的昵称绑定必须「可撤销」（PR B）。
 //
@@ -300,4 +301,22 @@ test('park 时要留痕：零命中（DOM 认不出来）也要写明原因', as
   const warn = logs.filter((l) => l.level === 'warn').map((l) => l.msg).join('\n');
   assert.ok(/无法确定归属/.test(warn), `park 必须留痕，实际：${warn}`);
   assert.ok(/零命中/.test(warn), `零命中要写明原因，实际：${warn}`);
+});
+
+test('预览反查的 reason：撞名 / 零命中 / 命中 要分得清（park 的 warn 靠它写原因）', () => {
+  const hit = matchConversationByPreviewDetailed([{ name: '陌生人', preview: '在吗' }], ['在吗']);
+  assert.equal(hit.name, '陌生人');
+  assert.equal(hit.reason, 'matched', '唯一命中');
+
+  const ambiguous = matchConversationByPreviewDetailed(
+    [{ name: '甲', preview: '在吗' }, { name: '乙', preview: '在吗' }], ['在吗']);
+  assert.equal(ambiguous.name, '', '撞名 ⇒ 不认（宁可漏收也不认错人）');
+  assert.equal(ambiguous.reason, 'ambiguous', '撞名要能说清是撞名，不是零命中');
+
+  const noHit = matchConversationByPreviewDetailed([{ name: '别人', preview: '晚安' }], ['在吗']);
+  assert.equal(noHit.name, '');
+  assert.equal(noHit.reason, 'noHit', '一行都没命中 ⇒ 零命中');
+
+  assert.equal(matchConversationByPreviewDetailed([], ['在吗']).reason, 'noRows', '会话列表是空的');
+  assert.equal(matchConversationByPreviewDetailed([{ name: '甲', preview: 'x' }], []).reason, 'noText', '没有可匹配的正文');
 });

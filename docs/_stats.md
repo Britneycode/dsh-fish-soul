@@ -14,9 +14,9 @@
 | `test/` 磁盘 `.mjs` | 377 |
 | 真套件数 | **363**（全部登记在 test 链：363 条） |
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
-| 真启 Chromium、必须单跑 | 4：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` |
+| 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
 | 日常命令跑的套件数 | 358（= 真套件 − skip 正则命中的套件） |
-| HEAD | `38c581a` |
+| HEAD | `cdd9955` |
 
 ## 机械约束闸
 

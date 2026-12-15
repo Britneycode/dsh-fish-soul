@@ -192,18 +192,35 @@ test('待补的帧不能无限攒：过期就丢，并且记在账上', async ()
 });
 
 // ── ③ 轮询路：没验证过的会话必须读一次 ─────────────────────────────────────
-test('推送帧缺昵称但 DOM 预览能对上：当场学昵称、当场入库，不靠轮询路', async () => {
+test('推送帧缺昵称但 DOM 预览能对上：学到昵称（只进内存），但**不入库**（不靠轮询路）', async () => {
   reset();
   const ch = makeChannel({ rows: [{ name: '陌生人', preview: '在吗' }] });
   ch.host.browser.events = [frameEvent(STRANGER_CONV, ['在吗'])];
   await ch.consumePushFrames();
 
+  // 🔴 契约变更（MAJOR-3）：DOM 预览反绑来的昵称**不再直接入库**。
+  //    channel_id = `douyin:<昵称>`（面板按名字打开会话，不能改成 ID），
+  //    预览撞名时用它入库 ⇒ 同一条消息按两个昵称落两行（用户报的「一条消息落多行」）。
+  //    现在只学（进内存，带 TTL）并把帧**攒着**，等轮询路读到这个会话、
+  //    拿到确认过的昵称再补入库 —— 漏收是「晚」不是「错」。
+  assert.equal(inboxRows().length, 0, '预览反绑来的名字不可信，不能拿它入库（否则同一条消息落两行）');
+  assert.equal(getKv(db, `douyin.name.douyin:${STRANGER}`, null), null,
+    '预览反绑的昵称不能写进库（写进去就是永久错绑）');
+  assert.equal(ch.pushNameHints().get(`douyin:${STRANGER}`), '陌生人',
+    '认到的昵称只记在内存里（带 TTL）—— 学到之后下一帧不用再读 DOM');
+  assert.equal(ch.pushStats.parked, 1, '名字不可信 ⇒ 攒着等轮询路确认');
+
+  // 轮询路读到这个会话 ⇒ 游标里有了确认过的昵称 ⇒ 攒着的帧补入库
+  setKv(db, keyOf('陌生人'), {
+    name: '陌生人', sig: 'x', convId: STRANGER_CONV, identity: `douyin:${STRANGER}`,
+    window: [], readAt: 0,
+  });
+  ch.host.browser.events = [];
+  await ch.consumePushFrames();
   const rows = inboxRows();
-  assert.equal(rows.length, 1, 'DOM 里能对上就该立刻收（这是打破互等的第一条路）');
+  assert.equal(rows.length, 1, '轮询路确认昵称后，攒下的消息必须补进收件箱');
   assert.equal(rows[0].channelId, 'douyin:陌生人');
-  assert.equal(getKv(db, `douyin.name.douyin:${STRANGER}`, null), '陌生人',
-    '有 DOM 证据才写 douyin.name —— 学到之后下一帧不用再读 DOM');
-  assert.equal(ch.pushStats.parked, 0, '当场认出来就不该进待补队列');
+  assert.equal(ch.pushStats.parked, 1, '补收前先别动账（补完才归零）');
 });
 
 test('轮询路：基线里没有身份、预览也没变的会话，仍然要读（否则永远学不到昵称）', async () => {

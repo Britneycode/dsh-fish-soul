@@ -16,17 +16,24 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = join(import.meta.dirname, '..', 'lib');
-const files = readdirSync(dir).filter((f) => /^routes(-[\w]+)?\.js$/.test(f));
+const files = readdirSync(dir).filter((f) => /^routes(?:-[\w-]+)?\.js$/.test(f)).sort();
+assert.ok(files.length >= 10 && files.includes('routes-scheduled-tasks.js'),
+	`路由文件扫描范围不完整：仅命中 ${files.join(', ')}`);
 
 const holes = [];
 
 for (const f of files) {
 	const src = readFileSync(join(dir, f), 'utf8');
 
-	// 模式 A：文件级总闸（在函数开头、第一个路由判断之前就有 sameOrigin）
-	// 特征：sameOrigin 出现在文件前 80 行内，且后面跟着 send(403
-	const earlyLines = src.split('\n').slice(0, 80).join('\n');
-	if (earlyLines.includes('sameOrigin') && earlyLines.includes('403')) {
+	// 模式 A：文件级总闸（在函数开头、第一个路由判断之前就有顶层 sameOrigin / POST 总拦截，
+	// 排除仅在开头定义 `const guard = () => { ... sameOrigin ... 403 }` 辅助函数的情况）
+	const earlyLines = src.split('\n').slice(0, 80);
+	const hasTopLevelGuard = earlyLines.some((l, idx) =>
+		/^\t+if\s*\(\s*!sameOrigin\s*\(/.test(l)
+		|| (/^\t+if\s*\(\s*method\s*!==\s*'POST'\s*\)\s*return\s+false;/.test(l)
+			&& /^\t+if\s*\(\s*!guard\s*\(\)\s*\)/.test(earlyLines[idx + 1] ?? ''))
+	);
+	if (hasTopLevelGuard) {
 		// 有总闸的文件不用逐路由检查
 		continue;
 	}

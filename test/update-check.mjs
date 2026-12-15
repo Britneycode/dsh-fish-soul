@@ -211,7 +211,7 @@ assert.equal((await run('GET', '/other')).handled, false);
 	const { registerRoutes } = await import('../lib/routes.js');
 	let handler = null;
 	const pm2 = { updateBundle: async () => ({}) };
-	const hostCtx = { effect: (fn) => { fn(); }, webServer: { register: (o) => { handler = o.handler; } }, get: () => pm2 };
+	const hostCtx = { effect: (fn) => { fn(); }, webServer: { register: (o) => { handler = o.handler; } }, get: (n) => (n === 'pluginManager' ? pm2 : undefined) };
 	// 生产形态的 deps：**没有 ctx**（就像 lib/index.js 里以前那样）
 	const prodDeps = { updater: up, saveConfig: async () => {}, db, clock: { getRoleDateParts: () => ({ dateStr: '2030-01-01' }) } };
 	registerRoutes(hostCtx, prodDeps);

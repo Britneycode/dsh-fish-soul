@@ -50,6 +50,17 @@ jobs:
           fi
           # 已发过的版本跳过 README 校验，避免后续文档变更让 workflow 标红。
           grep -q "版本 \*\*$VER\*\*" README.md || { echo "README 里的版本不是 $VER"; exit 1; }
+      - name: 准备支持受信任发布的 Node / npm
+        if: steps.v.outputs.skip != '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 发版前测试门禁
+        if: steps.v.outputs.skip != '1'
+        run: |
+          npm run typecheck
+          node scripts/check-no-undef.mjs
+          node test/parallel.mjs 4
       - name: 正文
         if: steps.v.outputs.skip != '1' && steps.v.outputs.existing_tag != '1'
         run: |
@@ -83,11 +94,6 @@ jobs:
           done
           echo "::error::未等到已发布的 GitHub Release v$VER；完成 Release 后重跑此 workflow"
           exit 1
-      - name: 准备支持受信任发布的 Node / npm
-        if: steps.v.outputs.skip != '1'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - name: 升级 npm CLI（受信任发布要求 >=11.5.1）
         if: steps.v.outputs.skip != '1'
         run: npm install -g npm@latest && npm --version

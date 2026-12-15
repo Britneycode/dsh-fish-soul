@@ -16,6 +16,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { chromiumSkipPattern } from '../test/chromium-suites.mjs';
 
 const root = join(import.meta.dirname, '..');
 const out = join(root, 'docs', '_stats.md');
@@ -48,8 +49,8 @@ const libCount = countJs('lib');
 
 // 真启 Chromium 的套件（并行批里要排除的那批）
 const chromium = JSON.parse(readFileSync(join(root, 'test', 'chromium-suites.json'), 'utf8')).suites;
-// 日常并行命令实际跑多少：与 parallel.mjs 一样用 skip 正则过一遍（正则未锚定，名字撞上的套件也会被排除）
-const dailySuites = suites.filter((f) => !new RegExp(chromium.join('|')).test(f)).length;
+// 日常并行命令实际跑多少：与 parallel.mjs 一样用 skip 正则过一遍
+const dailySuites = suites.filter((f) => !new RegExp(chromiumSkipPattern()).test(f)).length;
 
 // 机械约束闸：**扫描 test/check-*.mjs 自动发现**，不手写清单 ——
 // 手写的清单必然漏（2026-11-28 加完 check-package-json-format 就漏了一次）。

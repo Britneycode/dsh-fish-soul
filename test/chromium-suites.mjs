@@ -23,7 +23,7 @@ export function chromiumSuites() {
 	return raw.suites.map((s) => String(s).trim()).filter((s) => s !== '');
 }
 
-/** 拼成 parallel.mjs 的 `--skip` 正则（不含锚点，调用方自己决定怎么用）。 */
+/** 拼成 parallel.mjs 的 `--skip` 正则（锚定完整文件名，避免误伤同名缀套件）。 */
 export function chromiumSkipPattern() {
-	return chromiumSuites().join('|');
+	return `(?:^|/)(?:${chromiumSuites().join('|')})\\.mjs$`;
 }

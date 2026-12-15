@@ -555,7 +555,7 @@ summary.fs-fold-head>svg{flex:none;color:var(--fg-tertiary);transform:rotate(-90
 .fs-native-tag-wrap{display:inline-flex;min-width:0}
 .fs-native-tag{gap:4px;font-variant-numeric:tabular-nums}
 .fs-native-tag>button{display:inline-flex;padding:0;border:0;background:none;color:inherit;cursor:pointer}
-.fs-native-check.label-hidden>span{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.fs-native-check.label-hidden>span:last-child{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @container (max-width:720px){.fs-native-input-wrap:not(.num){flex:1 1 100%;width:100%}.fs-dock .fs-native-input-wrap{flex:1 1 auto;width:auto}}
 
 .fs-onboarding-dot{display:inline-flex;flex:none}

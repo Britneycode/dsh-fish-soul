@@ -201,8 +201,13 @@ test('推送帧缺昵称但 DOM 预览能对上：当场学昵称、当场入库
   const rows = inboxRows();
   assert.equal(rows.length, 1, 'DOM 里能对上就该立刻收（这是打破互等的第一条路）');
   assert.equal(rows[0].channelId, 'douyin:陌生人');
-  assert.equal(getKv(db, `douyin.name.douyin:${STRANGER}`, null), '陌生人',
-    '有 DOM 证据才写 douyin.name —— 学到之后下一帧不用再读 DOM');
+  // 🔴 契约变更（PR B）：预览反绑来的昵称**不落库** —— 落库就是永久错绑，
+  //    还会经游标固化成「一个会话 ID 被好几个昵称共用」⇒ 一条消息落多行。
+  //    现在只记在内存里（带 TTL），下一帧不用再读 DOM 靠的就是这份内存映射。
+  assert.equal(getKv(db, `douyin.name.douyin:${STRANGER}`, null), null,
+    '预览反绑的昵称不能写进库（写进去就是永久错绑）');
+  assert.equal(ch.pushNameHints().get(`douyin:${STRANGER}`), '陌生人',
+    '认到的昵称只记在内存里（带 TTL）—— 学到之后下一帧不用再读 DOM');
   assert.equal(ch.pushStats.parked, 0, '当场认出来就不该进待补队列');
 });
 

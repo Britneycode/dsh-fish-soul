@@ -122,6 +122,7 @@ test('⑥ 群游标污染（游标挂着单聊形状）却读到单聊会话：�
 
 		assert.equal(unattr(logs).length, 1, '这一档也要记「无法确定归属」');
 		assert.ok(/无法确定归属/.test(unattr(logs)[0]), '文案要写明「无法确定归属」');
+		assert.ok(/群聊游标仍指向单聊会话/.test(unattr(logs)[0]), '文案要钉住 reason「群聊游标仍指向单聊会话」（不能只断言条数）');
 		// ⚠️ 只加日志，不改行为：熔断 / 缺口 / 不入库全部照旧
 		assert.equal(ch.readFailCount(KEY), 1, '读失败记账（熔断计数）照旧');
 		assert.equal(gapCount(db), 1, '缺口提示（可能漏收）照旧');

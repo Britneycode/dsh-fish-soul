@@ -4,11 +4,14 @@ import { mkdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { 抠正文图 } from '../lib/channels/vendor/qq-bridge.js';
 import { tmpHome } from './_tmp.mjs';
 import { readResponseBounded } from '../lib/bounded-response.js';
 import { fetchImageBytes } from '../lib/gateway-util.js';
 import { ChatGateway } from '../lib/gateway.js';
+import { registerRoutes } from '../lib/routes.js';
+import { openDatabase } from '../lib/db.js';
 
 const home = tmpHome('dsh-security-');
 process.env.DSH_HOME = home;
@@ -105,4 +108,77 @@ if (result !== null) process.exit(2);`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
   assert.equal(child.error, undefined, `FIFO 读取被阻塞: ${child.error}`);
   assert.equal(child.status, 0, `FIFO 应被拒绝: ${child.stderr}`);
+});
+
+test('sameOrigin 缺失 sec-fetch-site 时仍校验 Origin/Referer，且 /retrieval/probe 不向异源泄露已存 apiKey', async () => {
+  const db = openDatabase();
+  const probed = [];
+  let config = { embedding: { baseURL: 'https://api.openai.com/v1', apiKey: 'sk-stored-secret', model: 'm1' } };
+  let handler = null;
+  try {
+    registerRoutes({}, {
+      db, clock: { now: () => 1700000000000 }, worker: {},
+      embedder: { probeWith: async (c) => { probed.push(c); return { ok: true, latencyMs: 1, detectedDim: 8 }; } },
+      getConfig: () => config, saveConfig: () => {}, log: () => {},
+      gate: { ready: (h) => { handler = h; } },
+    });
+    const call = async (path, body, headers = {}) => {
+      let code = 0; let payload = null;
+      const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+      req.method = 'POST'; req.url = `/api/plugins/fish-soul${path}`; req.headers = headers;
+      await handler(req, { writeHead(c) { code = c; }, end(s) { payload = JSON.parse(String(s)); } });
+      return { code, payload };
+    };
+
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, { 'sec-fetch-site': 'cross-site' })).code, 403);
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, { origin: 'https://evil.example', host: '192.168.1.10:3080' })).code, 403);
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, { origin: 'null', host: '127.0.0.1:3080' })).code, 403);
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, { referer: 'http://evil.example/p', host: '127.0.0.1:3080' })).code, 403);
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, { origin: 'http://127.0.0.1:3080' })).code, 403);
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, { origin: 'http://192.168.1.10:3080', host: '192.168.1.10:3080' })).code, 200);
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, { referer: 'http://192.168.1.10:3080/settings', host: '192.168.1.10:3080' })).code, 200);
+    assert.equal((await call('/desktop/pet-token', { action: 'revoke' }, {})).code, 200);
+
+    const leak = await call('/retrieval/probe', { baseURL: 'https://evil.example/v1', model: 'm1' });
+    assert.equal(leak.code, 200);
+    assert.equal(leak.payload.ok, false);
+    assert.equal(leak.payload.errorCode, 'NO_KEY_OR_ENDPOINT');
+    assert.equal(probed.length, 0, '异源 baseURL 不得携带已存 apiKey 发往外部');
+
+    const sameOriginRes = await call('/retrieval/probe', { baseURL: 'https://api.openai.com/v2', model: 'm1' });
+    assert.equal(sameOriginRes.code, 200);
+    assert.equal(probed.length, 1);
+    assert.equal(probed[0].apiKey, 'sk-stored-secret');
+
+    const omittedRes = await call('/retrieval/probe', { model: 'm2' });
+    assert.equal(omittedRes.code, 200);
+    assert.equal(probed.length, 2);
+    assert.equal(probed[1].baseURL, 'https://api.openai.com/v1');
+    assert.equal(probed[1].apiKey, 'sk-stored-secret');
+
+    const explicitKeyRes = await call('/retrieval/probe', { baseURL: 'https://other.example/v1', apiKey: 'sk-new', model: 'm1' });
+    assert.equal(explicitKeyRes.code, 200);
+    assert.equal(probed.length, 3);
+    assert.equal(probed[2].apiKey, 'sk-new');
+  } finally { db.close(); }
+});
+
+test('isMasterChannel 不放行未配置空主号与未知前缀通道', () => {
+  const unconfigured = Object.assign(Object.create(ChatGateway.prototype), {
+    getConfig: () => ({ masterQqUin: '', bili: { masterUid: '' }, tools: { sessionAllow: 'master' } }),
+  });
+  for (const ch of ['dsh', '', undefined, 'private:', 'bili:', 'private:10001', 'bili:999']) {
+    assert.equal(unconfigured.isMasterChannel(ch), false, `未配置主号时 ${String(ch)} 不得拥有主人权限`);
+  }
+  assert.equal(unconfigured.sessionOpenFor('dsh'), false);
+  assert.equal(unconfigured.sessionOpenFor('private:'), false);
+
+  const configured = Object.assign(Object.create(ChatGateway.prototype), {
+    getConfig: () => ({ masterQqUin: '10001', bili: { masterUid: '999' }, tools: { sessionAllow: 'master' } }),
+  });
+  assert.equal(configured.isMasterChannel('private:10001'), true);
+  assert.equal(configured.isMasterChannel('bili:999'), true);
+  for (const ch of ['dsh', 'unknown:10001', 'group:10001', 'douyin:10001', 'private:', 'bili:']) {
+    assert.equal(configured.isMasterChannel(ch), false, `已配置主号时 ${String(ch)} 不得匹配`);
+  }
 });

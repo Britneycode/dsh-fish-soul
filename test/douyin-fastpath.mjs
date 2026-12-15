@@ -260,4 +260,19 @@ const mkChannel = ({ db, cookie = 'sessionid=abc', httpRes = null } = {}) => {
 	db.close();
 }
 
+// ⑨ 陌生人/刚释放游标（wantPeer 与 expectConvId 均为空）不得共用 '' 键触发误熔断
+{
+	const db = mkDb();
+	const ch = mkChannel({ db });
+	for (let i = 1; i <= 4; i += 1) {
+		const r = await ch.readViaHttp({ name: `陌生人${i}`, expectConvId: '', st: null, key: `douyin.conv.s${i}` });
+		assert.equal(r, null, `⑨ 陌生人 ${i} 应退 DOM 建身份`);
+	}
+	assert.equal(ch._httpMiss.has(''), false, '⑨ _httpMiss 不得记录空键');
+	assert.equal((ch._failReadCalls ?? []).length, 0, '⑨ 多个首次接触会话不得触发 failRead');
+	assert.equal((ch._markFailedCalls ?? []).length, 0, '⑨ 多个首次接触会话不得触发 markReadFailed');
+	console.log('✓ ⑨ 无已建立身份的会话不共享空键，不触发误熔断');
+	db.close();
+}
+
 console.log('\ndouyin-fastpath ok');

@@ -120,8 +120,12 @@ test('不同内容照常入库；_uncertain 临时标记不落盘', () => {
 test('查重按 channel 隔离：别的会话的同文本不影响本会话', () => {
 	const { db, inbox } = mkInbox();
 	inbox.record(KEY, cursor(), [msg({ text: '在干嘛', timeMs: Date.now(), messageId: 'fff-1-0' })]);
-	// 另一个会话发同样的文本，必须照常入
-	const other = { ...msg({ text: '在干嘛', timeMs: Date.now(), messageId: 'fff-2-0' }), channelId: 'douyin:另一个' };
+	// 另一个会话发同样的文本，必须照常入。
+	// 🔴 2026-12-15：这里给「另一个会话」一个**真的不同**的 convId ——
+	//    原来两条共用 msg() 里写死的 '0:1:0:111'，那是**同一个**会话，
+	//    脚手架与「别的会话」这个语义对不上。断言本身没动：仍然是「别的会话 1 行」。
+	//    （判重范围仍按昵称隔离 —— 见 lib/douyin-inbox.js 的说明：会话标识会被污染。）
+	const other = { ...msg({ text: '在干嘛', timeMs: Date.now(), messageId: 'fff-2-0' }), channelId: 'douyin:另一个', convId: '0:1:999888:777666' };
 	inbox.record('douyin.conv.other', { name: '另一个', window: [], readAt: Date.now() }, [other]);
 	assert.equal(Number(db.prepare("SELECT COUNT(*) n FROM douyin_inbox WHERE channel_id='douyin:另一个'").get().n), 1);
 });

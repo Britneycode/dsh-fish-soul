@@ -4,11 +4,14 @@ import { mkdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { 抠正文图 } from '../lib/channels/vendor/qq-bridge.js';
 import { tmpHome } from './_tmp.mjs';
 import { readResponseBounded } from '../lib/bounded-response.js';
 import { fetchImageBytes } from '../lib/gateway-util.js';
 import { ChatGateway } from '../lib/gateway.js';
+import { registerRoutes } from '../lib/routes.js';
+import { openDatabase } from '../lib/db.js';
 
 const home = tmpHome('dsh-security-');
 process.env.DSH_HOME = home;
@@ -105,4 +108,45 @@ if (result !== null) process.exit(2);`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
   assert.equal(child.error, undefined, `FIFO 读取被阻塞: ${child.error}`);
   assert.equal(child.status, 0, `FIFO 应被拒绝: ${child.stderr}`);
+});
+
+test('readBodyLogged 透传 maxBytes，大导入路由不被 256KB 默认上限截断', async () => {
+  const db = openDatabase();
+  const imported = [];
+  const logs = [];
+  let handler = null;
+  try {
+    registerRoutes({}, {
+      db, clock: { now: () => 1700000000000 }, worker: {},
+      worldBooks: {
+        import: (text, opts) => { imported.push({ len: text.length, fileName: opts.fileName }); return { id: 'b1', name: opts.fileName, entries: [] }; },
+        summary: () => [],
+      },
+      getConfig: () => ({}), saveConfig: () => {}, log: (_level, msg) => logs.push(String(msg)),
+      gate: { ready: (h) => { handler = h; } },
+    });
+    const call = async (path, body) => {
+      let code = 0; let payload = null;
+      const req = Readable.from([Buffer.from(JSON.stringify(body))], { autoDestroy: false });
+      let destroyCalled = false;
+      req.method = 'POST'; req.url = `/api/plugins/fish-soul${path}`; req.headers = {};
+      req.destroy = () => { destroyCalled = true; };
+      await handler(req, { writeHead(c) { code = c; }, end(s) { payload = JSON.parse(String(s)); } });
+      return { code, payload, destroyCalled };
+    };
+
+    const bigText = 'x'.repeat(300 * 1024);
+    const okRes = await call('/worldinfo/import', { text: bigText, fileName: 'big.json' });
+    assert.equal(okRes.code, 200);
+    assert.equal(okRes.payload.ok, true);
+    assert.equal(okRes.destroyCalled, false);
+    assert.equal(imported.length, 1);
+    assert.equal(imported[0].len, 300 * 1024);
+
+    const tooBigStandard = await call('/desktop/pet-token', { action: 'revoke', pad: bigText });
+    assert.equal(tooBigStandard.destroyCalled, true, '标准 256KB 路由仍必须在超限时断开连接');
+    assert.equal(tooBigStandard.code, 400);
+    assert.equal(tooBigStandard.payload.ok, false);
+    assert.ok(logs.some((m) => m.includes('请求体超过 256KB')));
+  } finally { db.close(); }
 });

@@ -46,10 +46,16 @@ assert.ok(
 //    改成「--only 里包含全部成员，且每个成员在 test 链里」（test 链那一条在 ② 已断言）。
 const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
 
+const parsePatternList = (raw) => {
+	const m = raw.match(/^(?:test\/|\(\?:\^\|\/\))\(\?:([^)]+)\)\\\.mjs\$$/);
+	const body = m ? m[1] : raw;
+	return new Set(body.split('|').map((s) => s.trim()).filter(Boolean));
+};
+
 const skipMatch = wf.match(/node test\/parallel\.mjs[^\n]*--skip "([^"]+)"/);
 assert.ok(skipMatch, 'CI 里找不到 `node test/parallel.mjs ... --skip "..."` 这一步');
 const ciSkip = skipMatch[1];
-const ciExcluded = new Set(ciSkip.split('|').map((s) => s.trim()).filter(Boolean));
+const ciExcluded = parsePatternList(ciSkip);
 for (const s of suites) {
 	assert.ok(ciExcluded.has(s), `CI 的 --skip 正则漏了 ${s}（正则是：${ciSkip}）`);
 }
@@ -60,14 +66,21 @@ for (const s of ciExcluded) {
 	);
 }
 
-// 每个成员都在 chromium job 的 --only 里（那一行是：node test/parallel.mjs 4 --all --only "a|b|c|d"）
+// 每个成员都在 chromium job 的 --only 里（那一行是：node test/parallel.mjs 4 --all --only "..."）
 const onlyMatch = wf.match(/--all --only "([^"]+)"/);
 assert.ok(onlyMatch, 'CI 里找不到 chromium job 的 --all --only "..." 那一行');
-const ciOnly = new Set(onlyMatch[1].split('|').map((s) => s.trim()).filter(Boolean));
+const ciOnly = parsePatternList(onlyMatch[1]);
 for (const s of suites) {
 	assert.ok(ciOnly.has(s), `chromium job 的 --only 漏了 ${s}（正则是：${onlyMatch[1]}）`);
 }
 assert.equal(ciOnly.size, suites.length, 'chromium job 的 --only 与名单长度不一致（多了或少了）');
+
+// 正则必须锚定完整文件名：不能误伤同名缀的非 Chromium 套件（例如 douyin-music-family-dedupe）
+const skipRe = new RegExp(chromiumSkipPattern());
+assert.equal(skipRe.test('test/douyin-music.mjs'), true, 'chromiumSkipPattern 必须命中 test/douyin-music.mjs');
+assert.equal(skipRe.test('test/douyin-ax-button.mjs'), true, 'chromiumSkipPattern 必须命中 test/douyin-ax-button.mjs');
+assert.equal(skipRe.test('test/douyin-music-family-dedupe.mjs'), false, 'chromiumSkipPattern 不得误伤 test/douyin-music-family-dedupe.mjs');
+assert.equal(new RegExp(ciSkip).test('test/douyin-music-family-dedupe.mjs'), false, 'CI --skip 不得误伤 test/douyin-music-family-dedupe.mjs');
 // ⑤ 排除必须与 --only 叠加，不能二选一。
 //    真实故障：`npm run test:douyin` 是 `--only douyin`，会把 4 个 Chromium 套件
 //    全选进并行批 —— 那正是名单要避免的。判据是源码里那句 skipRe 赋值同时用到

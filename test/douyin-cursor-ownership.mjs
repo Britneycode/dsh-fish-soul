@@ -111,7 +111,9 @@ test('② 同一个 convId 被另一个「还活着」的昵称占用：拦下�
     assert.ok(logs.some((l) => l.includes('归属对不上')), '要留一条「无法确定归属」的日志');
     const other = getKv(db, 'douyin.conv.other', null);
     assert.equal(other.convId, undefined, '可疑的会话 ID 要从游标上摘掉（否则下一轮还钉着它）');
-    assert.equal(other.identity, undefined, '身份是从会话 ID 推出来的，一起摘');
+    // ⚠️ 契约变了（复审 2026-12-15）：identity **保留**（uid 级证据），并标 releasedAt。
+    assert.equal(other.identity, `douyin:${PEER}`, '身份保留（uid 级证据，不是缓存）');
+    assert.ok(Number(other.releasedAt ?? 0) > 0, '要标 releasedAt：它是从可疑会话 ID 推出来的，不能再当抓取提示 / 可信名字绑定');
     assert.equal(other.name, '别人', '别的字段不动（游标是缓存，不是用户数据）');
   } finally { db.close(); }
 });
@@ -430,7 +432,7 @@ test('写游标 + 删改名旧行：旧行在新游标写成功之后才删', ()
   db.close();
 });
 
-test('隔离：把可疑的会话 ID 从所有游标上摘掉（不动别的字段，不动熔断计数）', () => {
+test('隔离：把可疑的会话 ID 从所有游标上摘掉（身份保留，其余字段不动，不动熔断计数）', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   setKv(db, 'douyin.conv.a', { name: '别人', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: ['w'], readAt: 5 });
@@ -441,7 +443,10 @@ test('隔离：把可疑的会话 ID 从所有游标上摘掉（不动别的字�
   assert.equal(touched.length, 1, '只摘占着这个会话 ID 的行');
   const a = getKv(db, 'douyin.conv.a', null);
   assert.equal(a.convId, undefined, '会话 ID 要摘掉');
-  assert.equal(a.identity, undefined, '身份是从会话 ID 推出来的，一起摘');
+  // ⚠️ 契约变了（复审 2026-12-15）：identity **保留** —— 它是 uid 级证据（「这个会话是谁」），
+  //    一起摘掉的话这一行就退化成「第一次接触」，下一轮会整段跳过归属复核。
+  assert.equal(a.identity, `douyin:${PEER}`, '身份保留（uid 级证据，不是缓存）');
+  assert.ok(Number(a.releasedAt ?? 0) > 0, '要标 releasedAt：它是从可疑会话 ID 推出来的，不能再当抓取提示 / 可信名字绑定');
   assert.equal(a.name, '别人', '别的字段不动');
   assert.deepEqual(a.window, ['w'], '窗口不动（游标是缓存，不是用户数据）');
   assert.equal(getKv(db, 'douyin.fails.douyin.conv.a', null), 2, '熔断计数不动（归属不明不是读失败）');

@@ -6,10 +6,17 @@
  *     取回来的 convId 和 channel_id 对不上（按 uid 比对）就丢弃并 warn，宁可这轮不进库。」
  *
  * 这一组走**真的** DouyinChannel + **真的** SQLite（内存库）+ 假驱动，
- * 断言打在**下游真实副作用**上：入库行数、游标内容、告警条数、驱动读调用次数。
+ * 断言打在**下游真实副作用**上：入库行数、游标内容、告警条数、驱动重取次数。
  *
  * ⚠️ 断言不能只打「函数收到了参数」—— 那是本项目第五次「接线零覆盖」的坑：
- *    撤掉接线后测试必须变红（红验证 R1~R5 逐组单独撤）。
+ *    撤掉接线后测试必须变红（红验证逐组单独撤）。
+ *
+ * 复审（2026-12-15）要求的几条，在这里都有牙齿：
+ *   · 接口路**不再豁免**（游标钉着别人的会话 ⇒ 别人的消息不许入库、必须有告警）；
+ *   · 快路径的 claim 来自**会话 ID 字符串**，不是会话列表给的 uid 字段；
+ *   · 被拦过的会话下一轮**仍要复核**（不许借「第一次接触」逃掉）；
+ *   · 复核不会被某个「每轮预算」永久关掉；
+ *   · 平台侧映射（页面列表 ⋈ HTTP 列表）陈旧 / 撞名时不作判据。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,9 +24,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { DouyinChannel } from '../lib/channels/douyin.js';
 import { setKv, getKv } from '../lib/db.js';
 import {
-	FRESH_CONV_MAX_PER_ROUND, convIdSourceOf, convPeerUid, targetUidFor, freshConvVerdict, verifyFreshConv,
+	FRESH_CONV_MODE, convPeerUid, targetUidFor, freshConvVerdict, verifyFreshConv,
 } from '../lib/channels/douyin-fresh-conv.js';
-import { blockByOwnership } from '../lib/channels/douyin-cursor-ownership.js';
+import { blockByOwnership, guardFreshConv, markBlocked, wasBlocked } from '../lib/channels/douyin-cursor-ownership.js';
 import { peerUidByName } from '../lib/channels/douyin-fastpath.js';
 
 const SELF = '900000000000000001';
@@ -50,6 +57,12 @@ function seedCursor(db, { convId = CONV, identity = `douyin:${PEER}` } = {}) {
 function seedPerson(db, { uid = PEER, displayName = NAME } = {}) {
 	db.prepare('INSERT OR REPLACE INTO person (canonical_id, douyin_uid, display_name, aliases, first_seen_at, last_seen_at) VALUES (?,?,?,?,?,?)')
 		.run(`p-${uid}`, `douyin:${uid}`, displayName, '[]', 1, 1);
+}
+
+/** 平台侧映射（页面会话列表 ⋈ HTTP 会话列表）—— 独立于游标的另一份证据。 */
+function seedPlatformMap(ch, entries, at = Date.now()) {
+	ch._peerUidByName = new Map(entries);
+	ch._peerUidByNameAt = at;
 }
 
 /**
@@ -86,8 +99,7 @@ function world({ read, fresh } = {}) {
 	return { db, ch, logs, calls };
 }
 
-/** 每个会话一个自己的对端 uid（互不干扰）。 */
-/** 每个会话一个自己的对端 uid。⚠️ 用**字符串**拼：19 位 uid 过了 Number 就截断（仓库老坑）。 */
+/** 每个会话一个自己的对端 uid（互不干扰）。⚠️ 用**字符串**拼：19 位 uid 过了 Number 就截断（仓库老坑）。 */
 const peerOf = (i) => '9000000000000010' + String(i).padStart(2, '0');
 
 const dm = (over = {}) => ({
@@ -98,9 +110,12 @@ const dm = (over = {}) => ({
 const inboxCount = (db, name = NAME) =>
 	db.prepare('SELECT COUNT(*) n FROM douyin_inbox WHERE channel_id=?').get(`douyin:${name}`).n;
 const warnCount = (logs) => logs.filter((l) => l.includes('归属对不上')).length;
+const readOnce = (ch, db, extra = {}) => ch.readConversation({
+	c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true, ...extra,
+});
 
 // ────────────────────────────────────────────────────────────────────────────
-// ① 重取到的 convId 与目标会话一致 ⇒ 照常入库 + 照常写游标
+// ① DOM 路：重取到的当前会话与目标一致 ⇒ 照常入库 + 照常写游标
 // ────────────────────────────────────────────────────────────────────────────
 
 test('① 重取到的当前会话与目标会话一致：照常入库、照常写游标（复核不误伤）', async () => {
@@ -111,7 +126,7 @@ test('① 重取到的当前会话与目标会话一致：照常入库、照常�
 	try {
 		seedCursor(db);
 		seedPerson(db);
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		await readOnce(ch, db);
 
 		assert.equal(inboxCount(db), 1, '一致就该照常入库');
 		assert.equal(warnCount(logs), 0, '不该有归属告警');
@@ -123,10 +138,10 @@ test('① 重取到的当前会话与目标会话一致：照常入库、照常�
 });
 
 // ────────────────────────────────────────────────────────────────────────────
-// ② 重取到的 convId 与目标会话的对方 uid 对不上 ⇒ 丢弃 + 告警
+// ② DOM 路：重取到的是别人 ⇒ 丢弃 + 告警（游标的会话 ID 被摘，身份保留）
 // ────────────────────────────────────────────────────────────────────────────
 
-test('② 重取到的当前会话是另一个人：0 行、不写游标、留一条「归属对不上」告警', async () => {
+test('② 重取到的当前会话是另一个人：0 行、不写会话 ID、留一条「归属对不上」告警', async () => {
 	const { db, ch, logs } = world({
 		read: async () => ({ ok: true, via: 'dom', convId: CONV, messages: [dm()] }),
 		fresh: async () => ({ convId: OTHER_CONV, name: '别人' }),
@@ -134,27 +149,46 @@ test('② 重取到的当前会话是另一个人：0 行、不写游标、留�
 	try {
 		seedCursor(db);
 		seedPerson(db);   // 目标会话的 uid = PEER
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		await readOnce(ch, db);
 
 		assert.equal(inboxCount(db), 0, '对不上就不许入库');
 		assert.equal(warnCount(logs), 1, '要留一条「无法确定归属」的告警');
 		const cursor = getKv(db, KEY, null);
 		assert.equal(cursor?.convId, undefined, '可疑的会话 ID 要从游标上摘掉（否则下一轮还钉着它）');
+		assert.equal(cursor?.identity, `douyin:${PEER}`, '身份是 uid 级证据，**保留**（摘掉就退化成「第一次接触」）');
 		assert.equal(cursor?.name, NAME, '别的字段不动（游标是缓存，不是用户数据）');
 		assert.equal(ch.readFailCount(KEY), 0, '归属不明不是读失败，不该进熔断计数');
 		assert.ok(Number(getKv(db, `douyin.readAt.${KEY}`, 0)) > 0, '要记轮转时间（不然它每轮排最前，把别的会话饿死）');
 	} finally { db.close(); }
 });
 
-test('②b 快路径：平台会话列表给的 uid 与目标会话对不上 ⇒ 同样丢弃 + 告警', async () => {
+// ────────────────────────────────────────────────────────────────────────────
+// ③ 快路径：claim 来自**会话 ID 字符串**，不是会话列表给的 uid 字段
+// ────────────────────────────────────────────────────────────────────────────
+
+test('③ 快路径：会话列表没给 uid 字段时，仍按会话 ID 里的 uid 对账（不误丢这一批）', async () => {
 	const { db, ch, logs } = world({
-		// 快路径：convId 来自 HTTP 会话列表（快照），peerUid 也是平台给的
+		// 快路径：会话列表项没给 peerUid（peerUid 为空）—— 旧写法会拿它当 claim ⇒ 取不到 ⇒ 误丢
+		read: async () => ({ ok: true, via: 'http', convId: CONV, peerUid: '', messages: [dm()] }),
+	});
+	try {
+		seedCursor(db);
+		seedPerson(db);
+		await readOnce(ch, db);
+
+		assert.equal(inboxCount(db), 1, '会话 ID 里解得出对端 uid ⇒ 一致 ⇒ 照常入库');
+		assert.equal(warnCount(logs), 0, '不该有归属告警');
+	} finally { db.close(); }
+});
+
+test('③b 快路径：会话 ID 里的对端 uid 与目标对不上 ⇒ 丢弃 + 告警', async () => {
+	const { db, ch, logs } = world({
 		read: async () => ({ ok: true, via: 'http', convId: OTHER_CONV, peerUid: OTHER, messages: [dm({ convId: OTHER_CONV, senderId: OTHER })] }),
 	});
 	try {
 		seedCursor(db, { convId: OTHER_CONV, identity: `douyin:${OTHER}` });
-		seedPerson(db);   // 目标会话的 uid = PEER，但会话列表给的是 OTHER
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		seedPerson(db);   // 目标会话的 uid = PEER，但会话 ID 里的是 OTHER
+		await readOnce(ch, db);
 
 		assert.equal(inboxCount(db), 0, '对不上就不许入库');
 		assert.equal(warnCount(logs), 1, '要留一条告警');
@@ -162,51 +196,112 @@ test('②b 快路径：平台会话列表给的 uid 与目标会话对不上 ⇒
 });
 
 // ────────────────────────────────────────────────────────────────────────────
-// ③ 取不到 uid（映射没有）⇒ 同样丢弃 + 告警（宁可这轮不进库）
+// ④ 接口路：**不再豁免**（复审 P3：游标钉着别人的会话 ⇒ 别人的消息不许入库）
 // ────────────────────────────────────────────────────────────────────────────
 
-test('③ 独立映射里没有这个会话的 uid：0 行 + 告警（宁可这轮不进库，也不猜）', async () => {
+test('④ 接口路不再豁免：游标钉着别人的会话 ⇒ 0 行 + 1 条告警（别人的消息不许入库）', async () => {
 	const { db, ch, logs } = world({
-		read: async () => ({ ok: true, via: 'dom', convId: CONV, messages: [dm()] }),
-		fresh: async () => ({ convId: CONV, name: NAME }),
+		read: async () => ({ ok: true, via: 'api', convId: OTHER_CONV, messages: [dm({ convId: OTHER_CONV, senderId: OTHER })] }),
+	});
+	try {
+		seedCursor(db, { convId: OTHER_CONV, identity: `douyin:${OTHER}` });
+		seedPerson(db);   // 目标会话的 uid = PEER
+		await readOnce(ch, db);
+
+		assert.equal(inboxCount(db), 0, '接口路也要对账：别人的消息不许入库');
+		assert.equal(warnCount(logs), 1, '必须有一条告警（旧实现是零告警）');
+		assert.equal(ch.readFailCount(KEY), 0, '归属不明不是读失败，不进熔断计数');
+	} finally { db.close(); }
+});
+
+test('④b 接口路：会话 ID 与目标一致 ⇒ 照常入库，且**不**额外开浏览器（不重取）', async () => {
+	const { db, ch, calls, logs } = world({
+		read: async () => ({ ok: true, via: 'api', convId: CONV, messages: [dm()] }),
 	});
 	try {
 		seedCursor(db);
-		// **不**写 person 行 ⇒ 独立映射里查不到这个会话的 uid
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		seedPerson(db);
+		await readOnce(ch, db);
 
-		assert.equal(inboxCount(db), 0, '取不到 uid 就不许入库');
+		assert.equal(calls.fresh, 0, '接口路不重取 DOM（重取要开浏览器），但要对账');
+		assert.equal(calls.read, 1, '只读了一次');
+		assert.equal(inboxCount(db), 1, '一致 ⇒ 照常入库');
+		assert.equal(warnCount(logs), 0);
+	} finally { db.close(); }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// ⑤ 取不到目标 uid ⇒ 丢弃 + 告警（宁可这轮不进库，也不猜）
+// ────────────────────────────────────────────────────────────────────────────
+
+test('⑤ 独立映射里没有这个会话的 uid：退化成跟游标钉着的身份比，DOM 路的真重取仍抓得住不一致', async () => {
+	const { db, ch, logs, calls } = world({
+		read: async () => ({ ok: true, via: 'dom', convId: CONV, messages: [dm()] }),
+		fresh: async () => ({ convId: OTHER_CONV, name: '别人' }),
+	});
+	try {
+		seedCursor(db);
+		// **不**写 person 行 ⇒ 独立映射里查不到这个会话的 uid ⇒ 只能用游标钉着的身份兜底
+		await readOnce(ch, db);
+
+		assert.equal(calls.fresh, 1, 'DOM 路仍然要重取一次');
+		assert.equal(inboxCount(db), 0, '重取到的会话跟钉着的不是一个 ⇒ 不许入库');
+		assert.equal(warnCount(logs), 1, '要留一条告警');
+	} finally { db.close(); }
+});
+
+test('⑤b 连钉着的身份都没有（又确实被拦过）⇒ 确定不了 ⇒ 丢弃 + 告警', async () => {
+	const { db, ch, logs } = world({
+		read: async () => ({ ok: true, via: 'dom', convId: OTHER_CONV, messages: [dm({ convId: OTHER_CONV, senderId: OTHER })] }),
+		fresh: async () => ({ convId: OTHER_CONV, name: '别人' }),
+	});
+	try {
+		// 没有游标（⇒ 没有钉着的身份）也没有独立映射 ⇒ 确定不了
+		seedPerson(db);
+		markBlocked(ch, KEY);
+		await readOnce(ch, db);
+
+		assert.equal(inboxCount(db), 0, '确定不了就不许入库（宁可这轮不进库，也不猜）');
 		assert.equal(warnCount(logs), 1, '要留一条告警');
 	} finally { db.close(); }
 });
 
 // ────────────────────────────────────────────────────────────────────────────
-// ④ 接口路豁免：不额外开浏览器
+// ⑥ 收敛路径：被拦过的会话下一轮**仍要复核**（不许借「第一次接触」逃掉）
 // ────────────────────────────────────────────────────────────────────────────
 
-test('④ 接口路（消息自带 convId）：豁免复核，不多读一次浏览器', async () => {
-	const { db, ch, calls } = world({
-		read: async () => ({ ok: true, via: 'api', convId: CONV, messages: [dm()] }),
+test('⑥ 被拦过的会话即使游标空了，下一轮也要复核（不是「第一次接触」就放过）', async () => {
+	// 对照组：同样的一批消息，**没有**被拦过的标记 ⇒ 第一次接触 ⇒ 跳过复核 ⇒ 照常入库
+	const before = world({
+		read: async () => ({ ok: true, via: 'dom', convId: OTHER_CONV, messages: [dm({ convId: OTHER_CONV, senderId: OTHER })] }),
+		fresh: async () => ({ convId: OTHER_CONV, name: '别人' }),
 	});
 	try {
-		seedCursor(db);
-		// **不**写 person 行：接口路的消息自带会话 ID，本来就是新鲜的 ⇒ 不需要独立映射。
-		// （撤掉豁免 ⇒ 复核会跑 ⇒ 映射缺失 ⇒ 这一批被丢弃 ⇒ 下面的行数断言变红。）
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		seedPerson(before.db);
+		await readOnce(before.ch, before.db);
+		assert.equal(inboxCount(before.db), 1, '没被拦过 ⇒ 第一次接触 ⇒ 不复核（对照组）');
+	} finally { before.db.close(); }
 
-		assert.equal(calls.fresh, 0, '接口路本来就是新鲜的，不该再重取一次');
-		assert.equal(calls.read, 1, '只读了一次');
-		assert.equal(inboxCount(db), 1, '接口路照常入库（豁免：不查独立映射）');
-	} finally { db.close(); }
+	// 实验组：同一个会话**被拦过** ⇒ 下一轮必须复核 ⇒ 对不上 ⇒ 丢弃
+	const after = world({
+		read: async () => ({ ok: true, via: 'dom', convId: OTHER_CONV, messages: [dm({ convId: OTHER_CONV, senderId: OTHER })] }),
+		fresh: async () => ({ convId: OTHER_CONV, name: '别人' }),
+	});
+	try {
+		seedPerson(after.db);
+		markBlocked(after.ch, KEY);
+		assert.equal(wasBlocked(after.ch, KEY), true, '标记要能被读到');
+		await readOnce(after.ch, after.db);
+
+		assert.equal(after.calls.fresh, 1, '被拦过 ⇒ 这一轮**确实复核了**（重取过一次）');
+		assert.equal(inboxCount(after.db), 0, '复核没过 ⇒ 丢弃（不许未经复核就入库）');
+		assert.equal(warnCount(after.logs), 1, '要留一条告警');
+	} finally { after.db.close(); }
 });
 
-// ────────────────────────────────────────────────────────────────────────────
-// ⑤ 收敛路径：被拦的会话下一轮能恢复
-// ────────────────────────────────────────────────────────────────────────────
-
-test('⑤ 被拦的会话下一轮能恢复：第二轮拿到新鲜会话 ID ⇒ 照常入库 1 行', async () => {
+test('⑥b 收敛路径（生产式第二轮）：被拦后第二轮仍要复核，且能恢复入库', async () => {
 	let round = 0;
-	const { db, ch, logs } = world({
+	const { db, ch, logs, calls } = world({
 		read: async () => ({ ok: true, via: 'dom', convId: CONV, messages: [dm()] }),
 		fresh: async () => ({ convId: round === 0 ? OTHER_CONV : CONV, name: NAME }),
 	});
@@ -215,68 +310,54 @@ test('⑤ 被拦的会话下一轮能恢复：第二轮拿到新鲜会话 ID ⇒
 		seedPerson(db);
 
 		round = 0;
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		await readOnce(ch, db);
 		assert.equal(inboxCount(db), 0, '第一轮：对不上 ⇒ 不入库');
 		assert.equal(warnCount(logs), 1, '第一轮要告警');
+		assert.equal(calls.fresh, 1, '第一轮复核过一次');
 		const afterFirst = getKv(db, KEY, null);
 		assert.equal(afterFirst?.convId, undefined, '可疑的会话 ID 已从游标上摘掉 ⇒ 下一轮按名字重新捕获');
+		assert.equal(afterFirst?.identity, `douyin:${PEER}`, '身份保留 ⇒ 下一轮仍然算「已建立」⇒ 仍然复核');
 
-		// 第二轮：按名字重新捕获到了（游标重新钉上）新的会话 ID，重取到的也是同一个 ⇒ 放行
+		// 第二轮：**不手工补游标**（生产上就是这样：游标被摘了就是被摘了）
 		round = 1;
-		seedCursor(db);
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		await readOnce(ch, db);
 
-		assert.equal(inboxCount(db), 1, '第二轮：一致 ⇒ 照常入库（不能把会话永久隔离）');
+		assert.equal(calls.fresh, 2, '第二轮**又复核了一次**（不能借「第一次接触」跳过）');
+		assert.equal(inboxCount(db), 1, '第二轮一致 ⇒ 照常入库（不能把会话永久隔离）');
 		const cursor = getKv(db, KEY, null);
 		assert.equal(cursor?.convId, CONV, '游标照常写');
 	} finally { db.close(); }
 });
 
 // ────────────────────────────────────────────────────────────────────────────
-// ⑥ 预算有界：一轮里的复核次数有上限
+// ⑦ 复核不会被某个「每轮预算」永久关掉
 // ────────────────────────────────────────────────────────────────────────────
 
-test('⑥ 复核次数有界：N 个会话时重取次数 ≤ 上限（不能把浏览器预算吃穿）', async () => {
-	// N 个**不同的**会话（各有自己的会话 ID ⇒ 互不触发归属闸的「占用」判定；
-	// 同一个会话第二轮就没有待写的新消息了 ⇒ 也不会触发复核）。
-	const peers = new Map();
-	let last = '';
+test('⑦ 连续多轮不走会话列表解析：第 6 轮仍然复核（复核不会「静默永久关闭」）', async () => {
 	const { db, ch, calls } = world({
-		read: async (name) => {
-			last = name;
-			const conv = peers.get(name);
-			return { ok: true, via: 'dom', convId: conv, messages: [dm({ convId: conv, senderId: String(conv).split(String.fromCharCode(58))[3] })] };
-		},
-		// 真驱动里浏览器就停在刚读完的那个会话上 ⇒ 重取到的就是它
-		fresh: async () => ({ convId: peers.get(last), name: last }),
+		read: async (name) => ({ ok: true, via: 'dom', convId: CONV, messages: [dm({ text: `消息${calls.read}`, seq: String(calls.read) })] }),
+		fresh: async () => ({ convId: CONV, name: NAME }),
 	});
 	try {
-		for (let i = 0; i < FRESH_CONV_MAX_PER_ROUND + 3; i++) {
-			const name = `会话${i}`;
-			const key = `douyin.conv.k${i}`;
-			const peer = peerOf(i);
-			const conv = `0:1:${SELF}:${peer}`;
-			peers.set(name, conv);
-			setKv(db, key, { name, sig: 's', convId: conv, identity: `douyin:${peer}`, window: [], readAt: 1 });
-			seedPerson(db, { uid: peer, displayName: name });
-			await ch.readConversation({ c: {}, name, key, st: getKv(db, key, null), sig: 'sig', unread: true });
-		}
-		assert.equal(calls.fresh, FRESH_CONV_MAX_PER_ROUND, '复核次数必须有上限');
+		seedCursor(db);
+		seedPerson(db);
+		for (let i = 0; i < 6; i++) await readOnce(ch, db);
+		assert.equal(calls.fresh, 6, '每一轮都要复核（不能因为计数只增不减就永久关掉）');
 	} finally { db.close(); }
 });
 
 // ────────────────────────────────────────────────────────────────────────────
-// ⑦ 群会话不适用（群没有「对端 uid」可比）
+// ⑧ 群会话不适用（群没有「对端 uid」可比）
 // ────────────────────────────────────────────────────────────────────────────
 
-test('⑦ 群会话：uid 比不了 ⇒ 不复核（不能把群消息全丢掉）', async () => {
+test('⑧ 群会话：uid 比不了 ⇒ 不复核（不能把群消息全丢掉）', async () => {
 	const GROUP_CONV = '7512345678901234567';
 	const { db, ch, calls, logs } = world({
 		read: async () => ({ ok: true, via: 'dom', convId: GROUP_CONV, messages: [{ fromMe: false, seq: '1', text: '群里的话', time: 1700000000000, senderId: PEER, convId: GROUP_CONV, convType: 2 }] }),
 	});
 	try {
 		setKv(db, KEY, { name: NAME, sig: 's', convId: GROUP_CONV, identity: `group:${GROUP_CONV}`, group: true, window: [], readAt: 1 });
-		await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+		await readOnce(ch, db);
 
 		assert.equal(calls.fresh, 0, '群会话不重取');
 		assert.equal(warnCount(logs), 0, '群会话不该被判归属不明');
@@ -284,40 +365,66 @@ test('⑦ 群会话：uid 比不了 ⇒ 不复核（不能把群消息全丢掉�
 	} finally { db.close(); }
 });
 
-
 // ────────────────────────────────────────────────────────────────────────────
-// ⑧ 判据本身（纯函数直调）：每条判据都要有自己的牙齿
+// ⑨ 观测档：翻成 true ⇒ 照常入库 + 只告警（不是死常量）
 // ────────────────────────────────────────────────────────────────────────────
 
-test('⑧ 来源分类：接口路（自带会话 ID）豁免，其余三条路都要复核', () => {
-	assert.equal(convIdSourceOf('api'), 'fresh');
-	assert.equal(convIdSourceOf('api+dom'), 'fresh');
-	assert.equal(convIdSourceOf('cache'), 'weak', '接口缓存回的是游标钉的旧值 ⇒ 要复核');
-	assert.equal(convIdSourceOf('cache+dom'), 'weak');
-	assert.equal(convIdSourceOf('dom'), 'weak', 'DOM 路原样返回 expectConvId ⇒ 要复核');
-	assert.equal(convIdSourceOf('http'), 'weak', '快路径来自会话列表快照 ⇒ 要复核');
-	assert.equal(convIdSourceOf(''), 'weak', '认不出来 ⇒ 保守当弱来源');
+test('⑨ 观测档 observeOnly=true：批次照常入库，只留一条告警', async () => {
+	const { db, ch, logs } = world({
+		read: async () => ({ ok: true, via: 'dom', convId: CONV, messages: [dm()] }),
+		fresh: async () => ({ convId: OTHER_CONV, name: '别人' }),
+	});
+	try {
+		seedCursor(db);
+		seedPerson(db);
+		FRESH_CONV_MODE.observeOnly = true;
+		try {
+			await readOnce(ch, db);
+		} finally {
+			FRESH_CONV_MODE.observeOnly = false;
+		}
+		assert.equal(inboxCount(db), 1, '观测档只告警，不丢弃');
+		assert.equal(logs.some((l) => l.includes('观测档')), true, '要有一条观测档告警');
+		assert.equal(FRESH_CONV_MODE.observeOnly, false, '观测档要能翻回去（默认仍是丢弃）');
+	} finally { db.close(); }
 });
 
-test('⑧ 会话标识里解对端 uid：单聊能解出，群会话解不出', () => {
+// ────────────────────────────────────────────────────────────────────────────
+// ⑩ 判据本身（纯函数直调）：每条判据都要有自己的牙齿
+// ────────────────────────────────────────────────────────────────────────────
+
+test('⑩ 会话标识里解对端 uid：单聊能解出，群会话解不出', () => {
 	assert.equal(convPeerUid(CONV, [SELF]), PEER);
 	assert.equal(convPeerUid(`0:1:${PEER}:${SELF}`, [SELF]), PEER, '两侧顺序反了也要认得出');
 	assert.equal(convPeerUid('7512345678901234567', [SELF]), '', '群会话没有对端 uid');
 	assert.equal(convPeerUid('', [SELF]), '');
 });
 
-test('⑧ 独立映射：平台侧优先，其次 person 表，都没有就是确定不了', () => {
+test('⑩ 独立映射：平台侧优先，其次 person 表，都没有就是确定不了', () => {
 	const { db, ch } = world();
 	try {
 		assert.deepEqual(targetUidFor(ch, NAME), { uid: '', source: '' }, '什么都没有 ⇒ 确定不了（不猜）');
 		seedPerson(db);
 		assert.deepEqual(targetUidFor(ch, NAME), { uid: PEER, source: 'person' }, 'person 表能查到');
-		ch._peerUidByName = new Map([[NAME, OTHER]]);
+		seedPlatformMap(ch, [[NAME, OTHER]]);
 		assert.deepEqual(targetUidFor(ch, NAME), { uid: OTHER, source: 'platform' }, '平台侧映射优先');
 	} finally { db.close(); }
 });
 
-test('⑧ 判定：uid 对不上 / 取不到 uid / 要写的会话不是目标会话 ⇒ 三种都不放行', () => {
+test('⑩b 平台侧映射陈旧 ⇒ 不作判据（改用 person 表）', () => {
+	const { db, ch } = world();
+	try {
+		seedPerson(db);
+		// 一小时前的映射：平台换号了，映射还停在旧值上
+		seedPlatformMap(ch, [[NAME, OTHER]], Date.now() - 2 * 3600_000);
+		assert.deepEqual(targetUidFor(ch, NAME), { uid: PEER, source: 'person' }, '陈旧的映射不该当判据（否则 legit 批次被误判丢弃）');
+		// 新鲜的映射照旧优先
+		seedPlatformMap(ch, [[NAME, OTHER]], Date.now());
+		assert.deepEqual(targetUidFor(ch, NAME), { uid: OTHER, source: 'platform' }, '新鲜的平台侧映射优先');
+	} finally { db.close(); }
+});
+
+test('⑩c 判定：uid 对不上 / 取不到 uid / 要写的会话不是目标会话 ⇒ 三种都不放行', () => {
 	assert.equal(freshConvVerdict({ claimUid: PEER, targetUid: PEER, writeUid: PEER }).ok, true);
 	const noTarget = freshConvVerdict({ claimUid: PEER, targetUid: '', writeUid: PEER });
 	assert.equal(noTarget.ok, false);
@@ -333,7 +440,7 @@ test('⑧ 判定：uid 对不上 / 取不到 uid / 要写的会话不是目标�
 	assert.equal(wrongWrite.code, 'write-mismatch');
 });
 
-test('⑧ 平台侧映射：页面会话列表 ⋈ HTTP 会话列表（按最后一条正文对上），撞名不猜', () => {
+test('⑩d 平台侧映射：页面会话列表 ⋈ HTTP 会话列表（按最后一条正文对上），撞名不猜', () => {
 	const dom = [{ name: '甲', preview: '你好' }, { name: '乙', preview: '在吗' }];
 	const http = [{ preview: '你好', peerUid: PEER }, { preview: '在吗', peerUid: OTHER }];
 	const map = peerUidByName(dom, http);
@@ -343,21 +450,44 @@ test('⑧ 平台侧映射：页面会话列表 ⋈ HTTP 会话列表（按最后
 	assert.equal(peerUidByName([{ name: '丙', preview: '一样' }], [{ preview: '一样', peerUid: PEER }, { preview: '一样', peerUid: OTHER }]).size, 0);
 	// 没有正文可比 ⇒ 不猜
 	assert.equal(peerUidByName([{ name: '丁', preview: '' }], http).size, 0);
+	// ⚠️ 页面列表里**同名出现两次**（正文不同）⇒ 确定不了 ⇒ 不写（旧写法会留下后出现的那条）
+	const dup = peerUidByName(
+		[{ name: '戊', preview: '你好' }, { name: '戊', preview: '在吗' }],
+		[{ preview: '你好', peerUid: PEER }, { preview: '在吗', peerUid: OTHER }],
+	);
+	assert.equal(dup.has('戊'), false, '同名出现多次 ⇒ 不写（宁可确定不了也不猜）');
 });
 
-test('⑧ verifyFreshConv 直调：接口路跳过，弱来源对不上就不放行', async () => {
+test('⑩e verifyFreshConv 直调：没待写消息就跳过；取不到目标 uid 就不放行', async () => {
 	const { db, ch } = world();
 	try {
-		const fresh = await verifyFreshConv(ch, { name: NAME, via: 'api', convId: CONV, selfIds: [SELF], established: true });
-		assert.equal(fresh.ok, true);
-		assert.equal(fresh.skipped, true, '接口路豁免');
+		const pending = await verifyFreshConv(ch, { name: NAME, via: 'dom', convId: CONV, selfIds: [SELF], established: true, hasPending: false });
+		assert.equal(pending.skipped, true, '没有待写的消息 ⇒ 不必复核');
+		assert.equal(pending.code, 'no-pending');
 		const weak = await verifyFreshConv(ch, { name: NAME, via: 'dom', convId: CONV, selfIds: [SELF], established: true });
 		assert.equal(weak.ok, false, '没有独立映射 ⇒ 不放行');
 		assert.equal(weak.code, 'no-target-uid');
 	} finally { db.close(); }
 });
 
-test('⑧ 归属不明的统一记账：清读取意图（不插缺口）、记轮转时间（不进熔断）、留一条告警', () => {
+test('⑩f guardFreshConv 直调：过了放行、没过就拦（并记账）', async () => {
+	const { db, ch, logs } = world();
+	try {
+		seedPerson(db);
+		const ok = await guardFreshConv(ch, { name: NAME, res: { via: 'api' }, convId: CONV, selfIds: [SELF], st: { convId: CONV, identity: `douyin:${PEER}` }, pending: 1, key: KEY });
+		assert.equal(ok, true, '一致 ⇒ 放行');
+		const bad = await guardFreshConv(ch, { name: NAME, res: { via: 'api' }, convId: OTHER_CONV, selfIds: [SELF], st: { convId: OTHER_CONV, identity: `douyin:${OTHER}` }, pending: 1, key: KEY });
+		assert.equal(bad, false, '对不上 ⇒ 拦');
+		assert.equal(warnCount(logs), 1, '拦下来要有一条告警');
+		assert.equal(wasBlocked(ch, KEY), true, '拦过要留下标记（下一轮仍要复核）');
+	} finally { db.close(); }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// ⑪ 归属不明的统一记账：清读取意图（不插缺口）、记轮转时间（不进熔断）、留一条告警
+// ────────────────────────────────────────────────────────────────────────────
+
+test('⑪ 归属不明的统一记账：清读取意图（不插缺口）、记轮转时间（不进熔断）、留一条告警', () => {
 	const { db, ch, logs } = world();
 	try {
 		seedCursor(db);

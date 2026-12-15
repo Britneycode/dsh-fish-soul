@@ -464,9 +464,16 @@ test('⑩e verifyFreshConv 直调：没待写消息就跳过；取不到目标 u
 		const pending = await verifyFreshConv(ch, { name: NAME, via: 'dom', convId: CONV, selfIds: [SELF], established: true, hasPending: false });
 		assert.equal(pending.skipped, true, '没有待写的消息 ⇒ 不必复核');
 		assert.equal(pending.code, 'no-pending');
-		const weak = await verifyFreshConv(ch, { name: NAME, via: 'dom', convId: CONV, selfIds: [SELF], established: true });
-		assert.equal(weak.ok, false, '没有独立映射 ⇒ 不放行');
+		// ⚠️ 契约变更（2026-12-15 复审 MAJOR 修复）：DOM 路多了一份独立证据 ——
+		//    页面标题说「这个会话叫什么」，它跟会话 ID 的映射来自页面，不来自游标。
+		//    所以「没有独立映射 ⇒ 不放行」只对**拿不到页面名字**的路成立（接口路 / 快路径）。
+		const weak = await verifyFreshConv(ch, { name: NAME, via: 'api', convId: CONV, selfIds: [SELF], established: true });
+		assert.equal(weak.ok, false, '没有独立映射、也没有页面名字 ⇒ 不放行');
 		assert.equal(weak.code, 'no-target-uid');
+		// DOM 路：标题对得上 ⇒ 目标 uid 有了（这是本轮修的「永久失联」）
+		const dom = await verifyFreshConv(ch, { name: NAME, via: 'dom', convId: CONV, selfIds: [SELF], established: true });
+		assert.equal(dom.ok, true, 'DOM 路：页面标题对得上 ⇒ 会话名就是独立证据');
+		assert.equal(dom.targetSource, 'dom-name', '目标 uid 的来源要能看出来（会话名 ≠ 游标身份）');
 	} finally { db.close(); }
 });
 
@@ -500,5 +507,64 @@ test('⑪ 归属不明的统一记账：清读取意图（不插缺口）、记�
 		assert.ok(Number(getKv(db, `douyin.readAt.${KEY}`, 0)) > 0, '要记轮转时间');
 		assert.equal(getKv(db, KEY, null)?.convId, undefined, '可疑的会话 ID 要从游标上摘掉');
 		assert.equal(logs.filter((l) => l.includes('归属对不上')).length, 1, '要留一条告警');
+	} finally { db.close(); }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// ⑫ 污染游标 + 没有独立映射 ⇒ 必须能恢复（不许永久失联）
+// ────────────────────────────────────────────────────────────────────────────
+
+test('⑫a 污染游标 + 没有独立映射：连跑 6 轮，入库行数必须一路涨（旧实现恒 0 ⇒ 永久失联）', async () => {
+	let round = 0;
+	const { db, ch, logs } = world({
+		read: async () => {
+			round += 1;
+			// 第 1 轮：游标钉着**别人**的会话（污染）⇒ 驱动按钉着的会话读
+			// 第 2 轮起：可疑的会话 ID 已被摘掉 ⇒ 驱动按名字重新解析 ⇒ 读到「真正的人 A」
+			const polluted = round === 1;
+			const convId = polluted ? OTHER_CONV : CONV;
+			return {
+				ok: true, via: 'dom', convId,
+				messages: [dm({ convId, senderId: polluted ? OTHER : PEER, seq: String(round), text: `第${round}条` })],
+			};
+		},
+		// 页面此刻打开的会话：标题写着 NAME，会话 ID 是「真正的人 A」那个
+		fresh: async () => ({ convId: CONV, name: NAME }),
+	});
+	try {
+		// 游标：钉着**别人**的会话 + 别人的身份（污染）
+		seedCursor(db, { convId: OTHER_CONV, identity: `douyin:${OTHER}` });
+		// **不**写 person 行 ⇒ 独立映射里没有这个会话（生产常态：真机库几乎没有独立映射）
+
+		await readOnce(ch, db);
+		assert.equal(inboxCount(db), 0, '第 1 轮：要写的会话跟当前打开的不是一个 ⇒ 不入库');
+		assert.equal(warnCount(logs), 1, '第 1 轮要有一条告警');
+		const afterFirst = getKv(db, KEY, null);
+		assert.equal(afterFirst?.convId, undefined, '可疑的会话 ID 已从游标上摘掉');
+		assert.equal(afterFirst?.identity, `douyin:${OTHER}`, '身份保留（复审确认的契约：摘掉就退化成「第一次接触」）');
+
+		// 第 2~6 轮：每轮一条新消息 ⇒ 行数必须一路涨（旧实现：恒 0 ⇒ 消息永远进不来）
+		for (let i = 2; i <= 6; i++) {
+			await readOnce(ch, db);
+			assert.equal(inboxCount(db), i - 1, `第 ${i} 轮：消息必须能进来（累计 ${i - 1} 行）`);
+		}
+		const healed = getKv(db, KEY, null);
+		assert.equal(healed?.convId, CONV, '游标要重新钉到真正的会话（收敛路径生效）');
+		assert.equal(healed?.identity, `douyin:${PEER}`, '身份也要修正成真正的那个人');
+	} finally { db.close(); }
+});
+
+test('⑫b 名字对不上 ⇒ 仍然丢弃 + 告警（这道闸不许被放松）', async () => {
+	const { db, ch, logs } = world({
+		// 驱动读到的是「别人」的会话，页面当前打开的也是「别人」，但我们要写的是「某人」
+		read: async () => ({ ok: true, via: 'dom', convId: OTHER_CONV, messages: [dm({ convId: OTHER_CONV, senderId: OTHER })] }),
+		fresh: async () => ({ convId: OTHER_CONV, name: '别人' }),
+	});
+	try {
+		seedCursor(db, { convId: OTHER_CONV, identity: `douyin:${OTHER}` });
+		await readOnce(ch, db);
+
+		assert.equal(inboxCount(db), 0, '标题对不上 ⇒ 当前打开的不是要写的那个会话 ⇒ 不许入库');
+		assert.equal(warnCount(logs), 1, '要留一条告警');
 	} finally { db.close(); }
 });

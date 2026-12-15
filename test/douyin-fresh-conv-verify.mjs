@@ -568,3 +568,37 @@ test('⑫b 名字对不上 ⇒ 仍然丢弃 + 告警（这道闸不许被放松�
 		assert.equal(warnCount(logs), 1, '要留一条告警');
 	} finally { db.close(); }
 });
+
+test('⑫c 抖音默认「用户+数字」或编号小号不得靠剥末尾数字被误判同名', async () => {
+	let currentFresh = { convId: OTHER_CONV, name: '用户8123456789' };
+	const { db, ch } = world({ fresh: async () => currentFresh });
+	try {
+		const r1 = await verifyFreshConv(ch, { name: '用户3944399403', via: 'dom', convId: OTHER_CONV, selfIds: [SELF], established: true, pinnedUid: PEER });
+		assert.equal(r1.ok, false);
+		assert.equal(r1.code, 'dom-name-mismatch');
+
+		currentFresh = { convId: OTHER_CONV, name: '小号2' };
+		const r2 = await verifyFreshConv(ch, { name: '小号1', via: 'dom', convId: OTHER_CONV, selfIds: [SELF], established: true, pinnedUid: PEER });
+		assert.equal(r2.ok, false);
+		assert.equal(r2.code, 'dom-name-mismatch');
+
+		currentFresh = { convId: OTHER_CONV, name: '用户123' };
+		const r3 = await verifyFreshConv(ch, { name: '用户', via: 'dom', convId: OTHER_CONV, selfIds: [SELF], established: true, pinnedUid: PEER });
+		assert.equal(r3.ok, false);
+		assert.equal(r3.code, 'dom-name-mismatch');
+	} finally { db.close(); }
+});
+
+test('⑫d 列表解析剥掉 1~3 位未读尾数时仍视为同一会话', async () => {
+	let currentFresh = { convId: CONV, name: '用户3944399403' };
+	const { db, ch } = world({ fresh: async () => currentFresh });
+	try {
+		const r1 = await verifyFreshConv(ch, { name: '用户394439940', via: 'dom', convId: CONV, selfIds: [SELF], established: true });
+		assert.equal(r1.ok, true);
+		assert.equal(r1.targetSource, 'dom-name');
+
+		const r2 = await verifyFreshConv(ch, { name: '用户3944399', via: 'dom', convId: CONV, selfIds: [SELF], established: true });
+		assert.equal(r2.ok, true);
+		assert.equal(r2.targetSource, 'dom-name');
+	} finally { db.close(); }
+});

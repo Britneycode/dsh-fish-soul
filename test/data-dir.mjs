@@ -361,3 +361,54 @@ test('⑨ 没配 dataDir 时不缓存绝对路径（换 DSH_HOME 必须跟着走
 		console.log('✓ ⑪ 回默认失败 → 回退');
 	});
 }
+
+// ⑫ 防误删与 Windows 大小写嵌套拦截
+{
+	test('⑫a 目标路径是已有普通文件 → 拒绝迁移且文件完好保留', async () => {
+		const { home, old } = seedHome('dd-file-');
+		const existingFile = join(home, 'keep-me.txt');
+		writeFileSync(existingFile, 'precious');
+		setDataDir(existingFile);
+
+		await assert.rejects(() => ensureDataDir({ log: () => {} }), /不是目录/);
+		assert.equal(readFileSync(existingFile, 'utf8'), 'precious', '⑫a 已有文件绝对不能被删除');
+		assert.equal(resolve(fishSoulDir()), resolve(old), '⑫a 回退到旧目录');
+	});
+
+	test('⑫b 目标目录只含点文件（.env / .git）→ 拒绝迁移且隐藏文件完好保留', async () => {
+		const { home, old } = seedHome('dd-dot-');
+		const dotOnly = join(home, 'dot-only');
+		mkdirSync(join(dotOnly, '.git'), { recursive: true });
+		writeFileSync(join(dotOnly, '.env'), 'SECRET=1');
+		writeFileSync(join(dotOnly, '.git', 'HEAD'), 'ref: refs/heads/main');
+		setDataDir(dotOnly);
+
+		await assert.rejects(() => ensureDataDir({ log: () => {} }), /隐藏文件/);
+		assert.equal(readFileSync(join(dotOnly, '.env'), 'utf8'), 'SECRET=1', '⑫b .env 绝对不能被删除');
+		assert.equal(readFileSync(join(dotOnly, '.git', 'HEAD'), 'utf8'), 'ref: refs/heads/main', '⑫b .git 绝对不能被删除');
+		assert.equal(resolve(fishSoulDir()), resolve(old), '⑫b 回退到旧目录');
+	});
+
+	test('⑫c 目标是真实空目录 → 正常搬过去', async () => {
+		const { home } = seedHome('dd-empty-');
+		const emptyDir = join(home, 'empty-target');
+		mkdirSync(emptyDir, { recursive: true });
+		setDataDir(emptyDir);
+
+		const r = await ensureDataDir({ log: () => {} });
+		assert.equal(r.moved, true);
+		assert.equal(readFileSync(join(emptyDir, 'soul.db'), 'utf8').length, 1234);
+	});
+
+	if (process.platform === 'win32') {
+		test('⑫d Windows 下驱动器盘符大小写不同时仍能拦住嵌套目录', () => {
+			const cur = resolve(tmpHome('dd-case-'));
+			const flipped = /^[A-Za-z]:/.test(cur)
+				? (cur[0] === cur[0].toLowerCase() ? cur[0].toUpperCase() : cur[0].toLowerCase()) + cur.slice(1)
+				: cur;
+			assert.equal(checkDataDir(flipped, cur), '', '⑫d 同目录仅盘符大小写不同应放行');
+			assert.notEqual(checkDataDir(`${flipped}${sep}inner`, cur), '', '⑫d 盘符大小写不同的子目录必须被拦');
+			assert.notEqual(checkDataDir(resolve(flipped, '..'), cur), '', '⑫d 盘符大小写不同的父目录必须被拦');
+		});
+	}
+}

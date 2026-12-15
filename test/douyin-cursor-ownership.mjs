@@ -34,7 +34,7 @@ const dm = (over = {}) => ({
 const inboxCount = (db, name) =>
   db.prepare('SELECT COUNT(*) n FROM douyin_inbox WHERE channel_id=?').get(`douyin:${name}`).n;
 
-test('① 消息的发送者不属于这个单聊会话：不写游标、不入库、按读失败记账', async () => {
+test('① 这批消息的发送者全都不属于这个单聊会话：不写游标、不入库、按读失败记账', async () => {
   const { db, ch, logs } = world({ read: async () => ({ ok: true, convId: PRIVATE_CONV, messages: [
     dm({ senderId: THIRD, text: '这不是这个会话的人' }),
   ] }) });
@@ -208,4 +208,21 @@ test('证据不足的告警：同一会话只喊一次（不刷屏）', () => {
   noteEvidenceMissing(ctx, 'douyin.conv.x', '某人');
   assert.equal(logs.length, 1, '10 分钟内不重复告警');
   assert.ok(logs[0].includes('没有发送者 ID'));
+});
+
+test('① 混合（一部分发送者越界）：不整批拒 —— 越界那条由既有纵深闸丢掉，其余照收', async () => {
+  const { db, ch } = world({ read: async () => ({ ok: true, convId: PRIVATE_CONV, messages: [
+    dm({ seq: '1', text: '对方的话' }),
+    dm({ seq: '2', text: '第三方的消息', senderId: THIRD }),
+  ] }) });
+  try {
+    await ch.readConversation({ c: {}, name: '某人', key: KEY, st: null, sig: 'sig', unread: true, liveNames: new Set(['某人']) });
+
+    const texts = db.prepare("SELECT payload FROM douyin_inbox WHERE channel_id='douyin:某人' ORDER BY id").all()
+      .map((r) => JSON.parse(r.payload).text);
+    assert.ok(texts.includes('对方的话'), '一条野消息不该把整个会话堵住');
+    assert.equal(texts.includes('第三方的消息'), false, '越界那条照旧被既有纵深闸丢掉');
+    assert.equal(ch.readFailCount(KEY), 0, '不整批拒 ⇒ 不按读失败记账');
+    assert.ok(getKv(db, KEY, null), '游标照常写');
+  } finally { db.close(); }
 });

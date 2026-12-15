@@ -15,7 +15,7 @@ import { tmpHome } from './_tmp.mjs';
 process.env.DSH_HOME = tmpHome('fish-unanswered-idem-');
 const { openDatabase } = await import('../lib/db.js');
 const { rememberUnanswered, unansweredKeyOf, unansweredDayOf, realDayOf } = await import('../lib/soul-memory.js');
-const { messageIdFor } = await import('../lib/channels/douyin-pure.js');
+const { messageIdFor, normalizeDouyinMessage } = await import('../lib/channels/douyin-pure.js');
 
 const db = openDatabase();
 const worker = { enqueueRealtime() {} };
@@ -39,7 +39,7 @@ test('① 同一条源消息重放 10 次，只落一行', () => {
   const m = msg({ messageId: 'aaaa111122223333-2026-12-13-0' });
   for (let i = 0; i < 10; i++) call(m);
   assert.equal(rows().length, 1, '同一 messageId 重放 10 次应只有 1 行');
-  assert.equal(rows()[0].source_message_id, 'douyin:100001:0:1:900:100001:aaaa111122223333-2026-12-13-0', '应记住带数字 uid 与会话标识的源消息键');
+  assert.equal(rows()[0].source_message_id, 'douyin:100001:p:0:1:900:100001:aaaa111122223333-2026-12-13-0', '应记住带数字 uid、会话类型与会话标识的源消息键');
 });
 
 test('② 对方改昵称（channel_id 变了）后，同一条消息仍不重复落行', () => {
@@ -107,18 +107,23 @@ test('⑤ 拿不到 messageId 时退回正文判重（兜底路径不回归）',
 
 test('⑥ 幂等键按通道分形状', () => {
   // 抖音：uid（指纹不含发送者）+ 会话标识（指纹也不含会话）两段都要
-  const dy = (over = {}) => ({ channel: 'douyin', channelId: 'douyin:甲', userId: 'douyin:100001', convId: '0:1:900:100001', messageId: 'x1', ...over });
-  assert.equal(unansweredKeyOf(dy(), DAY), 'douyin:100001:0:1:900:100001:x1');
+  const dy = (over = {}) => ({ channel: 'douyin', chatType: 'private', channelId: 'douyin:甲', userId: 'douyin:100001', convId: '0:1:900:100001', messageId: 'x1', ...over });
+  assert.equal(unansweredKeyOf(dy(), DAY), 'douyin:100001:p:0:1:900:100001:x1');
   // 改名（channel_id 变）不改会话标识 ⇒ 键不变
-  assert.equal(unansweredKeyOf(dy({ channelId: 'douyin:新昵称' }), DAY), 'douyin:100001:0:1:900:100001:x1');
+  assert.equal(unansweredKeyOf(dy({ channelId: 'douyin:新昵称' }), DAY), 'douyin:100001:p:0:1:900:100001:x1');
   // 不同的人（uid 不同）⇒ 键不同
   assert.notEqual(unansweredKeyOf(dy({ userId: 'douyin:200002' }), DAY), unansweredKeyOf(dy(), DAY));
   // 同一个人不同会话（群 vs 私聊）⇒ 键不同
   assert.notEqual(unansweredKeyOf(dy({ convId: '0:1:900:100001' }), DAY), unansweredKeyOf(dy({ convId: 'group-777' }), DAY));
+  // **会话类型**也要进键：同一个人、同一 convId、群 vs 私聊 ⇒ 键必须不同
+  assert.notEqual(unansweredKeyOf(dy({ chatType: 'group' }), DAY), unansweredKeyOf(dy({ chatType: 'private' }), DAY));
   // convId 拿不到才回退 channelId（昵称形态）
-  assert.equal(unansweredKeyOf(dy({ convId: '' }), DAY), 'douyin:100001:douyin:甲:x1');
+  assert.equal(unansweredKeyOf(dy({ convId: '' }), DAY), 'douyin:100001:p:douyin:甲:x1');
   // uid 拿不到数字 ⇒ 没有键（不猜身份）
   assert.equal(unansweredKeyOf(dy({ userId: '昵称' }), DAY), '');
+  // 会话类型认不出 ⇒ 也不生成键（宁可走兜底，也不要拿可能跨会话撞车的键去短路）
+  assert.equal(unansweredKeyOf(dy({ chatType: '' }), DAY), '');
+  assert.equal(unansweredKeyOf(dy({ chatType: undefined }), DAY), '');
   // QQ：消息号跨天复用 ⇒ 键里必须带真实日期，否则第二天同号消息会被当成已记过而漏记
   assert.equal(unansweredKeyOf({ channel: 'qq', channelId: 'private:1', messageId: '-100' }, '2026-12-14'), 'qq:private:1:-100:2026-12-14');
   assert.notEqual(
@@ -200,25 +205,36 @@ test('⑬ 抖音缺数字 uid 时不写全局键，正文兜底仍工作，空 i
   assert.equal(db.prepare("SELECT source_message_id FROM memory WHERE channel_id = 'douyin:丁'").get().source_message_id, null);
 });
 
-test('⑭ 同一个人：抖音群与抖音私聊说同一句话 ⇒ 落 2 行（键必须有会话维度）', () => {
+test('⑭ 同一个人、同一 convId、群与私聊说同一句话 ⇒ 落 2 行（键要有会话类型维度）', () => {
   const before = total();
-  // 真 messageIdFor：群与私聊是**两个会话**，各自的 seq 从 1 数 ⇒ 同句同 id
+  // 🔴 用**真 normalizeDouyinMessage** 造生产形状消息（复审教训：手搓 msg 对象没有
+  //    chatType 差异，靠 channel_id 区分 ⇒ 撤掉会话维度时兜底仍能分开 ⇒ 假绿）。
+  //    这里造的是最坏形态：群的游标挂着**单聊形状的 convId**（真机见过，convId 被污染），
+  //    接口路 messageId 都是 s1（群与私聊各自从 1 数）⇒ 两条只差 chatType。
   const raw = { text: '群私同句', fromMe: false };
-  const groupId = messageIdFor(raw, { occ: 0, fallbackTime: 0 }).messageId;
-  const dmId = messageIdFor(raw, { occ: 0, fallbackTime: 0 }).messageId;
-  assert.equal(groupId, dmId, '复核：同一个人两个会话说同句会撞同一个 messageId');
-  const inGroup = {
-    channel: 'douyin', chatType: 'group', channelId: 'douyin-group:测试群', convId: 'group-777',
-    userId: 'douyin:100001', messageId: groupId, text: '群私同句',
-  };
-  const inDm = {
-    channel: 'douyin', chatType: 'private', channelId: 'douyin:甲', convId: '0:1:900:100001',
-    userId: 'douyin:100001', messageId: dmId, text: '群私同句',
-  };
-  call(inGroup, { where: '抖音群「测试群」里', ownerId: 'user:a' });
-  call(inDm, { where: '抖音私信里', ownerId: 'user:a' });
-  assert.equal(total(), before + 2, '同一个人两个会话说同一句话要记两行（键缺会话维度就会吞掉第二条）');
-  assert.equal(unansweredKeyOf(inGroup, DAY) !== unansweredKeyOf(inDm, DAY), true, '两个会话的键必须不同');
+  const groupMsg = normalizeDouyinMessage(
+    { ...raw, senderId: '100001', senderName: '群里的他' },
+    { name: '测试群', timeMs: 1_700_000_000_000, messageId: 's1', group: true, convId: '0:1:900:100001' },
+  );
+  const dmMsg = normalizeDouyinMessage(
+    { ...raw },
+    { name: '甲', timeMs: 1_700_000_000_000, messageId: 's1', identity: 'douyin:100001', convId: '0:1:900:100001' },
+  );
+  assert.ok(groupMsg && dmMsg, '两条生产形状消息都要造得出来');
+  assert.equal(groupMsg.chatType, 'group');
+  assert.equal(dmMsg.chatType, 'private');
+  assert.equal(groupMsg.messageId, dmMsg.messageId, '复核：群与私聊的第一条 messageId 相同');
+  assert.equal(groupMsg.convId, dmMsg.convId, '复核：污染形态下 convId 也相同');
+  assert.equal(groupMsg.userId, dmMsg.userId, '复核：同一个人');
+  call(groupMsg, { where: '抖音群「测试群」里', ownerId: 'user:a' });
+  call(dmMsg, { where: '抖音私信里', ownerId: 'user:a' });
+  assert.equal(total(), before + 2, '群与私聊各记一行（键缺会话类型维度就会吞掉第二条）');
+});
+
+test('⑯ unansweredDayOf 缺 nowMs 不抛（export 出去的函数不能一调用就炸）', () => {
+  assert.doesNotThrow(() => unansweredDayOf({}, undefined));
+  assert.doesNotThrow(() => unansweredDayOf({}, NaN));
+  assert.equal(unansweredDayOf({ timeMs: Date.UTC(2026, 11, 13, 15, 30) }, undefined), '2026-12-13', '有源消息时刻时不受影响');
 });
 
 test('⑮ 两个不同的人共用同一个 uid ⇒ 各留一行（键查询必须按 owner 限定）', () => {

@@ -16,6 +16,10 @@ async function call(path = '/retrieval/state') {
 
 assert.equal(route.kind, 'prefix');
 assert.equal(route.path, '/api/plugins/fish-soul');
+assert.equal(typeof route.auth, 'function');
+assert.equal(route.auth({ method: 'GET', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/context') }), 'anonymous');
+assert.equal(route.auth({ method: 'POST', url: new URL('http://127.0.0.1/api/plugins/fish-soul/life/interaction') }), 'anonymous');
+assert.equal(route.auth({ method: 'GET', url: new URL('http://127.0.0.1/api/plugins/fish-soul/retrieval/state') }), 'required');
 assert.ok(logs.some(([, m]) => m.includes('启动闸门已挂')));
 
 gate.setTotal(3);

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { DouyinChannel } from '../lib/channels/douyin.js';
+import { noteUnattributed } from '../lib/channels/douyin-cursor-ownership.js';
 import { setKv, getKv } from '../lib/db.js';
 
 const SELF = '900000000000000001';
@@ -86,4 +87,19 @@ test('④ 去重是「按会话」而不是全局：两个会话各记各的一�
 
 		assert.equal(unattr(logs).length, 2, '不同会话不该互相吃掉告警');
 	} finally { db.close(); }
+});
+
+test('⑤ 模块口径：noteUnattributed 同一会话 10 分钟只喊一次，不同会话各喊一次', () => {
+	const logs = [];
+	const ctx = { log: (_l, m) => logs.push(String(m)) };
+
+	noteUnattributed(ctx, 'k1', '某人', '拿不到会话 ID');
+	noteUnattributed(ctx, 'k1', '某人', '拿不到会话 ID');
+	assert.equal(logs.length, 1, '同一会话 10 分钟内只喊一次');
+	assert.ok(/无法确定归属/.test(logs[0]), '文案要写明「无法确定归属」');
+
+	noteUnattributed(ctx, 'k2', '别人', '拿不到会话 ID');
+	assert.equal(logs.length, 2, '不同会话各喊各的');
+
+	assert.doesNotThrow(() => noteUnattributed(null, 'k3', '某人', '拿不到会话 ID'), '没有 ctx 也不能抛');
 });

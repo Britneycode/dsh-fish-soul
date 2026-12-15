@@ -7,8 +7,8 @@ import { setKv, getKv } from '../lib/db.js';
 import { resolveConversationList } from '../lib/channels/douyin-fastpath.js';
 import {
   senderOwnershipVerdict, convIdOwnershipVerdict, occupantsOf, readCursorRows, ownershipGate,
-  enforceCursorOwnership, noteEvidenceMissing, releaseConvId, deleteCursorRow, mergeWindows,
-  noteOwnershipBlocked,
+  guardCursorWrite, recordCursor, releaseConvId, deleteCursorRow, mergeWindows,
+  noteOwnershipBlocked, noteEvidenceMissing,
 } from '../lib/channels/douyin-cursor-ownership.js';
 
 const SELF = '900000000000000001';
@@ -17,13 +17,13 @@ const THIRD = '900000000000000003';
 const PRIVATE_CONV = `0:1:${SELF}:${PEER}`;
 const KEY = 'douyin.conv.candidate';
 
-function world({ read } = {}) {
+function world({ read, driver } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const logs = [];
   const ch = new DouyinChannel({
     db, host: {}, getConfig: () => ({ groups: [] }), log: (_l, m) => logs.push(String(m)),
-    driver: { read: read ?? (async () => ({ ok: true, convId: PRIVATE_CONV, messages: [] })) },
+    driver: driver ?? { read: read ?? (async () => ({ ok: true, convId: PRIVATE_CONV, messages: [] })) },
     onMessage: async () => ({ queued: true }),
   });
   setKv(db, 'douyin.selfUid', SELF);
@@ -101,7 +101,7 @@ test('② 同一个 convId 被另一个「还活着」的昵称占用：拦下�
     setKv(db, 'douyin.conv.other', { name: '别人', sig: 's', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: [], readAt: 1 });
     await ch.readConversation({
       c: {}, name: '某人', key: KEY, st: null, sig: 'sig', unread: true,
-      independentNames: new Set(['某人', '别人']), independentComplete: true,
+      independentNames: new Set(['某人', '别人']),
     });
 
     assert.equal(getKv(db, KEY, null), null, '不能写游标');
@@ -124,7 +124,7 @@ test('② 快路径（没有独立名单）：同一个 convId 被另一个昵�
     setKv(db, 'douyin.conv.other', { name: '别人', sig: 's', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: [], readAt: 1 });
     await ch.readConversation({
       c: {}, name: '某人', key: KEY, st: null, sig: 'sig', unread: true,
-      independentNames: null, independentComplete: false,
+      independentNames: null,
     });
 
     assert.equal(getKv(db, KEY, null), null, '拿不到独立证据 ⇒ 按污染处理，不能放行');
@@ -134,27 +134,15 @@ test('② 快路径（没有独立名单）：同一个 convId 被另一个昵�
   } finally { db.close(); }
 });
 
-test('② 独立名单被截断（说不好名字是不是还在）：按污染处理，拦下', async () => {
-  const { db, ch } = world({ read: async () => ({ ok: true, convId: PRIVATE_CONV, messages: [dm()] }) });
-  try {
-    setKv(db, 'douyin.conv.other', { name: '别人', sig: 's', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: [], readAt: 1 });
-    await ch.readConversation({
-      c: {}, name: '某人', key: KEY, st: null, sig: 'sig', unread: true,
-      independentNames: new Set(['某人']), independentComplete: false,
-    });
-
-    assert.equal(getKv(db, KEY, null), null, '名单不完整 ⇒ 「不在名单里」证明不了「已经不在」');
-    assert.equal(inboxCount(db, '某人'), 0);
-  } finally { db.close(); }
-});
-
-test('② 独立名单完整、且占用者的名字已经不在了 = 对方改了昵称：放行，并迁移游标（不留孤儿行）', async () => {
+test('② 独立名单里没有占用者的名字 = 对方改了昵称：放行，并迁移游标（不留孤儿行）', async () => {
+  // ⚠️ 这份名单只覆盖页面当前渲染出来的会话（dmList 不滚动加载）⇒
+  //    一个没渲染出来的老会话也会被判成「改名」⇒ 它的游标行被删掉 ⇒ 下一轮按名字重捕。
   const { db, ch } = world({ read: async () => ({ ok: true, convId: PRIVATE_CONV, messages: [dm()] }) });
   try {
     setKv(db, 'douyin.conv.old', { name: '旧名字', sig: 's', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: ['旧窗口'], readAt: 1 });
     await ch.readConversation({
       c: {}, name: '新名字', key: KEY, st: null, sig: 'sig', unread: true,
-      independentNames: new Set(['新名字']), independentComplete: true,
+      independentNames: new Set(['新名字']),
     });
 
     const cursor = getKv(db, KEY, null);
@@ -172,7 +160,7 @@ test('② 占用者挂在另一个身份下（同一个 convId 属于两个人�
     setKv(db, 'douyin.conv.other', { name: '别人', sig: 's', convId: PRIVATE_CONV, identity: `douyin:${THIRD}`, window: [], readAt: 1 });
     await ch.readConversation({
       c: {}, name: '某人', key: KEY, st: null, sig: 'sig', unread: true,
-      independentNames: new Set(['某人']), independentComplete: true,
+      independentNames: new Set(['某人']),
     });
 
     assert.equal(getKv(db, KEY, null), null, '身份对不上必须拦');
@@ -186,7 +174,7 @@ test('② 群游标占着这个单聊 convId：拦', async () => {
     setKv(db, 'douyin.conv.other', { name: '某个群', sig: 's', convId: PRIVATE_CONV, identity: `group:${PRIVATE_CONV}`, window: [], readAt: 1 });
     await ch.readConversation({
       c: {}, name: '某人', key: KEY, st: null, sig: 'sig', unread: true,
-      independentNames: new Set(['某人', '某个群']), independentComplete: true,
+      independentNames: new Set(['某人', '某个群']),
     });
 
     assert.equal(getKv(db, KEY, null), null, '群游标占着的单聊 convId 不能被私聊认领');
@@ -199,7 +187,7 @@ test('② 占用者没有身份（旧格式游标）但名字还活着：拦（�
     setKv(db, 'douyin.conv.other', { name: '别人', sig: 's', convId: PRIVATE_CONV, window: [], readAt: 1 });
     await ch.readConversation({
       c: {}, name: '某人', key: KEY, st: null, sig: 'sig', unread: true,
-      independentNames: new Set(['某人', '别人']), independentComplete: true,
+      independentNames: new Set(['某人', '别人']),
     });
 
     assert.equal(getKv(db, KEY, null), null, '不能写游标');
@@ -218,6 +206,48 @@ test('回归：正常单聊（没人占着这个 convId）照旧写游标、认�
     assert.equal(cursor.name, '某人');
     assert.equal(inboxCount(db, '某人'), 1, '消息要入库');
     assert.equal(ch.readFailCount(KEY), 0, '不该记读失败');
+  } finally { db.close(); }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// 接线：独立名单真的从轮询层传到读会话那一步
+// ────────────────────────────────────────────────────────────────────────────
+
+test('接线：轮询路真的把「独立名单」带到了读会话那一步（对方改名 ⇒ 放行 + 迁移旧行）', async () => {
+  // 这一组守的是 **接线**：pollInner → todo → readConversation 的参数传递。
+  // 撤掉 todo.push 里那处 independentNames 传递 ⇒ 这里必须红（下游拿不到名单 ⇒ 判成污染）。
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const logs = [];
+  const ch = new DouyinChannel({
+    db,
+    host: { running: true, loggedIn: true, exclusive: async (_l, fn) => await fn() },
+    getConfig: () => ({ enabled: true }),
+    log: (_l, m) => logs.push(String(m)),
+    onMessage: async () => ({ queued: true }),
+    driver: {
+      checkLogin: async () => true,
+      // 页面会话列表里只有「新名字」——「旧名字」已经不在了（对方改了昵称）
+      list: async () => ({ ok: true, conversations: [{ name: '新名字', unread: 1, time: '', preview: 'x' }], total: 1 }),
+      read: async () => ({ ok: true, convId: PRIVATE_CONV, messages: [dm()] }),
+    },
+  });
+  try {
+    setKv(db, 'douyin.selfUid', SELF);
+    setKv(db, 'douyin.bootstrapped', true);
+    setKv(db, 'douyin.conv.old', { name: '旧名字', sig: 's', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: ['旧窗口'], readAt: 1 });
+    ch.lastCanaryAt = Date.now();
+
+    await ch.pollInner().catch(() => {});
+
+    // 独立名单到了 readConversation ⇒ 旧名字不在名单里 ⇒ 判成「对方改名」⇒ 放行 + 迁移
+    assert.equal(getKv(db, 'douyin.conv.old', null), null, '旧名字那一行要被删掉（改名 ⇒ 迁移，不留孤儿行）');
+    const cursor = getKv(db, cursorKey('新名字'), null);
+    assert.ok(cursor, '新名字的游标要写上（独立名单真的到了下游）');
+    assert.equal(cursor.convId, PRIVATE_CONV);
+    assert.ok(cursor.window.includes('旧窗口'), '旧行的窗口要并进新游标');
+    assert.equal(inboxCount(db, '新名字'), 1, '消息要入库');
+    assert.equal(logs.some((l) => l.includes('归属对不上')), false, '不该被拦（独立名单到了就不该拦）');
   } finally { db.close(); }
 });
 
@@ -281,7 +311,6 @@ test('快路径：会话名是从游标反查的 ⇒ 不能当独立名单（ind
     assert.equal(list.via, 'http');
     assert.ok(list.conversations.some((c) => c.name === '游标里的名字'), '快路径确实是从游标反查名字');
     assert.equal(list.independentNames, null, '反查来的名字是自证的，不能当独立证据');
-    assert.equal(list.independentComplete, false);
   } finally { db.close(); }
 });
 
@@ -308,7 +337,6 @@ test('快路径 + 补扫页面列表：独立名单只收页面（驱动）来�
     assert.ok(list.independentNames instanceof Set, '有独立名单');
     assert.ok(list.independentNames.has('页面里的名字'), '页面来的名字算证据');
     assert.equal(list.independentNames.has('游标里的名字'), false, '游标反查来的名字不算证据');
-    assert.equal(list.independentComplete, true, '名单没被截断 ⇒ 完整');
   } finally { db.close(); }
 });
 
@@ -330,7 +358,7 @@ test('纯函数：发送者判定 / 占用者判定 / 游标行读取 / 一站�
   assert.equal(convIdOwnershipVerdict({ convId: PRIVATE_CONV, identity: `douyin:${PEER}`, name: '某人', occupants: same, independentNames: new Set(['某人', '别人']) }).ok, false);
   const renamed = convIdOwnershipVerdict({
     convId: PRIVATE_CONV, identity: `douyin:${PEER}`, name: '某人', occupants: same,
-    independentNames: new Set(['某人']), independentComplete: true,
+    independentNames: new Set(['某人']),
   });
   assert.equal(renamed.ok, true);
   assert.deepEqual(renamed.renames, [{ key: 'k', name: '别人' }]);
@@ -352,7 +380,7 @@ test('纯函数：发送者判定 / 占用者判定 / 游标行读取 / 一站�
 
   const gate = ownershipGate({
     rows, key: 'douyin.conv.b', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, name: '某人',
-    messages: [dm({ senderId: '' })], independentNames: new Set(['某人']), independentComplete: true,
+    messages: [dm({ senderId: '' })], independentNames: new Set(['某人']),
   });
   assert.equal(gate.ok, true);
   assert.equal(gate.reason, 'no-sender-evidence');
@@ -360,29 +388,45 @@ test('纯函数：发送者判定 / 占用者判定 / 游标行读取 / 一站�
   db.close();
 });
 
-test('接线用的带副作用版：不通过只给原因（不动任何行）；通过时给出「要迁的旧行」', () => {
+test('带副作用版：被拦时只处理自己那摊（不动别人的行）；放行时给出「要迁的旧行」+ 合并后的窗口', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   setKv(db, 'douyin.conv.old', { name: '旧名字', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: ['w1'] });
   const logs = [];
   const ctx = { db, log: (_l, m) => logs.push(String(m)) };
 
-  const bad = enforceCursorOwnership(ctx, {
+  const bad = guardCursorWrite(ctx, {
     key: 'douyin.conv.new', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, name: '新名字',
-    messages: [dm({ senderId: THIRD })], independentNames: new Set(['新名字']), independentComplete: true,
+    messages: [dm({ senderId: THIRD })], independentNames: new Set(['新名字']),
   });
   assert.equal(bad.ok, false);
-  assert.equal(bad.kind, 'sender');
+  assert.equal(bad.kind, undefined, 'kind 只在闸门内部用');
   assert.equal(getKv(db, 'douyin.conv.new', null), null, '不通过时不能写游标');
   assert.equal(getKv(db, 'douyin.conv.old', null).name, '旧名字', '不通过时不许动别人的行');
 
-  const good = enforceCursorOwnership(ctx, {
+  // 上一次被拦时已经把可疑的会话 ID 从所有游标上摘掉了 ⇒ 这里要重新摆一个占用者
+  setKv(db, 'douyin.conv.old', { name: '旧名字', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, window: ['w1'] });
+  const good = guardCursorWrite(ctx, {
     key: 'douyin.conv.new', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, name: '新名字',
-    messages: [dm({ senderId: '' })], independentNames: new Set(['新名字']), independentComplete: true,
+    messages: [dm({ senderId: '' })], independentNames: new Set(['新名字']),
+    window: ['new1'], keep: 3,
   });
   assert.equal(good.ok, true);
   assert.equal(good.renames.length, 1, '改名要给上游一个「要迁的旧行」');
   assert.deepEqual(good.renames[0].window, ['w1'], '旧行的窗口要带出来（迁移时并进新游标）');
+  assert.deepEqual(good.window, ['w1', 'new1'], '窗口合并：旧的在前、新的在后');
+  db.close();
+});
+
+test('写游标 + 删改名旧行：旧行在新游标写成功之后才删', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  setKv(db, 'douyin.conv.old', { name: '旧名字' });
+  const calls = [];
+  const ctx = { db, inbox: { record: (...a) => calls.push(a) } };
+  recordCursor(ctx, { key: 'douyin.conv.new', cursor: { name: '新名字' }, messages: [{ x: 1 }], renames: [{ key: 'douyin.conv.old' }] });
+  assert.equal(calls.length, 1, '游标要先写');
+  assert.equal(getKv(db, 'douyin.conv.old', null), null, '旧行随后删掉（不留孤儿行）');
   db.close();
 });
 

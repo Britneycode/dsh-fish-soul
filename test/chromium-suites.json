@@ -5,6 +5,7 @@
 		"douyin-browser",
 		"douyin-music",
 		"douyin-video-driver",
-		"douyin-wave12-fixes"
+		"douyin-wave12-fixes",
+		"douyin-ax-button"
 	]
 }

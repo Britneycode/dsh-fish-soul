@@ -16,7 +16,11 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { DouyinChannel } from '../lib/channels/douyin.js';
 import { setKv, getKv } from '../lib/db.js';
-import { FRESH_CONV_MAX_PER_ROUND } from '../lib/channels/douyin-fresh-conv.js';
+import {
+	FRESH_CONV_MAX_PER_ROUND, convIdSourceOf, convPeerUid, targetUidFor, freshConvVerdict, verifyFreshConv,
+} from '../lib/channels/douyin-fresh-conv.js';
+import { blockByOwnership } from '../lib/channels/douyin-cursor-ownership.js';
+import { peerUidByName } from '../lib/channels/douyin-fastpath.js';
 
 const SELF = '900000000000000001';
 const PEER = '900000000000000002';
@@ -259,5 +263,94 @@ test('⑦ 群会话：uid 比不了 ⇒ 不复核（不能把群消息全丢掉�
 		assert.equal(calls.fresh, 0, '群会话不重取');
 		assert.equal(warnCount(logs), 0, '群会话不该被判归属不明');
 		assert.equal(db.prepare('SELECT COUNT(*) n FROM douyin_inbox WHERE channel_id=?').get(`douyin-group:${NAME}`).n, 1, '群消息照常入库');
+	} finally { db.close(); }
+});
+
+
+// ────────────────────────────────────────────────────────────────────────────
+// ⑧ 判据本身（纯函数直调）：每条判据都要有自己的牙齿
+// ────────────────────────────────────────────────────────────────────────────
+
+test('⑧ 来源分类：接口路（自带会话 ID）豁免，其余三条路都要复核', () => {
+	assert.equal(convIdSourceOf('api'), 'fresh');
+	assert.equal(convIdSourceOf('api+dom'), 'fresh');
+	assert.equal(convIdSourceOf('cache'), 'weak', '接口缓存回的是游标钉的旧值 ⇒ 要复核');
+	assert.equal(convIdSourceOf('cache+dom'), 'weak');
+	assert.equal(convIdSourceOf('dom'), 'weak', 'DOM 路原样返回 expectConvId ⇒ 要复核');
+	assert.equal(convIdSourceOf('http'), 'weak', '快路径来自会话列表快照 ⇒ 要复核');
+	assert.equal(convIdSourceOf(''), 'weak', '认不出来 ⇒ 保守当弱来源');
+});
+
+test('⑧ 会话标识里解对端 uid：单聊能解出，群会话解不出', () => {
+	assert.equal(convPeerUid(CONV, [SELF]), PEER);
+	assert.equal(convPeerUid(`0:1:${PEER}:${SELF}`, [SELF]), PEER, '两侧顺序反了也要认得出');
+	assert.equal(convPeerUid('7512345678901234567', [SELF]), '', '群会话没有对端 uid');
+	assert.equal(convPeerUid('', [SELF]), '');
+});
+
+test('⑧ 独立映射：平台侧优先，其次 person 表，都没有就是确定不了', () => {
+	const { db, ch } = world();
+	try {
+		assert.deepEqual(targetUidFor(ch, NAME), { uid: '', source: '' }, '什么都没有 ⇒ 确定不了（不猜）');
+		seedPerson(db);
+		assert.deepEqual(targetUidFor(ch, NAME), { uid: PEER, source: 'person' }, 'person 表能查到');
+		ch._peerUidByName = new Map([[NAME, OTHER]]);
+		assert.deepEqual(targetUidFor(ch, NAME), { uid: OTHER, source: 'platform' }, '平台侧映射优先');
+	} finally { db.close(); }
+});
+
+test('⑧ 判定：uid 对不上 / 取不到 uid / 要写的会话不是目标会话 ⇒ 三种都不放行', () => {
+	assert.equal(freshConvVerdict({ claimUid: PEER, targetUid: PEER, writeUid: PEER }).ok, true);
+	const noTarget = freshConvVerdict({ claimUid: PEER, targetUid: '', writeUid: PEER });
+	assert.equal(noTarget.ok, false);
+	assert.equal(noTarget.code, 'no-target-uid');
+	const mismatch = freshConvVerdict({ claimUid: OTHER, targetUid: PEER, writeUid: PEER });
+	assert.equal(mismatch.ok, false);
+	assert.equal(mismatch.code, 'uid-mismatch');
+	const noClaim = freshConvVerdict({ claimUid: '', targetUid: PEER, writeUid: PEER });
+	assert.equal(noClaim.ok, false);
+	assert.equal(noClaim.code, 'no-claim-uid');
+	const wrongWrite = freshConvVerdict({ claimUid: PEER, targetUid: PEER, writeUid: OTHER });
+	assert.equal(wrongWrite.ok, false);
+	assert.equal(wrongWrite.code, 'write-mismatch');
+});
+
+test('⑧ 平台侧映射：页面会话列表 ⋈ HTTP 会话列表（按最后一条正文对上），撞名不猜', () => {
+	const dom = [{ name: '甲', preview: '你好' }, { name: '乙', preview: '在吗' }];
+	const http = [{ preview: '你好', peerUid: PEER }, { preview: '在吗', peerUid: OTHER }];
+	const map = peerUidByName(dom, http);
+	assert.equal(map.get('甲'), PEER);
+	assert.equal(map.get('乙'), OTHER);
+	// 撞名：两条 HTTP 项的正文一样 ⇒ 不猜
+	assert.equal(peerUidByName([{ name: '丙', preview: '一样' }], [{ preview: '一样', peerUid: PEER }, { preview: '一样', peerUid: OTHER }]).size, 0);
+	// 没有正文可比 ⇒ 不猜
+	assert.equal(peerUidByName([{ name: '丁', preview: '' }], http).size, 0);
+});
+
+test('⑧ verifyFreshConv 直调：接口路跳过，弱来源对不上就不放行', async () => {
+	const { db, ch } = world();
+	try {
+		const fresh = await verifyFreshConv(ch, { name: NAME, via: 'api', convId: CONV, selfIds: [SELF], established: true });
+		assert.equal(fresh.ok, true);
+		assert.equal(fresh.skipped, true, '接口路豁免');
+		const weak = await verifyFreshConv(ch, { name: NAME, via: 'dom', convId: CONV, selfIds: [SELF], established: true });
+		assert.equal(weak.ok, false, '没有独立映射 ⇒ 不放行');
+		assert.equal(weak.code, 'no-target-uid');
+	} finally { db.close(); }
+});
+
+test('⑧ 归属不明的统一记账：清读取意图（不插缺口）、记轮转时间（不进熔断）、留一条告警', () => {
+	const { db, ch, logs } = world();
+	try {
+		seedCursor(db);
+		ch.inbox.beginRead(KEY, `douyin:${NAME}`);
+		blockByOwnership(ch, { key: KEY, name: NAME, reason: '测试原因', convId: CONV, rotation: true });
+
+		assert.equal(db.prepare('SELECT COUNT(*) n FROM douyin_inbox_read_intent WHERE cursor_key=?').get(KEY).n, 0, '读取意图要清掉');
+		assert.equal(db.prepare('SELECT COUNT(*) n FROM douyin_inbox_gap').get().n, 0, '归属不明不是「可能漏收」，不插缺口');
+		assert.equal(ch.readFailCount(KEY), 0, '归属不明不是读失败，不进熔断计数');
+		assert.ok(Number(getKv(db, `douyin.readAt.${KEY}`, 0)) > 0, '要记轮转时间');
+		assert.equal(getKv(db, KEY, null)?.convId, undefined, '可疑的会话 ID 要从游标上摘掉');
+		assert.equal(logs.filter((l) => l.includes('归属对不上')).length, 1, '要留一条告警');
 	} finally { db.close(); }
 });

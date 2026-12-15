@@ -5,6 +5,7 @@ import { DouyinChannel } from '../lib/channels/douyin.js';
 import { setKv, getKv } from '../lib/db.js';
 import {
   senderOwnershipVerdict, convIdOwnershipVerdict, occupantsOf, readCursorRows, ownershipGate,
+  enforceCursorOwnership, noteEvidenceMissing,
 } from '../lib/channels/douyin-cursor-ownership.js';
 
 const SELF = '900000000000000001';
@@ -174,4 +175,37 @@ test('纯函数：发送者判定 / 占用者判定 / 游标行读取 / 一站�
   assert.equal(gate.reason, 'no-sender-evidence');
   assert.equal(gate.renames.length, 1);
   db.close();
+});
+
+test('接线用的带副作用版：不通过只给原因（不动任何行）；通过时把「改名」的旧行更新成新名字', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  setKv(db, 'douyin.conv.old', { name: '旧名字', convId: PRIVATE_CONV, identity: `douyin:${PEER}` });
+  const logs = [];
+  const ctx = { db, log: (_l, m) => logs.push(String(m)) };
+
+  const bad = enforceCursorOwnership(ctx, {
+    key: 'douyin.conv.new', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, name: '新名字',
+    messages: [dm({ senderId: THIRD })], liveNames: new Set(['新名字']),
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(getKv(db, 'douyin.conv.new', null), null, '不通过时不能写游标');
+  assert.equal(getKv(db, 'douyin.conv.old', null).name, '旧名字', '不通过时不许动别人的行');
+
+  const good = enforceCursorOwnership(ctx, {
+    key: 'douyin.conv.new', convId: PRIVATE_CONV, identity: `douyin:${PEER}`, name: '新名字',
+    messages: [dm({ senderId: '' })], liveNames: new Set(['新名字']),
+  });
+  assert.equal(good.ok, true);
+  assert.equal(getKv(db, 'douyin.conv.old', null).name, '新名字', '对方改名时旧行的名字要更新');
+  db.close();
+});
+
+test('证据不足的告警：同一会话只喊一次（不刷屏）', () => {
+  const logs = [];
+  const ctx = { log: (_l, m) => logs.push(String(m)) };
+  noteEvidenceMissing(ctx, 'douyin.conv.x', '某人');
+  noteEvidenceMissing(ctx, 'douyin.conv.x', '某人');
+  assert.equal(logs.length, 1, '10 分钟内不重复告警');
+  assert.ok(logs[0].includes('没有发送者 ID'));
 });

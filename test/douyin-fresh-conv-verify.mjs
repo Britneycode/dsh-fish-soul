@@ -86,6 +86,10 @@ function world({ read, fresh } = {}) {
 	return { db, ch, logs, calls };
 }
 
+/** 每个会话一个自己的对端 uid（互不干扰）。 */
+/** 每个会话一个自己的对端 uid。⚠️ 用**字符串**拼：19 位 uid 过了 Number 就截断（仓库老坑）。 */
+const peerOf = (i) => '9000000000000010' + String(i).padStart(2, '0');
+
 const dm = (over = {}) => ({
 	fromMe: false, seq: '1', text: '在吗', time: 1700000000000,
 	senderId: PEER, convId: CONV, ...over,
@@ -233,15 +237,29 @@ test('⑤ 被拦的会话下一轮能恢复：第二轮拿到新鲜会话 ID ⇒
 // ────────────────────────────────────────────────────────────────────────────
 
 test('⑥ 复核次数有界：N 个会话时重取次数 ≤ 上限（不能把浏览器预算吃穿）', async () => {
+	// N 个**不同的**会话（各有自己的会话 ID ⇒ 互不触发归属闸的「占用」判定；
+	// 同一个会话第二轮就没有待写的新消息了 ⇒ 也不会触发复核）。
+	const peers = new Map();
+	let last = '';
 	const { db, ch, calls } = world({
-		read: async () => ({ ok: true, via: 'dom', convId: CONV, messages: [] }),
-		fresh: async () => ({ convId: CONV, name: NAME }),
+		read: async (name) => {
+			last = name;
+			const conv = peers.get(name);
+			return { ok: true, via: 'dom', convId: conv, messages: [dm({ convId: conv, senderId: String(conv).split(String.fromCharCode(58))[3] })] };
+		},
+		// 真驱动里浏览器就停在刚读完的那个会话上 ⇒ 重取到的就是它
+		fresh: async () => ({ convId: peers.get(last), name: last }),
 	});
 	try {
-		seedCursor(db);
-		seedPerson(db);
 		for (let i = 0; i < FRESH_CONV_MAX_PER_ROUND + 3; i++) {
-			await ch.readConversation({ c: {}, name: NAME, key: KEY, st: getKv(db, KEY, null), sig: 'sig', unread: true });
+			const name = `会话${i}`;
+			const key = `douyin.conv.k${i}`;
+			const peer = peerOf(i);
+			const conv = `0:1:${SELF}:${peer}`;
+			peers.set(name, conv);
+			setKv(db, key, { name, sig: 's', convId: conv, identity: `douyin:${peer}`, window: [], readAt: 1 });
+			seedPerson(db, { uid: peer, displayName: name });
+			await ch.readConversation({ c: {}, name, key, st: getKv(db, key, null), sig: 'sig', unread: true });
 		}
 		assert.equal(calls.fresh, FRESH_CONV_MAX_PER_ROUND, '复核次数必须有上限');
 	} finally { db.close(); }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { DouyinChannel } from '../lib/channels/douyin.js';
-import { noteUnattributed } from '../lib/channels/douyin-cursor-ownership.js';
+import { noteUnattributed, noteOwnershipBlocked } from '../lib/channels/douyin-cursor-ownership.js';
 import { setKv, getKv } from '../lib/db.js';
 
 const SELF = '900000000000000001';
@@ -90,4 +90,41 @@ test('④ 模块口径：同一会话 10 分钟只喊一次，不同会话各喊
 	noteUnattributed(ctx, 'k2', '别人', '拿不到会话 ID');
 	assert.equal(logs.length, 2, '不同会话各喊各的（去重按会话，不是全局）');
 	assert.doesNotThrow(() => noteUnattributed(null, 'k3', '某人', '拿不到会话 ID'), '没有 ctx 也不能抛');
+});
+
+test('⑤ 两档互不挤掉：同一会话先「归属对不上」再「无法确定归属」，两条都在（反序也要两条）', () => {
+	// 🔴 这一组守的是「两档共用同一张去重表、只靠 key 前缀区分」那个前提：
+	//    去掉前缀 ⇒ 两档互相挤掉 ⇒ 主人要的「无法确定归属」整条消失，而别的测试照样全绿。
+	const blocked = (l) => l.includes('归属对不上');
+	const unattrd = (l) => l.includes('无法确定归属');
+	for (const order of ['先blocked', '先unattributed']) {
+		const logs = [];
+		const ctx = { log: (_l, m) => logs.push(String(m)) };
+		if (order === '先blocked') {
+			noteOwnershipBlocked(ctx, 'k1', '某人', '理由');
+			noteUnattributed(ctx, 'k1', '某人', '拿不到会话 ID');
+		} else {
+			noteUnattributed(ctx, 'k1', '某人', '拿不到会话 ID');
+			noteOwnershipBlocked(ctx, 'k1', '某人', '理由');
+		}
+		assert.equal(logs.length, 2, `${order}：两条告警都要在（不能互相挤掉）`);
+		assert.equal(logs.filter(blocked).length, 1, `${order}：「归属对不上」那条要在`);
+		assert.equal(logs.filter(unattrd).length, 1, `${order}：「无法确定归属」那条要在`);
+	}
+});
+
+test('⑥ 群游标污染（游标挂着单聊形状）却读到单聊会话：也有一条「无法确定归属」告警', async () => {
+	// 这一支与 ①（拿不到会话 ID / 与已验证目标不符）是**不同的 code path**：
+	// 读到的会话 ID 确定不了归属，但文案原文只有「群聊游标未恢复」⇒ 主人按字面查会漏掉它。
+	const { db, ch, logs } = world(async () => ({ ok: true, convId: PRIVATE_CONV, messages: [dm()] }));
+	try {
+		await readOnce(ch, { st: { group: true, convId: PRIVATE_CONV } });
+
+		assert.equal(unattr(logs).length, 1, '这一档也要记「无法确定归属」');
+		assert.ok(/无法确定归属/.test(unattr(logs)[0]), '文案要写明「无法确定归属」');
+		// ⚠️ 只加日志，不改行为：熔断 / 缺口 / 不入库全部照旧
+		assert.equal(ch.readFailCount(KEY), 1, '读失败记账（熔断计数）照旧');
+		assert.equal(gapCount(db), 1, '缺口提示（可能漏收）照旧');
+		assert.equal(inboxCount(db, '某人'), 0, '还是不许入库');
+	} finally { db.close(); }
 });

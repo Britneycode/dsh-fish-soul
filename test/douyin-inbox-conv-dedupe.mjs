@@ -45,12 +45,12 @@ const mkInbox = (diag = null) => {
 };
 
 /** 造一条待入库消息（normalizeDouyinMessage 之后、record 之前的形状）。 */
-function msg({ text, timeMs, messageId, convId = CONV_A, channelId = CH_A }) {
+function msg({ text, timeMs, messageId, convId = CONV_A, channelId = CH_A, images = [] }) {
 	return {
 		channel: 'douyin', chatType: 'private', channelId, targetId: '测试',
 		userId: 'douyin:111111', nickname: '测试', peerName: '测试', convId,
 		senderId: '111111', subType: '', messageId, mentioned: true, replyId: null,
-		text, images: [], links: [], timeMs,
+		text, images, links: [], timeMs,
 	};
 }
 
@@ -272,3 +272,70 @@ test('老库形状：已经有 conv_id、但还没有 content_key ⇒ 两列都�
 	const row = db.prepare('SELECT content_key FROM douyin_inbox').get();
 	assert.notEqual(row.content_key, '', 'content_key 要回填');
 });
+
+test("🔴 MINOR-1：撞车但正文不同、插入又被唯一索引挡掉 ⇒ 文案不许说「两行都保留」，而且要记缺口", () => {
+	const diag = mkDiag();
+	const { db, inbox } = mkInbox(diag);
+	const t = Date.now();
+	// 已存在 A(昵称X, 正文K1) + B(昵称Y, 正文K2)，再来 C(昵称Z, 正文K2)：
+	// C 的内容键与 B 相同 ⇒ 唯一索引 (会话, 消息号, 正文) 冲突 ⇒ INSERT OR IGNORE 静默吞。
+	// 以前这里照旧说「判定为两条不同的消息，两行都保留」——**实际没保留**（文案说谎），
+	// 而且这条路不走 noteGap ⇒ 主人那边完全看不见。
+	const wA = catchWarns(() => {
+		inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '第一句', timeMs: t, messageId: 's88881', channelId: CH_A })]);
+	});
+	const wB = catchWarns(() => {
+		inbox.record(KEY_B, cursor('乙会话'), [msg({ text: '第二句', timeMs: t, messageId: 's88881', channelId: CH_B })]);
+	});
+	const wC = catchWarns(() => {
+		inbox.record('douyin.conv.probe-c', cursor('丙会话'), [msg({ text: '第二句', timeMs: t, messageId: 's88881', channelId: 'douyin:丙会话' })]);
+	});
+	assert.equal(total(db), 2, 'C 没被插进去（同样内容已由 B 存着）⇒ 库里还是 2 行');
+	// B 那一轮是真插进去了 ⇒ 文案说「两行都保留」是对的。
+	assert.ok(wB.some((x) => x.includes('疑似撞车') && x.includes('两行都保留')), 'B 插进去了 ⇒ 文案可以说「两行都保留」：' + JSON.stringify(wB));
+	// C 那一轮被唯一索引挡掉 ⇒ 文案**不许**再说「两行都保留」。
+	const c = wC.filter((x) => x.includes('疑似撞车'));
+	assert.equal(c.length, 1, 'C 要有撞车告警：' + JSON.stringify(wC));
+	assert.ok(!c[0].includes('两行都保留'), '被唯一索引挡掉时文案不许说「两行都保留」（说谎）：' + c[0]);
+	assert.ok(c[0].includes('未能单独入库'), '文案要说清这次没单独入库：' + c[0]);
+	// 缺口提示：用户得看得见「有条消息没能单独入库」（NIT-2）。
+	const gaps = diag.logs.filter((l) => String(l.key).startsWith('douyin-inbox-gap:'));
+	assert.equal(gaps.length, 1, '插入被挡掉要记一条缺口提示：' + JSON.stringify(diag.logs));
+	assert.ok(String(gaps[0].detail?.reason ?? '').includes('唯一约束'), '缺口提示要说清为什么：' + JSON.stringify(gaps[0]));
+})
+
+test("🔴 MINOR-2：正文只剩占位词（【表情】）且没有媒体地址 ⇒ 内容不可比 ⇒ 两行都留（不能合并成一条）", () => {
+	const { db, inbox } = mkInbox();
+	const t = Date.now();
+	// 【表情】经 normForVerify 只剩「表情」⇒ 两条**不同**的表情被判成同一条 ⇒ 后一条被吞。
+	inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '【表情】', timeMs: t, messageId: 's77771', channelId: CH_A })]);
+	inbox.record(KEY_B, cursor('乙会话'), [msg({ text: '【表情】', timeMs: t, messageId: 's77771', channelId: CH_B })]);
+	assert.equal(total(db), 2, '两条【表情】内容不可比 ⇒ 不能合并成一条（合并 = 丢一条真消息）');
+})
+
+test("MINOR-2 的另一半：有媒体地址时按媒体地址可比（同一张 = 副本，不同张 = 两条）", () => {
+	const u1 = 'https://p3-sign.douyinpic.com/obj/tos-cn-i-0813/aaa/s1.png?sign=old';
+	const u2 = 'https://p3-sign.douyinpic.com/obj/tos-cn-i-0813/bbb/s2.png?sign=old';
+	const t = Date.now();
+	const { db, inbox } = mkInbox();
+	inbox.record(KEY_A, cursor('甲会话'), [msg({ text: '【表情】', timeMs: t, messageId: 's77772', channelId: CH_A, images: [{ url: u1 }] })]);
+	inbox.record(KEY_B, cursor('乙会话'), [msg({ text: '【表情】', timeMs: t, messageId: 's77772', channelId: CH_B, images: [{ url: u2 }] })]);
+	assert.equal(total(db), 2, '不同的两张表情 ⇒ 两条都要在（媒体地址可比 ⇒ 键不同）');
+	const { db: db2, inbox: inbox2 } = mkInbox();
+	inbox2.record(KEY_A, cursor('甲会话'), [msg({ text: '【表情】', timeMs: t, messageId: 's77773', channelId: CH_A, images: [{ url: u1 }] })]);
+	inbox2.record(KEY_B, cursor('乙会话'), [msg({ text: '【表情】', timeMs: t, messageId: 's77773', channelId: CH_B, images: [{ url: u1 }] })]);
+	assert.equal(total(db2), 1, '同一张表情（地址可比）⇒ 同一条消息的副本 ⇒ 合并成一行');
+})
+
+test("NIT-1：会话维度唯一索引的**列形状**被钉住（正文必须在键里）", () => {
+	const { db } = mkInbox();
+	const cols = db.prepare("PRAGMA index_info('douyin_inbox_conv_msg')").all().map((c) => String(c?.name ?? ''));
+	assert.deepEqual(cols, ['conv_id', 'message_id', 'content_key'], '索引形状：会话 + 消息号 + 正文（正文进键才不吞真消息）');
+	const list = db.prepare("PRAGMA index_list('douyin_inbox')").all().find((i) => String(i.name) === 'douyin_inbox_conv_msg');
+	assert.ok(list, '唯一索引要建得起来');
+	assert.equal(Number(list.unique), 1, '必须是唯一索引');
+	// 部分索引的 WHERE 也要带上「已标 dismissed 的行不算」——少了它索引根本建不出来。
+	const sql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='douyin_inbox_conv_msg'").get()?.sql ?? '');
+	assert.ok(/content_key<>''/.test(sql), 'WHERE 要排除空内容键（内容不可比的行走「两行都留」那条路）：' + sql);
+	assert.ok(/status<>'dismissed'/.test(sql), 'WHERE 要排除已标 dismissed 的行（不然索引建不出来）：' + sql);
+})

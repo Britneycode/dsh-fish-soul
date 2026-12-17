@@ -1,4 +1,8 @@
 # dsh-fish-soul 变更记录
+- v0.19.60：新增零依赖微信 OneBot 聚合适配器与 MimicWX 4.1.13.29 适配补丁，并修复新增导出门禁误报文档示例的问题。
+  - **零依赖微信 OneBot 聚合适配器（`wechat/`）**：新增 `wechat/ws-server.mjs` 与 `wechat/adapter.mjs`，仅依赖 Node 22+ 内置模块；强制要求 `ADAPTER_TOKEN` 且拒绝携带 `Origin` 头的浏览器连接；微信合成 ID 使用 `800000000000..899999999999` 专属号段并带碰撞探测；默认忽略微信群聊且不伪造 `@`；微信文字与语音出站经单条 FIFO 队列串行执行，切窗失败直接报错并如实回传，原有 QQ 动作按目标分流透传 NapCat。
+  - **微信语音脚本与 MimicWX 补丁**：`wechat/send_voice.py` 改为动态定位窗口与 AT-SPI 按钮，支持 `ffmpeg` 将非 WAV 音频转码后经虚拟麦克风发送并在失败时取消录音；`wechat/patches/mimicwx-4.1.13.29.patch` 修复 `Dockerfile` 的 `sha256sum` 独立校验、统一端口 `8898` 并默认绑定 `127.0.0.1`，`extract_key.py` 使用 `O_NOFOLLOW` + `0o600` 落盘密钥并脱敏日志。
+  - **新增导出门禁与测试补齐**：`scripts/new-export-gate.mjs` 收窄检查范围至非 `test/` 的 JS/TS 源码文件，避免 Markdown 代码示例误触门禁；新增 `test/wechat-adapter.mjs` 与 `test/new-export-gate-rule.mjs` 回归断言。
 - v0.19.59：修复主动开口目标提示与宿主时间屏蔽的两处问题。
   - **主人 QQ 兜底不再误报缺少目标（#447）**：只配置「主人 QQ」、未另填主动开口的私聊目标时，面板正确识别后端已有的私聊兜底，不再提示「还没设置发给谁」；显式私聊目标与群聊设置保持原样。
   - **屏蔽时间不再误删其他插件上下文（#446）**：开启「屏蔽宿主时间」后仅移除宿主的时间来源，其他插件的 runtime-context 正常保留；插件自己的状态、主动开口与定时任务也同步不注入时间。受限聊天会话原有的上下文过滤规则不变。

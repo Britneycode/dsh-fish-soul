@@ -8,7 +8,7 @@
 //   2. idle 必须在本轮 journal.add **之前**取，否则永远是「刚刚」
 import assert from 'node:assert/strict';
 
-import { stateLineText, weekdayOf, idleLabel, formatPromptTime, nowLabelText, stateLineFor, hostContextSuppressed, TIME_DISPLAY_MODES } from '../lib/time-awareness.js';
+import { stateLineText, registerHostTimeFilter, weekdayOf, idleLabel, formatPromptTime, nowLabelText, stateLineFor, hostContextSuppressed, TIME_DISPLAY_MODES } from '../lib/time-awareness.js';
 import { ChatJournal } from '../lib/soul-memory.js';
 
 const ok = (m) => console.log('✓', m);
@@ -185,10 +185,12 @@ ok('idleLabel：分 / 小时 / 天，30 分钟内静默');
 		'index.js 的 stateLine 必须把 proactive.timeDisplay 传进 stateLineFor');
 	assert.ok(/configured:\s*currentConfig\.proactive\?\.suppressHostContext\s*===\s*true/.test(src),
 		'index.js 必须把 proactive.suppressHostContext 传给宿主屏蔽判定');
-	assert.ok(/return nowLabelText\(life\.stateSnapshot\(\)\.clock\.virtualIsoLocal,\s*currentConfig\.proactive\?\.timeDisplay\s*\?\?\s*'auto'\)/.test(src),
-		'index.js 的 nowLabel 必须跟随 proactive.timeDisplay');
+	assert.ok(/return nowLabelText\(life\.stateSnapshot\(\)\.clock\.virtualIsoLocal,\s*currentConfig\.proactive\?\.timeDisplay\s*\?\?\s*'auto',\s*currentConfig\.proactive\?\.suppressHostContext\s*===\s*true\)/.test(src),
+		'index.js 的 nowLabel 必须跟随 proactive.timeDisplay 与独立屏蔽开关');
+	assert.ok(/suppressTime:\s*currentConfig\.proactive\?\.suppressHostContext\s*===\s*true/.test(src),
+		'index.js 的 stateLine 必须把独立屏蔽开关传给 stateLineFor');
 	assert.equal((src.match(/suppressHostContext:\s*hostContextSuppressedFor\(/g) ?? []).length, 2,
-		'mountSectionsFor 与 gateway.agentSections 两处都得走同一个判定');
+		'mountSectionsFor 与 gateway.agentSections 两处都得保留受限会话判定');
 	ok('#380 接线：时间档位与宿主屏蔽开关都接进 index.js');
 }
 
@@ -244,6 +246,68 @@ ok('idleLabel：分 / 小时 / 天，30 分钟内静默');
 		if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
 	}
 	ok('#380 date 模式：主动开口唤醒文本只剩日期，不泄露完整时间');
+}
+
+// #446 新导出直接调用：关闭时不注册任何监听器。
+{
+	const listeners = new Map();
+	registerHostTimeFilter({ on: (name) => listeners.set(name, true) }, false, () => {});
+	assert.equal(listeners.size, 0);
+}
+
+// ── 13. #446：独立开关也关掉插件自己的时间，其它状态与默认行为不变 ──
+{
+	const snapshot = {
+		clock: { virtualIsoLocal: '2026-12-17 14:58:00', virtualDate: '2026-12-17' },
+		today: { dailyMoodTone: '平静', currentSlot: { range: '14:00-18:00', availability: 'idle', activity: '看书' } }
+	};
+	const off = stateLineFor({ snapshot, suppressTime: true });
+	assert.equal(off, '[此刻状态] 基调 平静；时段 14:00-18:00（idle）她今天大概这么打算：看书');
+	assert.ok(!off.includes('2026-12-17') && !off.includes('14:58') && !off.includes('周四'));
+	assert.ok(!off.includes('虚拟时间'));
+	const on = stateLineFor({ snapshot, suppressTime: false });
+	assert.ok(on.includes('虚拟时间 2026-12-17 14:30（周四）'));
+	assert.equal(nowLabelText(snapshot.clock.virtualIsoLocal, 'auto', true), '');
+	assert.equal(nowLabelText(snapshot.clock.virtualIsoLocal, 'date', true), '');
+	assert.equal(nowLabelText(snapshot.clock.virtualIsoLocal, 'minute', false), '现在是 2026-12-17 14:58');
+	assert.equal(stateLineFor({ snapshot, scheduleEnabled: false, suppressTime: true }), '', '时间/日程都关且无 idle 时不留空状态块');
+	ok('#446：关闭时间后仍保留心情/日程；主动开口不注入时间；默认显示不变');
+}
+
+// ── 14. #446 接线：真实主动开口不带时间，也不留下空逗号 ──
+{
+	const { tmpHome } = await import('./_tmp.mjs');
+	const prevHome = process.env.DSH_HOME;
+	process.env.DSH_HOME = tmpHome('dsh-446-wake-');
+	const { openDatabase } = await import('../lib/db.js');
+	const { ChatGateway } = await import('../lib/gateway.js');
+	const db = openDatabase();
+	try {
+		let wake = '';
+		const gw = new ChatGateway({
+			ctx: { get: () => undefined }, db, clock: { now: () => Date.now() },
+			getConfig: () => ({ qq: { enabled: true }, masterQqUin: '10001' }),
+			log: () => {}, channel: { connected: true, selfId: '1000', send: async () => 'mid-1', isFriend: () => true },
+			soul: { beginTurn: () => {}, nowLabel: () => nowLabelText('2026-12-17 14:58:00', 'auto', true), resolvePerson: () => null, memorizeUnanswered: () => {}, availability: () => 'idle', personaName: () => '小鱼', recallInfo: () => [] }
+		});
+		gw.judgeTurn = async () => {};
+		const agent = { id: 'sess-446-wake', followup: async (payload) => { wake = payload.content[0].text; } };
+		gw.ensureSession = async () => agent;
+		gw.bound.set(agent.id, { channel_id: 'private:10001', session_id: agent.id, workspace_path: process.env.DSH_HOME, title: 'QQ·主人', paused: 0 });
+		const pending = gw.triggerProactive('private:10001', '好久没说话了');
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		assert.ok(wake.startsWith('【主动开口】你想主动找对方说话。'), `关闭时间后不留空逗号，实际：${wake}`);
+		assert.ok(!wake.includes('2026-12-17') && !wake.includes('14:58') && !wake.includes('现在是'), `唤醒不能带时间，实际：${wake}`);
+		const waiterKey = [...gw.waiters.keys()][0];
+		gw.waiters.get(waiterKey)?.resolve(true);
+		clearTimeout(gw.waiters.get(waiterKey)?.timer);
+		gw.waiters.delete(waiterKey);
+		await pending;
+	} finally {
+		db.close();
+		if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
+	}
+	ok('#446 主动开口：独立开关关闭插件时间且不留空标点');
 }
 
 console.log('时间观念：测试全部通过');

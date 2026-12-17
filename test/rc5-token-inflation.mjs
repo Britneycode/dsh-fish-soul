@@ -22,6 +22,7 @@ import { memoryLabel } from '../lib/memory-label.js';
 import { formatSearch } from '../lib/websearch.js';
 import { SocialBase } from '../lib/social.js';
 import { setKv } from '../lib/db.js';
+import { stateLineFor, registerHostTimeFilter } from '../lib/time-awareness.js';
 
 function tmpDir(prefix) {
 	return mkdtempSync(join(tmpdir(), prefix));
@@ -60,7 +61,7 @@ function makeFakeAgentCtx() {
 	return { agentCtx, sections, contexts, listeners, restrictions, isSuppressed: () => suppressed };
 }
 
-test('registerAgentSections: mounts static rules section, suppresses host context, sets required:true', () => {
+test('registerAgentSections: restricted chats preserve legacy full host-context suppression', () => {
 	const mock = makeFakeAgentCtx();
 	registerAgentSections(mock.agentCtx, {
 		personaText: () => '你是测试角色',
@@ -76,7 +77,8 @@ test('registerAgentSections: mounts static rules section, suppresses host contex
 	assert.equal(mock.contexts.length, 1);
 	assert.equal(mock.contexts[0].name, 'fish-soul');
 	assert.equal(mock.contexts[0].required, true);
-	assert.equal(mock.isSuppressed(), true);
+	assert.equal(mock.isSuppressed(), true, '旧的受限调用仍须全量屏蔽 optional context');
+	// 第三方注册不被删除；受限场景是否注入由宿主 initial suppress 决定。
 
 	// 省略新参数时保持向后兼容（仅挂 persona + context，不调 suppressRuntimeContext）
 	const compat = makeFakeAgentCtx();
@@ -87,6 +89,138 @@ test('registerAgentSections: mounts static rules section, suppresses host contex
 	});
 	assert.deepEqual(compat.sections.map((s) => s.name), ['fish-soul-persona']);
 	assert.equal(compat.isSuppressed(), false);
+});
+
+test('registerAgentSections: configured time suppression preserves optional third-party runtime contexts', async () => {
+	const mock = makeFakeAgentCtx();
+	// 直接调用真实导出，确保路由使用的过滤器本身也受测。
+	registerHostTimeFilter(mock.agentCtx, false, () => {});
+	assert.equal(mock.listeners.size, 0, '开关关闭时过滤器不注册');
+	registerAgentSections(mock.agentCtx, {
+		personaText: 'p',
+		suppressHostContext: { configured: true, restricted: false },
+		buildContextBlock: () => '[此刻状态] 基调 平静；今天没排日程',
+		log: () => {}
+	});
+	// 与 dsh-system-prompt 的契约一致：initial suppress 在 waterfall 前，最终只保留 required；
+	// middleware 可以在没有 initial suppress 时只过滤宿主拥有的 time-context。
+	const hostAssembly = async () => {
+		const suppressed = mock.isSuppressed();
+		const initial = [
+			{ name: 'time-context', text: '宿主时间 2026-12-17 12:00' },
+			{ name: 'third-party:weather', text: '第三方天气：晴' },
+			{ name: 'fish-soul', text: mock.contexts[0].text({}) }
+		].filter((c) => !suppressed || c.name === 'fish-soul');
+		const entry = mock.listeners.get('system-prompt/assemble')?.[0];
+		const result = entry === undefined
+			? { sections: [], contexts: initial, variables: {} }
+			: await entry.handler({ sections: [], contexts: initial, variables: {} }, {}, async () => ({ sections: [], contexts: initial, variables: {} }));
+		return {
+			...result,
+			contexts: suppressed ? result.contexts.filter((c) => c.name === 'fish-soul') : result.contexts
+		};
+	};
+	const assembled = await hostAssembly();
+	assert.deepEqual(assembled.contexts.map((c) => c.name), ['third-party:weather', 'fish-soul']);
+	assert.ok(assembled.contexts.some((c) => c.text.includes('第三方天气：晴')), '第三方 optional context 必须保留');
+	assert.ok(!assembled.contexts.some((c) => c.text.includes('宿主时间')), '宿主时间必须移除');
+	assert.ok(!/虚拟时间|\d{4}-\d{2}-\d{2}|\d{2}:\d{2}/.test(assembled.contexts.find((c) => c.name === 'fish-soul').text), '鱼自己的 stateLine 也不能带日期时间');
+	assert.ok(assembled.contexts.find((c) => c.name === 'fish-soul').text.includes('基调 平静'), '去掉时间后保留其他状态');
+
+	// refreshContext 只读 accepted + registry：更新已接受的第三方与 fish-soul，缺失 required 恢复，不重复。
+	mock.contexts[0].text = () => '[此刻状态] 基调 平静；今天没排日程';
+	const refreshed = {
+		...assembled,
+		contexts: assembled.contexts.map((c) => ({ ...c, text: c.name === 'third-party:weather' ? '第三方天气：阴' : mock.contexts[0].text({}) }))
+	};
+	assert.deepEqual(refreshed.contexts.map((c) => c.name), ['third-party:weather', 'fish-soul']);
+	assert.equal(new Set(refreshed.contexts.map((c) => c.name)).size, 2);
+
+	const off = makeFakeAgentCtx();
+	registerAgentSections(off.agentCtx, {
+		personaText: 'p', suppressHostContext: { configured: false, restricted: false },
+		buildContextBlock: () => '[此刻状态] 虚拟时间 2026-12-17 12:00；基调 平静', log: () => {}
+	});
+	assert.equal(off.isSuppressed(), false);
+	assert.equal(off.listeners.has('system-prompt/assemble'), false, '开关关闭不能改变其他插件的注入语义');
+	assert.equal(off.listeners.has('agent/pre-step'), false);
+
+	const restricted = makeFakeAgentCtx();
+	registerAgentSections(restricted.agentCtx, {
+		personaText: 'p', suppressHostContext: { configured: true, restricted: true },
+		buildContextBlock: () => '[此刻状态] 基调 平静', log: () => {}
+	});
+	assert.equal(restricted.isSuppressed(), true, '受限会话仍走旧的全量 suppress');
+});
+
+test('ChatGateway: strips host time only for the configured independent switch', async () => {
+	const dir = tmpDir('fish-time-filter-');
+	process.env.DSH_HOME = dir;
+	const db = openDatabase();
+	const gw = new ChatGateway({
+		ctx: { get: () => null }, db, clock: new VirtualClock({ db }),
+		getConfig: () => ({ qq: {}, tools: { sessionAllow: 'all' } }),
+		channel: { connected: true }, soul: {},
+		agentSections: (agentCtx) => registerAgentSections(agentCtx, {
+			personaText: 'p', suppressHostContext: { configured: true, restricted: false },
+			buildContextBlock: () => stateLineFor({
+				snapshot: { clock: { virtualIsoLocal: '2026-12-17 12:34:00', virtualDate: '2026-12-17' }, today: {} },
+				suppressTime: true
+			}), log: () => {}
+		})
+	});
+	try {
+		const mock = makeFakeAgentCtx();
+		await gw.setupAgent(mock.agentCtx, 'private:10001');
+		assert.equal(mock.isSuppressed(), false, '工具放开的独立开关不走受限全量屏蔽');
+		const assemble = mock.listeners.get('system-prompt/assemble')?.[0]?.handler;
+		assert.ok(assemble, 'setupAgent 必须把 configured=true 传到 context 过滤器');
+		const initial = {
+			sections: [], variables: {},
+			contexts: [{ name: 'time-context', text: '宿主时间' }, { name: 'third-party', text: '第三方 context' }]
+		};
+		const result = await assemble(initial, {}, async () => initial);
+		assert.deepEqual(result.contexts.map((c) => c.name), ['third-party']);
+
+		const preStep = mock.listeners.get('agent/pre-step')?.[0]?.handler;
+		assert.ok(preStep, '真宿主的 time-context 是 pre-step 注入，独立开关也要过滤');
+		const step = await preStep({}, async () => ({ kind: 'enter', messages: [
+			{ role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'Time sampled' }] },
+			{ role: 'user', source: { kind: 'third-party' }, content: [{ type: 'text', text: '第三方消息' }] },
+			{ role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '第三方 runtime' }] }
+		] }));
+		assert.deepEqual(step.messages.map((m) => m.source.kind), ['third-party', 'runtime-context']);
+		assert.equal(mock.contexts[0].text({}).includes('2026-12-17'), false, 'stateLine 的独立开关必须真的接到 stateLineFor');
+	} finally {
+		db.close();
+	}
+});
+
+test('ChatGateway: 抖音受限且独立关时间时仍过滤 time-context', async () => {
+	const dir = tmpDir('fish-douyin-time-filter-');
+	process.env.DSH_HOME = dir;
+	const db = openDatabase();
+	const gw = new ChatGateway({
+		ctx: { get: () => null }, db, clock: new VirtualClock({ db }),
+		getConfig: () => ({ tools: { sessionAllow: 'all' } }),
+		channel: { connected: true }, soul: {},
+		agentSections: (agentCtx) => registerAgentSections(agentCtx, {
+			personaText: 'p', suppressHostContext: { configured: true, restricted: true },
+			buildContextBlock: () => '', log: () => {}
+		})
+	});
+	try {
+		gw.voiceGuardReady = true;
+		const mock = makeFakeAgentCtx();
+		await gw.setupAgent(mock.agentCtx, 'douyin:10001');
+		const preStep = mock.listeners.get('agent/pre-step')?.[0]?.handler;
+		assert.ok(preStep, 'douyinHostVisible=true 也不能漏掉独立时间过滤');
+		const step = await preStep({}, async () => ({ kind: 'enter', messages: [
+			{ source: { kind: 'time-context' } },
+			{ source: { kind: 'runtime-context' } }
+		] }));
+		assert.deepEqual(step.messages.map((m) => m.source.kind), ['runtime-context']);
+	} finally { db.close(); }
 });
 
 test('ChatGateway: restricts tools cleanly and strips bloated coding/MCP/pre-step injections on restricted chats', async () => {

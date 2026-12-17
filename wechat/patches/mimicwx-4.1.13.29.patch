@@ -1,0 +1,107 @@
+diff --git a/Dockerfile b/Dockerfile
+index d37c5d3..4f21c89 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -99,11 +99,15 @@ RUN locale-gen zh_CN.UTF-8 && \
+     ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
+     echo "Asia/Shanghai" > /etc/timezone
+ 
+-# 安装微信 (官方 .deb)
+-RUN wget -q -O /tmp/wechat.deb \
+-    "https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb" && \
+-    dpkg -i /tmp/wechat.deb || apt-get install -f -y && \
++# 安装微信 (官方 .deb 4.1.13.29)
++# 不在构建时 wget: 用已下载并核对过 sha256 的本地 deb，并把 sha256sum 拆成独立 RUN
++# 防止被后续 `|| apt-get install -f -y` 因 shell 优先级吞掉校验失败。
++COPY debs/wechat-latest.deb /tmp/wechat.deb
++RUN echo "d5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b  /tmp/wechat.deb" | sha256sum -c -
++RUN (dpkg -i /tmp/wechat.deb || (apt-get update && apt-get install -f -y)) && \
+     rm -f /tmp/wechat.deb && rm -rf /var/lib/apt/lists/*
+ 
+ # 创建用户
+@@ -134,5 +138,5 @@ COPY docker/extract_key.py /usr/local/bin/extract_key.py
+ RUN sed -i 's/\r$//' /usr/local/bin/start.sh /usr/local/bin/extract_key.py && \
+     chmod +x /usr/local/bin/start.sh /usr/local/bin/extract_key.py
+ 
+-EXPOSE 5901 6080 8899
++EXPOSE 5901 6080 8898
+ CMD ["/usr/local/bin/start.sh"]
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 62f2c3f..89a2c44 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -11,16 +11,16 @@ services:
+       - seccomp:unconfined
+       - apparmor:unconfined
+     ports:
+-      - "5901:5901" # VNC
+-      - "6080:6080" # noVNC
+-      - "8899:8899" # MimicWX API
++      - "127.0.0.1:5901:5901" # VNC
++      - "127.0.0.1:6080:6080" # noVNC
++      - "127.0.0.1:8898:8898" # MimicWX API
+     volumes:
+       - wechat-data:/home/wechat/.xwechat
+       - .:/home/wechat/mimicwx-linux
+     shm_size: '512m'
+     tmpfs:
+       - /tmp
+     restart: unless-stopped
+     healthcheck:
+-      test: [ "CMD", "curl", "-sf", "http://localhost:8899/status" ]
++      test: [ "CMD", "curl", "-sf", "http://127.0.0.1:8898/status" ]
+       interval: 30s
+       timeout: 5s
+       retries: 3
+diff --git a/docker/extract_key.py b/docker/extract_key.py
+index 42f1cf1..3c7f81a 100644
+--- a/docker/extract_key.py
++++ b/docker/extract_key.py
+@@ -25,11 +25,13 @@ sys.stdout = sys.stderr
+ # 配置
+ # =====================================================================
+ 
+-# WeChat 4.1.0.16 的 setCipherKey 偏移
+-SETCIPHERKEY_OFFSET = 0x6586C90
++# WeChat setCipherKey 偏移
++# 4.1.13.29 (4.1.0.16 was 0x6586C90), verified by byte-signature match 2026-12-14
++SETCIPHERKEY_OFFSET = 0x87AC790
+ 
+ # 密钥保存路径
+ KEY_FILE = "/tmp/wechat_key.txt"
++KEY_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+ 
+ # 标记文件
+ DONE_FILE = "/tmp/extract_done"
+@@ -139,13 +141,14 @@ class SetCipherKeyBreakpoint(gdb.Breakpoint):
+             key_bytes = inf.read_memory(key_ptr, sz).tobytes()
+             key_hex = key_bytes.hex()
+ 
+-            print(f"[extract_key] 🔑 [{self._hits}] 密钥({sz}字节): {key_hex}")
++            print(f"[extract_key] 🔑 [{self._hits}] 已捕获密钥({sz}字节): {key_hex[:4]}...{key_hex[-4:]}")
+ 
+             # 32 字节 = 主密钥 (SQLCipher 4 default)
+             if sz == 32:
+                 self._found = True
+-                with open(KEY_FILE, "w") as f:
+-                    f.write(key_hex)
++                fd = os.open(KEY_FILE, KEY_FILE_FLAGS, 0o600)
++                with os.fdopen(fd, "w") as f:
++                    f.write(key_hex)
+                 with open(DONE_FILE, "w") as f:
+                     f.write("ok\n")
+                 print(f"[extract_key] ✅ 密钥已保存到 {KEY_FILE} (等待 2 秒让进程写入 DB...)")
+diff --git a/src/main.rs b/src/main.rs
+index 281ae4c..8b61490 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -314,7 +314,8 @@ async fn main() -> Result<()> {
+     });
+ 
+     let app = api::build_router(state.clone());
+-    let addr = "0.0.0.0:8899";
++    let addr = std::env::var("MIMICWX_BIND_ADDR")
++        .unwrap_or_else(|_| "127.0.0.1:8898".to_string());
+     info!("🌐 API 服务启动: http://{addr}");
+     info!("📡 WebSocket: ws://{addr}/ws");
+     info!("📌 端点: /status, /contacts, /sessions, /messages/new, /send, /chat, /listen, /ws");

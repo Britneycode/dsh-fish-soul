@@ -121,7 +121,16 @@ export function addedExports(diff) {
 		const srcMatch = raw.match(/^--- (?:a\/(.+)|\/dev\/null)$/);
 		if (srcMatch) { srcFile = srcMatch[1] ?? ""; pending = ""; depth = 0; continue; }
 		const fileMatch = raw.match(/^\+\+\+ b\/(.+)$/);
-		if (fileMatch) { file = fileMatch[1]; pending = ""; depth = 0; continue; }
+		if (fileMatch) {
+			const nextFile = fileMatch[1];
+			// 只检查非 test/ 下的 JS/TS 源码，避免 README.md 等文档代码示例误触门禁
+			const isCode = /\.(?:js|mjs|cjs|ts|mts)$/.test(nextFile) && !nextFile.startsWith('test/');
+			file = isCode ? nextFile : "";
+			pending = "";
+			depth = 0;
+			continue;
+		}
+		if (file === "") continue;
 		if (raw.startsWith("-") && !raw.startsWith("---")) {
 			pending = ""; depth = 0;
 			if (/^(?:lib|scripts)\/.+\.(?:js|mjs)$/.test(srcFile)) {

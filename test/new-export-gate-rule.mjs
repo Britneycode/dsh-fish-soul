@@ -239,4 +239,19 @@ const mkDiff = (...lines) => lines.join('\n');
 	console.log('✓ ⑩ 重构搬移声明不误报；test/ 删减与缩进局部变量不豁免新导出');
 }
 
+// ⑫ 文档（*.md）与 test/ 里的代码块不计入新增导出，但其他目录 .mjs（如 wechat/adapter.mjs）仍受检
+{
+	const mdAndMjsDiff = mkDiff(
+		'+++ b/wechat/README.md',
+		'+export class WeChatChannel {}',
+		'+++ b/test/helper.mjs',
+		'+export function helperOnlyInTest() {}',
+		'+++ b/wechat/adapter.mjs',
+		'+export function createAdapter() {}'
+	);
+	const got = addedExports(mdAndMjsDiff).map((x) => `${x.file}:${x.name}`);
+	assert.deepEqual(got, ['wechat/adapter.mjs:createAdapter'], '⑫ 文档和 test/ 不算，非 test 的 .mjs 照常检测');
+	console.log('✓ ⑫ Markdown 文档代码块不误报，新增非 test .mjs 导出照常检测');
+}
+
 console.log('\nnew-export-gate ok');

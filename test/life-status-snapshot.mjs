@@ -34,9 +34,11 @@ db.prepare('INSERT INTO day (date, character_id, plan_json, proactive_count, gen
 setKv(db, 'mood.user:master', { label: '开心', reason: '被夸了', intensity: 2, at: NOW });
 
 let scheduleEnabled = true;
+let masterQqUin = '123456789';
+let explicitMasterChannel = '';
 const life = new LifeEngine({
 	db, clock,
-	getConfig: () => ({ proactive: { scheduleEnabled } }),
+	getConfig: () => ({ masterQqUin, proactive: { scheduleEnabled, targets: { masterPrivateChannelId: explicitMasterChannel } } }),
 	callLlm: async () => '{}', deliver: async () => true, log: () => {}
 });
 
@@ -94,6 +96,14 @@ const life = new LifeEngine({
 	assert.equal(payload.statusSnapshot.source, 'digest');
 	assert.equal(payload.statusSnapshot.mood.label, '开心');
 	assert.equal(payload.statusSnapshot.next.activity, '出去散步');
+	assert.equal(payload.masterChannelId, 'private:123456789', '接口要给面板后端已经解析的主人 QQ 兜底目标');
+	explicitMasterChannel = 'private:20002';
+	const overridden = life.stateSnapshot();
+	assert.equal(overridden.masterChannelId, 'private:20002', '显式主人私聊必须继续优先于主人 QQ');
+	explicitMasterChannel = '';
+	masterQqUin = '';
+	assert.equal(life.stateSnapshot().masterChannelId, '', '没有主人 QQ 与显式目标时必须仍为空');
+	masterQqUin = '123456789';
 }
 
 // ④ 接线：聊完自动记成功 → 快照刷新；模型失败 → 不动

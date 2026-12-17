@@ -202,4 +202,26 @@ const DATA = {
 	console.log('✓ #380 面板读入：bogus 回显归一为 auto，保存无关字段的 body.timeDisplay === auto');
 }
 
+// ⑤ #447：主人 QQ 的兜底目标由后端解析；真实面板不得再误报缺少发送目标
+function renderLifeText(data) {
+	const runner = hookRunner(controls.LifePane);
+	runner.render({
+		data, refresh() {}, notify() {},
+		subscribeClock: () => () => {}, getClockMs: () => SNAPSHOT.virtualAt,
+	});
+	return textOf(runner.flush());
+}
+{
+	const emptyTargets = { enabled: true, targets: { masterPrivateChannelId: '', selfGroupChannelIds: [] } };
+	assert.ok(!renderLifeText({ ...DATA, proactiveConfig: emptyTargets, masterChannelId: 'private:123456789' }).includes('还没设置发给谁'),
+		'只配置主人 QQ 时，后端解析出的私聊目标应消除警告');
+	assert.ok(renderLifeText({ ...DATA, proactiveConfig: emptyTargets, masterChannelId: '' }).includes('还没设置发给谁'),
+		'确实没有任何目标时，警告仍应显示');
+	assert.ok(!renderLifeText({ ...DATA, proactiveConfig: { enabled: true, targets: { masterPrivateChannelId: 'private:20002', selfGroupChannelIds: [] } }, masterChannelId: '' }).includes('还没设置发给谁'),
+		'显式主人私聊仍应消除警告');
+	assert.ok(!renderLifeText({ ...DATA, proactiveConfig: { ...emptyTargets, enabled: false }, masterChannelId: '' }).includes('还没设置发给谁'),
+		'主动开口关闭时不应提示目标缺失');
+	console.log('✓ #447 面板：主人 QQ 兜底不误报、无目标仍警告、显式目标与关闭状态不变');
+}
+
 console.log('✓ 当前状态面板：快照数据进入区块、心情/日程/更新时间真实渲染、空态明确');

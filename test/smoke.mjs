@@ -453,11 +453,16 @@ assert.match(block, /\[相关记忆\][\s\S]*下周三要考高数/);
 assert.equal(block.split('（你记得的事。').length, 2, '记忆段的提示只带一次：对得上的说出具体的事');
 ok('群聊按人隔离 + 本轮消息即时召回（无一轮滞后）');
 
-// 4 桌面端（dsh channel）认作主人：remember / recall 能用（#57）
-handlers['agent/inbox/inserted']({ agent: { id: 'x1' }, message: { role: 'user', content: [{ type: 'text', text: '你还记得我吗' }], source: { kind: 'user' } } });
-r = await tools.remember.execute({ content: '主人桌面端信息', kind: 'fact' }, at('x1'));
-assert.match(r, /已记住/, '桌面端默认认作主人，remember 能用');
-ok('桌面端默认认作主人：remember / recall 不被拦');
+// 4 鱼的桌面会话认作主人；未绑定的普通 DSH 工程会话不能写记忆（#455）
+const { testHooks: desktopHooks } = await import('../lib/index.js');
+await desktopHooks.gateway.ensureSession({ channelId: 'private:10001', chatType: 'private', userId: '10001', userName: '主人', nickname: '主人', title: '主人', targetId: '10001' });
+const desktopAgent = desktopHooks.gateway.db.prepare("SELECT session_id FROM chat_session WHERE channel_id = 'private:10001'").get().session_id;
+handlers['agent/inbox/inserted']({ agent: { id: desktopAgent }, message: { role: 'user', content: [{ type: 'text', text: '你还记得我吗' }], source: { kind: 'user' } } });
+r = await tools.remember.execute({ content: '主人桌面端信息', kind: 'fact' }, at(desktopAgent));
+assert.match(r, /已记住/, '鱼的桌面会话默认认作主人，remember 能用');
+r = await tools.remember.execute({ content: '普通工程摘要', kind: 'fact' }, at('x1'));
+assert.match(r, /普通 DSH 工程会话不能访问鱼的记忆/, '匿名普通 DSH 不能写主人记忆');
+ok('鱼的桌面会话默认可用，普通 DSH 会话拒绝写入');
 
 // 5 forget 归属校验
 inbox('30003', '帮我删掉那条', 777);

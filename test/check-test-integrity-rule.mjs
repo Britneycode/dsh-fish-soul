@@ -146,4 +146,16 @@ const rules = (findings) => findings.map((f) => f.rule).sort();
 	console.log('✓ ⑫ 闸门已接进 test 链');
 }
 
+// ⑬ 接线：CI 必须传 --strict。PR 与 push 共用这一步，补上后两条路径都是硬闸；
+//     warn 模式只记录不退出非零，删断言照样能合进 main（#414）。
+{
+	const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
+	assert.match(
+		wf,
+		/node test\/check-test-integrity\.mjs --base "\$AUTHOR_BASE" --strict/,
+		'CI 的测试完整性检查必须带 --strict：warn 模式不会拦下删断言 / 放宽测试的 PR 或 push（#414）'
+	);
+	console.log('✓ ⑬ CI 测试完整性检查已启用 --strict 硬闸');
+}
+
 console.log('\ncheck-test-integrity ok');

@@ -45,3 +45,11 @@ python prototypes/tieba/check-aiotieba.py
 安全注意：4.9.0 的私信 WebSocket 源码使用 `ws://`，并非 TLS 传输；不能仅凭这一点断言消息内容明文，但使用真实账号前必须评估传输与凭据风险。不要将测试凭据提供给聊天记录。
 
 版本固定参考：<https://github.com/lumina37/aiotieba/blob/v4.9.0/src/aiotieba/client.py>、<https://github.com/lumina37/aiotieba/blob/v4.9.0/src/aiotieba/core/websocket/core.py>。
+
+## 私信接收与传输调研
+
+- aiotieba 4.9.0 对外提供发送和消息组读取方法；旧版示例依赖内部 `_ws_core.callbacks`，该字段在本版已变化。当前文档未找到稳定的公开私信推送订阅接口，不能据此判定私信接收不可实现。参考：<https://github.com/lumina37/aiotieba/issues/97>、<https://aiotieba.cc/ref/client/>。
+- AioTieba4DotNet 提供消息组读取和推送解析接口，但其文档明确说明调用方自行提供推送负载；解析函数不是后台订阅。读取是否覆盖全部离线消息、游标行为和漏消息边界仍需真实测试。参考：<https://docs.tieba.bakasnow.com/how-to/messages.html>。
+- 已查看的 BungleCat 推送代码列出 thread、post、comment；这不足以证明它支持私信推送，且其许可证有使用和分发限制。参考：<https://github.com/adk23333/BungleCat/blob/main/reviewer.py>、<https://github.com/adk23333/BungleCat/blob/main/LICENSE>。
+- aiotieba 4.9.0 和查看到的 AioTieba4DotNet 源码均使用非 TLS 的 `ws://` 私信连接；未验证服务端是否提供受支持的 TLS 私信接口，不能将它们描述为已验证安全的替代方案。参考：<https://github.com/lumina37/aiotieba/blob/v4.9.0/src/aiotieba/core/websocket/core.py>、<https://github.com/BaWuZhuShou/AioTieba4DotNet/blob/main/AioTieba4DotNet/Transport/WebSockets/TiebaWebSocketOptions.cs>。
+- 本次检索未找到百度官方公开的贴吧私信开发文档；不代表该文档不存在。真实账户测试前应确认平台授权、可接受的传输风险、来源稳定性和测试账号范围。

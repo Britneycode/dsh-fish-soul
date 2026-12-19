@@ -149,12 +149,12 @@ async function renderWeb(desktopPet) {
 	return { react, props, api, calls, state, tree, notified, settle: (p) => settle(react, ModelsPane, p) };
 }
 
-// ① 未配置：显示「未启用鉴权（同机进程可调用）」+「生成令牌」按钮
+// ① 未配置：显示「未生成令牌，桌宠端无法调用」+「生成令牌」按钮
 {
 	const r = await renderWeb({ hasToken: false, tokenMasked: '' });
 	const row = find(r.tree, (n) => n.type === 'Row' && n.props?.title === '桌面宠物互通令牌');
 	assert(row, '设置页「上网」里找不到「桌面宠物互通令牌」行');
-	assert.match(String(row.props.desc ?? ''), /未启用鉴权（同机进程可调用）/, '未配置时必须明说没鉴权');
+	assert.match(String(row.props.desc ?? ''), /未生成令牌，桌宠端无法调用/, '未配置时必须说明互通已关闭');
 	const gen = find(row, (n) => n.type === 'Button' && n.children?.includes('生成令牌'));
 	assert(gen, '未配置时必须有「生成令牌」按钮');
 	assert.equal(find(row, (n) => n.type === 'Button' && n.children?.includes('撤销')), null, '未配置时不该有「撤销」');
@@ -204,7 +204,7 @@ async function renderWeb(desktopPet) {
 	assert.equal(JSON.stringify(post.body), JSON.stringify({ action: 'revoke' }), `请求形状必须是 {action:'revoke'}：${JSON.stringify(post.body)}`);
 	const tree2 = await r.settle(r.props);
 	row = find(tree2, (n) => n.type === 'Row' && n.props?.title === '桌面宠物互通令牌');
-	assert.match(String(row.props.desc ?? ''), /未启用鉴权（同机进程可调用）/, '撤销后必须回到未配置提示');
+	assert.match(String(row.props.desc ?? ''), /未生成令牌，桌宠端无法调用/, '撤销后必须回到未配置提示');
 	assert(find(row, (n) => n.type === 'Button' && n.children?.includes('生成令牌')), '撤销后按钮要变回「生成令牌」');
 	console.log('  ✓ 撤销：POST {action:revoke} + 回到未配置态');
 }

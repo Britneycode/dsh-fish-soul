@@ -15,7 +15,10 @@ const agentSvc = {
  get: (id) => handles.get(id),
  async create(opts) {
   const agent = { id: opts.sessionId, session: { id: opts.sessionId }, options: opts.agentOptions,
-   async followup(msg) { await runTurn(agent, msg); } };
+   async followup(msg) {
+    for (const handler of handlers.get('agent/inbox/inserted') ?? []) handler({ agent, message: msg });
+    await runTurn(agent, msg);
+   } };
   const agentCtx = { effect: (fn) => fn(), on: () => noop, tools: { restrict: noop },
    systemPrompt: { section: () => noop, context: (spec) => { contexts.set(agent.id, spec.text); return noop; } } };
   await opts.setup(agentCtx, agent); handles.set(agent.id, agent); return { agent };

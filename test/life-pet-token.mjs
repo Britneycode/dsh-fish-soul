@@ -1,6 +1,6 @@
 // 桌面宠物互通令牌（tools.desktopPetToken）：/life/context、/life/interaction 的共享密钥闸。
 //
-// 方案 A（向后兼容）：token 为空 = 不启用鉴权（同机进程照常可调用）；
+// token 为空（默认）= 互通端点关闭，一律 401；
 // token 非空 = 必须带 `Authorization: Bearer <token>`，不符 401。
 // 为什么要有这个闸：sameOrigin 只认浏览器头（sec-fetch-site），桌宠端 / curl 这类
 // 同机进程不带那个头一律放行 —— 没这道闸时同机任意进程可白嫖人格 / 画像 / 记忆，
@@ -82,16 +82,19 @@ function makeHarness(initialConfig = {}) {
 	return { call, bearer, getConfig: () => config };
 }
 
-// ── ① 空 token（默认）= 向后兼容：两个端点无需任何头即可访问 ──
+// ── ① 空 token（默认）= 互通关闭：两个端点一律 401，且不写任何状态 ──
 {
-	const { call } = makeHarness(); // 没配 tools —— getConfig() 返回没有 tools 的对象也不能炸
+	const { call, bearer } = makeHarness(); // 没配 tools —— getConfig() 返回没有 tools 的对象也不能炸
 	const ctx = await call('GET', '/life/context');
-	assert.equal(ctx.code, 200, '空 token 时 /life/context 必须无需头可访问（兼容）');
-	assert.equal(ctx.payload.ok, true);
-	const act = await call('POST', '/life/interaction', { type: 'click', petId: 'main' });
-	assert.equal(act.code, 200, '空 token 时 /life/interaction 必须无需头可访问（兼容）');
-	assert.equal(act.payload.ok, true);
-	console.log('  ✓ 空 token：两个端点无需头即可访问（向后兼容）');
+	assert.equal(ctx.code, 401, '空 token 时 /life/context 必须拒绝');
+	assert.equal(ctx.payload.ok, false);
+	assert.equal(ctx.payload.memories, undefined, '拒绝时不得返回记忆');
+	const empty = await call('GET', '/life/context', undefined, bearer(''));
+	assert.equal(empty.code, 401, '空 token 时空 Bearer 也必须拒绝');
+	const act = await call('POST', '/life/interaction', { type: 'chat', petId: 'main', text: '伪造互动' });
+	assert.equal(act.code, 401, '空 token 时 /life/interaction 必须拒绝');
+	assert.equal(act.payload.ok, false);
+	console.log('  ✓ 空 token：两个端点默认关闭');
 }
 
 // ── ② 配置非空 token 后：无头 401 / 错 token 401 / 对 token 200 ──
@@ -152,21 +155,23 @@ function makeHarness(initialConfig = {}) {
 	const stale = await call('GET', '/life/context', undefined, bearer(gen.payload.token));
 	assert.equal(stale.code, 401, '旧 token 重新生成后必须失效');
 
-	// revoke：置空 → 回到无需鉴权
+	// revoke：置空 → 互通关闭
 	const rev = await call('POST', '/desktop/pet-token', { action: 'revoke' });
 	assert.equal(rev.code, 200);
 	assert.equal(rev.payload.hasToken, false);
 	assert.equal(rev.payload.token, undefined, 'revoke 不得返回明文');
 	assert.equal(getConfig().tools.desktopPetToken, '', 'revoke 必须把配置置空');
-	const open = await call('GET', '/life/context');
-	assert.equal(open.code, 200, 'revoke 之后回到无需鉴权');
+	const closed = await call('GET', '/life/context', undefined, bearer(regen.payload.token));
+	assert.equal(closed.code, 401, 'revoke 之后旧令牌失效且端点关闭');
+	const anon = await call('GET', '/life/context');
+	assert.equal(anon.code, 401, 'revoke 之后不得回到匿名访问');
 
 	// 管理端点自己的护栏：sameOrigin + 未知 action
 	const cross = await call('POST', '/desktop/pet-token', { action: 'generate' }, { 'sec-fetch-site': 'cross-site' });
 	assert.equal(cross.code, 403, '跨源必须 403（CSRF 防线）');
 	const bad = await call('POST', '/desktop/pet-token', { action: 'peek' });
 	assert.equal(bad.code, 400, '未知 action 必须 400');
-	console.log('  ✓ /desktop/pet-token：generate 一次明文 + 落配置即生效 + 重作换 token + revoke 回退');
+	console.log('  ✓ /desktop/pet-token：generate 一次明文 + 落配置即生效 + 重作换 token + revoke 关闭');
 }
 
 // ── ④ /models/state 暴露 desktopPet { hasToken, tokenMasked }（面板渲染依据；不含明文）──
@@ -225,4 +230,4 @@ function makeHarness(initialConfig = {}) {
 	console.log('  ✓ webServer auth：仅 /life/context 与 /life/interaction 放行匿名，管理路由保持 required');
 }
 
-console.log('✓ 桌面宠物互通令牌：空 token 兼容 / 非空 Bearer 闸 / generate-revoke 管理 / state 暴露');
+console.log('✓ 桌面宠物互通令牌：空 token 关闭 / 非空 Bearer 闸 / generate-revoke 管理 / state 暴露');

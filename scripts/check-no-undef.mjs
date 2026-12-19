@@ -2,7 +2,7 @@
 /**
  * check-no-undef.mjs —— 轻量级未定义标识符静态检查（零 npm 依赖入口）。
  *
- * 通过 `tsc --checkJs --noEmit` 对 `lib/`、`scripts/`（排除浏览器端 `client*.js`）
+ * 通过 `tsc --checkJs --noEmit` 对 `lib/`（含浏览器端 `client*.js`）、`scripts/`
  * 只筛选 `TS2304`（Cannot find name）与 `TS2552`（Cannot find name ... Did you mean），
  * 跳过全量严格类型报错，在不引入 ESLint / node_modules 的前提下拦截拼写错误与未导入标识符。
  *
@@ -53,10 +53,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 				`${rootPosix}/lib/**/*.js`,
 				`${rootPosix}/lib/**/*.mjs`,
 				`${rootPosix}/scripts/**/*.mjs`
-			],
-			exclude: [
-				`${rootPosix}/lib/client.js`,
-				`${rootPosix}/lib/client.*.js`
 			]
 		};
 		const cfgPath = join(dir, 'tsconfig.json');

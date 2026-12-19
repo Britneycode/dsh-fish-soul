@@ -26,7 +26,7 @@ jobs:
   npm-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: 判断是否纯文档改动
         if: github.event_name == 'pull_request'
         id: docs
@@ -40,7 +40,7 @@ jobs:
           # 只看「文档之外」有没有动过文件
           CODE=$(git diff --name-only "$BASE" HEAD -- . ':(exclude)**.md' ':(exclude)docs/**')
           if [ -z "$CODE" ]; then echo "only=1" >> "$GITHUB_OUTPUT"; echo "纯文档改动，跳过测试"; else echo "有代码改动"; fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
@@ -187,7 +187,7 @@ jobs:
   chromium:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # 纯文档 PR 不该起浏览器：npm-test 里有同款判断，这里上一轮漏了
       # ⇒ 只改 README 的 PR 也要白开 4 个 Chromium、跑满 ~110 秒。
       - name: 判断是否纯文档改动
@@ -199,7 +199,7 @@ jobs:
           if [ -z "$BASE" ]; then echo "::error::取不到与 ${{ github.base_ref }} 的共同祖先"; exit 1; fi
           CODE=$(git diff --name-only "$BASE" HEAD -- . ':(exclude)**.md' ':(exclude)docs/**')
           if [ -z "$CODE" ]; then echo "only=1" >> "$GITHUB_OUTPUT"; echo "纯文档改动，不起浏览器"; else echo "有代码改动"; fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: node test/parallel.mjs 4 --all --only "test/(?:douyin-browser|douyin-music|douyin-video-driver|douyin-wave12-fixes|douyin-ax-button)\.mjs$"

@@ -5,6 +5,7 @@ import { registerRoutes } from '../lib/routes.js';
 import { LifeEngine } from '../lib/life.js';
 
 const NOW = 1700000000000;
+const TOKEN = 'life-context-test-token';
 
 /** 最小 harness：内存 DB + 打桩 deps + gate 捕获真实 handler（与 smoke 同款手法）。 */
 function makeHarness(personaOverride) {
@@ -47,12 +48,12 @@ function makeHarness(personaOverride) {
 	let handler = null;
 	registerRoutes({}, {
 		db, clock: { now: () => NOW }, worker: null, life, persona,
-		getConfig: () => ({}), saveConfig: () => {}, log: () => {},
+		getConfig: () => ({ tools: { desktopPetToken: TOKEN } }), saveConfig: () => {}, log: () => {},
 		gate: { ready: (h) => { handler = h; } },
 	});
 	assert.ok(handler, 'gate 应捕获到真实 handler');
 
-	const call = async (method, path, body, headers = {}) => {
+	const call = async (method, path, body, headers = { authorization: `Bearer ${TOKEN}` }) => {
 		let code = 0, payload = null;
 		const req = body === undefined ? Readable.from([]) : Readable.from([Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]);
 		req.method = method;

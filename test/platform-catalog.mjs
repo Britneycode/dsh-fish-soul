@@ -1,0 +1,88 @@
+// Read-only catalog: bounded fixed-source fetch, validation, route wiring and UI states.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import vm from 'node:vm';
+import { loadPlatformCatalog, handlePlatformCatalogRoute } from '../lib/platform-catalog.js';
+import { registerRoutes } from '../lib/routes.js';
+
+const entry = { id: 'example', name: '示例', kind: 'fish-platform', status: 'experimental', source: { type: 'local', path: 'plugins/example' }, capabilities: ['public-read'], summary: '只读示例' };
+const registry = (plugins = [entry]) => ({ schemaVersion: 1, plugins });
+const reply = (body, status = 200) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+let call;
+const fetchImpl = async (url, init) => { call = { url, init }; return reply(registry()); };
+let result = await loadPlatformCatalog(fetchImpl);
+assert.equal(result.ok, true);
+assert.equal(call.url, 'https://raw.githubusercontent.com/Britneycode/dsh-fish-soul-platforms/main/registry.json');
+assert.equal(call.init.redirect, 'error'); assert.equal(call.init.credentials, 'omit'); assert.ok(call.init.signal);
+assert.equal(result.plugins[0].detailsUrl, 'https://github.com/Britneycode/dsh-fish-soul-platforms/tree/main/plugins/example');
+const sha = 'a'.repeat(40);
+result = await loadPlatformCatalog(async () => reply(registry([{ ...entry, source: { type: 'github', repository: 'https://github.com/owner/project', commit: sha, path: 'plugin' } }])));
+assert.equal(result.plugins[0].detailsUrl, `https://github.com/owner/project/tree/${sha}/plugin`);
+for (const data of [
+ { schemaVersion: 2, plugins: [] },
+ registry([entry, entry]),
+ registry([{ ...entry, source: { type: 'local', path: 'plugins/../secret' } }]),
+ registry([{ ...entry, source: { type: 'github', repository: 'https://github.com.evil.test/owner/repo', commit: sha, path: 'plugin' } }]),
+ registry([{ ...entry, kind: 'unknown' }]),
+ registry([{ ...entry, summary: 'bad\ntext' }]),
+ registry(Array.from({ length: 201 }, (_, i) => ({ ...entry, id: `example-${i}` })))
+]) assert.equal((await loadPlatformCatalog(async () => reply(data))).ok, false);
+assert.equal((await loadPlatformCatalog(async () => reply('{bad'))).ok, false);
+assert.equal((await loadPlatformCatalog(async () => reply('no', 500))).ok, false);
+assert.equal((await loadPlatformCatalog(async () => reply('x'.repeat(256 * 1024 + 1)))).ok, false);
+const bad = await loadPlatformCatalog(async () => { throw new Error('secret connection details'); });
+assert.equal(bad.ok, false); assert.doesNotMatch(bad.error, /secret/);
+assert.deepEqual(await loadPlatformCatalog(async () => reply(registry([]))), { ok: true, plugins: [] });
+
+// Unrelated paths are not claimed; forbidden requests never reach the fetch layer.
+assert.equal(await handlePlatformCatalogRoute({ method: 'POST', path: '/platform-catalog' }), false);
+let denied;
+assert.equal(await handlePlatformCatalogRoute({ method: 'GET', path: '/platform-catalog', req: {}, sameOrigin: () => false, send: (code) => { denied = code; } }), true);
+assert.equal(denied, 403);
+
+// Real registerRoutes dispatch: same-origin guard runs before network, query cannot select a URL.
+let handler;
+registerRoutes({ effect: (fn) => fn(), webServer: { register: ({ handler: fn }) => { handler = fn; } } }, { getConfig: () => ({}), log: () => {} });
+const oldFetch = globalThis.fetch;
+let requests = 0;
+globalThis.fetch = async (url, init) => { requests++; return fetchImpl(url, init); };
+async function invoke(headers = {}, query = '') {
+ const req = new Readable({ read() { this.push(null); } });
+ req.url = `/api/plugins/fish-soul/platform-catalog${query}`; req.method = 'GET'; req.headers = headers;
+ let code, body;
+ await handler(req, { writeHead: (c) => { code = c; }, end: (s) => { body = JSON.parse(s); } });
+ return { code, body };
+}
+try {
+ assert.equal((await invoke({ 'sec-fetch-site': 'cross-site' })).code, 403);
+ assert.equal(requests, 0);
+ const r = await invoke({ 'sec-fetch-site': 'same-origin' }, '?url=http://127.0.0.1/');
+ assert.equal(r.code, 200); assert.equal(r.body.plugins[0].id, 'example');
+ assert.equal(requests, 1); assert.match(call.url, /^https:\/\/raw\.githubusercontent\.com\//);
+} finally { globalThis.fetch = oldFetch; }
+
+// Render the actual lazy chunk with stateful hooks. Check loading, results, empty and retry.
+let factory;
+vm.runInNewContext(readFileSync(new URL('../lib/client.platform-catalog.js', import.meta.url), 'utf8'), { window: { __ModuleLoader__: { load: (x) => { factory = x.factory; } } } });
+let cursor = 0, slots = [], effect;
+const react = {
+ createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+ useState: (initial) => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], (x) => { slots[i] = typeof x === 'function' ? x(slots[i]) : x; }]; },
+ useEffect: (fn) => { effect = fn; }
+};
+const { PlatformCatalogPane } = factory(() => react);
+const h = react.createElement;
+const ui = { h, Group: (props, ...kids) => h('section', props, ...kids), Row: (props, ...kids) => h('row', props, ...kids), Tag: (text) => h('tag', {}, text), Button: (props, label) => h('button', props, label), Skeleton: () => h('loading', {}), Empty: (text) => h('empty', {}, text), Notice: (props) => h('notice', props) };
+const find = (node, type) => node && typeof node === 'object' ? [ ...(node.type === type ? [node] : []), ...(node.children ?? []).flatMap((x) => find(x, type)) ] : [];
+const render = (api) => { cursor = 0; return PlatformCatalogPane({ api, ui }); };
+let apiCalls = 0;
+const okApi = async (method, path) => { apiCalls++; assert.equal(method, 'GET'); assert.equal(path, '/platform-catalog'); return { ok: true, plugins: [{ ...entry, detailsUrl: 'https://github.com/owner/repo' }] }; };
+let tree = render(okApi); assert.equal(find(tree, 'loading').length, 1);
+effect(); await new Promise((resolve) => setImmediate(resolve));
+tree = render(okApi); assert.equal(find(tree, 'a')[0].props.href, 'https://github.com/owner/repo'); assert.equal(find(tree, 'a')[0].props.rel, 'noopener noreferrer'); assert.equal(apiCalls, 1);
+slots[0] = { ok: true, plugins: [] }; tree = render(okApi); assert.equal(find(tree, 'empty').length, 1);
+slots[0] = { ok: false, error: 'offline' }; tree = render(okApi); assert.equal(find(tree, 'notice')[0].props.desc, 'offline');
+find(tree, 'notice')[0].props.onRetry(); assert.equal(slots[1], 1);
+assert.match(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), /subtab === "platform-catalog"/);
+console.log('platform catalog: validation, bounded fetch, route and UI passed');

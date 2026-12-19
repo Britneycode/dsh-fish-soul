@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { tmpHome } from './_tmp.mjs';
 process.env.DSH_HOME = tmpHome('dsh-platform-mock-');
+let networkAttempts = 0;
+globalThis.fetch = async () => { networkAttempts++; throw new Error('offline test forbids fetch'); };
 const { apply, testHooks } = await import('../lib/index.js');
 const { MockPlatform } = await import('../lib/platform-mock.js');
 const { platformChannelId } = await import('../lib/platform-contract.js');
@@ -48,6 +50,9 @@ const mock = new MockPlatform(gw, ids);
 const event = (identity, id, extra = {}) => ({ identity, messageId: id, text: '共同标记', timeMs: Date.now(), live: true, fromSelf: false, chatType: 'private', ...extra });
 assert.equal(await mock.receive(event(base, 'disabled')), false);
 mock.start();
+gw.voiceGuardReady = false;
+assert.equal(await mock.receive(event(base, 'guard-unavailable')), false);
+gw.voiceGuardReady = true;
 const call = async (agent, name, args) => {
  assert.equal(guard({ agent, name, arguments: args }), undefined, `${name} should be allowed`);
  return await tools.get(name).execute(args, { agent });
@@ -72,6 +77,7 @@ runTurn = async (agent, msg) => {
  const context = contexts.get(agent.id)?.({ agent });
  assert.equal(typeof context, 'string', '真实上下文生成器必须已挂载');
  assert.match(context, /当前说话人/);
+ assert.match(context, /插件平台私信/);
  assert.doesNotMatch(context, /主人绝密|B站绝密/);
  for (const prior of seen) if (!(revisit && prior === seen[0])) assert.ok(!context.includes(prior), '上下文不能注入其他身份记忆');
  if (revisit) {
@@ -145,6 +151,7 @@ assert.deepEqual(mock.sent.slice(6), [
  { channelId: platformChannelId(base), text: '并发回复-A' }
 ]);
 assert.equal(qqSends, 0, '不能回落到 QQ');
+assert.equal(networkAttempts, 0, '离线测试不能尝试 fetch');
 assert.equal(await mock.receive(event(base, 'msg-0')), false);
 for (const patch of [{ live: false }, { fromSelf: true }, { chatType: 'group' }, { timeMs: Date.now() - 301000 }, { timeMs: Date.now() + 31000 }, { text: '' }]) assert.equal(await mock.receive(event(base, 'reject-' + JSON.stringify(patch), patch)), false);
 assert.equal(await mock.receive(event({ ...base, peer: 'unlisted' }, 'unauthorized')), false);

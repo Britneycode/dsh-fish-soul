@@ -31,3 +31,17 @@ Node 样例启动一个仅支持虚构操作的 Python 假进程，以标准输�
 - aiotieba 历史私信示例：<https://github.com/lumina37/aiotieba/issues/97>
 - FluxTie v1.4.0 私信与离线同步说明：<https://github.com/makise2060/FluxTie/releases/tag/v1.4.0>
 - BungleCat 的跨语言接口设计思路；不复制其代码：<https://github.com/adk23333/BungleCat>、<https://github.com/adk23333/BungleCat/blob/main/LICENSE>
+
+## aiotieba 4.9.0 离线接口检查
+
+在隔离的 Python 3.13 环境安装 `aiotieba==4.9.0` 后，可运行：
+
+```sh
+python prototypes/tieba/check-aiotieba.py
+```
+
+该检查禁止 socket 连接，不提供凭据，只检查导入、无账号的初始化与关闭、公开方法是否存在，以及旧示例使用的内部字段是否变化。`send_msg` 和 `get_group_msg` 存在；旧示例使用的 `_ws_core` 已不存在，当前客户端使用 `_ws_cores`。这不等于已找到稳定的公开私信接收接口，也不证明真实收发或断线恢复可用。
+
+安全注意：4.9.0 的私信 WebSocket 源码使用 `ws://`，并非 TLS 传输；不能仅凭这一点断言消息内容明文，但使用真实账号前必须评估传输与凭据风险。不要将测试凭据提供给聊天记录。
+
+版本固定参考：<https://github.com/lumina37/aiotieba/blob/v4.9.0/src/aiotieba/client.py>、<https://github.com/lumina37/aiotieba/blob/v4.9.0/src/aiotieba/core/websocket/core.py>。

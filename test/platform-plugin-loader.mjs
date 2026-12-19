@@ -89,7 +89,12 @@ assert.ok(globalThis.__lateStopped >= 1);
 // 真实 apply() 的配置接线：不是只测试独立 loader。
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'fish-plugin-home-'));
 globalThis.fetch = async () => { throw new Error('offline test forbids fetch'); };
-const { apply, testHooks } = await import('../lib/index.js');
+const { apply, testHooks, readConfigFile, saveConfigFile } = await import('../lib/index.js');
+const configPath = join(process.env.DSH_HOME, 'fish-soul-config.json');
+const configuredPlugin = {enabled:true, path:file, allow:[id]};
+writeFileSync(configPath, JSON.stringify({platformPlugin:configuredPlugin}));
+saveConfigFile({backup:{auto:false}}, configPath);
+assert.deepEqual(readConfigFile(configPath).value.platformPlugin, configuredPlugin, 'unrelated config saves must preserve plugin configuration');
 const cleanup = [], noop = () => {};
 const tools = new Map();
 const ctx = {
@@ -100,7 +105,7 @@ const ctx = {
  webServer: { register: () => noop }, systemPrompt: { section: () => noop, context: () => noop },
  effect(fn) { const off = fn(); if (typeof off === 'function') cleanup.push(off); return off ?? noop; }, on: () => noop
 };
-await apply(ctx, { qq: {enabled:false}, bili: {enabled:false}, douyin: {enabled:false}, embedding: {enabled:false}, update: {autoCheck:false}, backup: {auto:false}, platformPlugin: {enabled:true, path:file, allow:[id]} });
+await apply(ctx, { qq: {enabled:false}, bili: {enabled:false}, douyin: {enabled:false}, embedding: {enabled:false}, update: {autoCheck:false}, backup: {auto:false} });
 for (let i=0; i<100 && !testHooks.gateway?.platformMock; i++) await new Promise(r=>setTimeout(r,5));
 assert.ok(testHooks.gateway?.platformMock, 'apply must start the configured plugin');
 assert.ok(testHooks.gateway.voiceGuardReady, 'guard must be registered before plugin startup');

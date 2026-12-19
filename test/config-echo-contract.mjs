@@ -183,6 +183,7 @@ const KNOWN_FAILS = new Map([]);
  */
 const UNCOVERED_ROOTS = new Map([
 	['dataDir', '建库之前就要读，不经 schema 生效；读回显见 /storage/state（服务态）'],
+	['platformPlugin', '实验性插件配置只从本地配置文件读取并在重启后生效，暂不提供 Web 读写接口；文件接线由 platform-plugin-loader 测试'],
 	['attachments', '设置页读回显走附件服务，尚未接入'],
 	['lore', '世界书配置由 routes-worldinfo 管理，读回显是 worldBooks 服务态，尚未接入'],
 	['update', '更新渠道由 /update/* 管理，读回显是 updater 服务态，尚未接入'],

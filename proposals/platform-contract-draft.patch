@@ -1,0 +1,229 @@
+diff --git a/docs/_stats.md b/docs/_stats.md
+index 9d956a6..e76631b 100644
+--- a/docs/_stats.md
++++ b/docs/_stats.md
+@@ -10,13 +10,13 @@
+ | Node engines | >=22.5.0 |
+ | 运行时依赖 | 零依赖 |
+ | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
+-| `lib/` 文件数 | 137 |
+-| `test/` 磁盘 `.mjs` | 381 |
+-| 真套件数 | **367**（全部登记在 test 链：367 条） |
++| `lib/` 文件数 | 138 |
++| `test/` 磁盘 `.mjs` | 382 |
++| 真套件数 | **368**（全部登记在 test 链：368 条） |
+ | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
+ | 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
+-| 日常命令跑的套件数 | 362（= 真套件 − skip 正则命中的套件） |
+-| HEAD | `11f25af` |
++| 日常命令跑的套件数 | 363（= 真套件 − skip 正则命中的套件） |
++| HEAD | `db4d1e4` |
+ 
+ ## 机械约束闸
+ 
+diff --git a/docs/platform-contract-draft.md b/docs/platform-contract-draft.md
+new file mode 100644
+index 0000000..aa0befd
+--- /dev/null
++++ b/docs/platform-contract-draft.md
+@@ -0,0 +1,24 @@
++# 平台插件最小契约草案
++
++状态：**离线草案，不是可安装的插件 API**。本分支不加载插件、不接收任何真实平台消息，也没有插件市场。接口和字段在完成真实网关接线与隔离验证前可能改变。
++
++## 范围
++
++只考虑一个账号的私聊纯文字：插件启动、停止，向宿主报告入站事件，以及发送文字。图片、群聊、主动消息、定时消息、消息编辑、自动重试和市场都不在此阶段。
++
++建议接口：`start({ onMessage })`、`stop()` 和 `sendText({ account, peer, conversation, text })`。`start` 可能是异步操作，失败需报告；`stop` 应停止接收和清理资源。`sendText` 返回结果应区分已确认送达、失败和未知；未知不应自动重试，以免重复发送。具体回调、生命周期及失败语义仍待网关联调后确定。
++
++入站事件至少包括 `platform`、`account`、`peer`、`conversation`、平台消息 ID、正文、原始发送时间、是否为自己发的消息及是否历史回放。它们需来自可信适配器对真实身份和会话的核验；昵称不是身份。字段本身不能证明身份可信，也不能把插件代码当成安全沙箱。
++
++## 身份与授权
++
++- `platformChannelId` 把平台、账号、对方和会话四个身份完整编码进独立的 `platform:` 命名空间；字段必须非空，且不能用显示名代替稳定身份。编码只是区分身份，不是认证、加密或匿名化，不应作为秘密。
++- 网关必须在建会话、写记忆或交给模型之前验证身份、启用状态、会话类型、有效时间、历史回放、消息去重和按平台+账号+对方的白名单。授权默认拒绝。
++- 回复必须绑定当前轮已核验的完整身份；出站前再次检查启用状态与授权，不能因“统一回 QQ”、缺少身份、失败或重启而换目标或退回 QQ。
++- 插件代码与宿主同权限，用户需明确选择并信任后才能运行；本草案不提供沙箱。
++
++## 当前保护和剩余工作
++
++新命名空间的会话创建、派发和回复在本分支直接拒绝。这是临时保护，不是可用接入。现有 `platformOf` 和 `sessionChannelOf` 仍对未知前缀回落 QQ；其他路径未经完整审计，不得将真实消息送入网关。
++
++后续须覆盖：插件入口授权与拒绝、独立会话和来源标记、按平台/账号/用户隔离真实记忆和工具权限、每轮回复绑定与重放校验、失败/未知状态、停用与并发等。验收必须从真实网关入口经过真实宿主会话及真实记忆组件，使用无网络模拟插件观察出站，并回归现有 QQ/B站/抖音行为。该验证完成前不要开放插件加载。
+diff --git a/lib/gateway-dispatch.js b/lib/gateway-dispatch.js
+index 204ed6a..c1ac0e9 100644
+--- a/lib/gateway-dispatch.js
++++ b/lib/gateway-dispatch.js
+@@ -3,6 +3,7 @@ import { findChatSession, listChatSessions, findPersonByQq, findPersonByBili, fi
+ import { normalizeMessageEvent, sanitizeName, sanitizeUserText } from './channels/onebot.js';
+ import { platformOf, splitChannelId, sessionChannelOf, textOfUserMessage, masterTagOf } from './gateway-util.js';
+ import { adapterOf } from './douyin-adapter.js';
++import { isPlatformChannel } from './platform-contract.js';
+ import { 提取正文, 提取图块 } from './channels/vendor/qq-bridge.js';
+ import { OVERFLOW_SESSION_KEY, SWITCH_BLOCKED_SESSION_KEY } from './gateway-session.js';
+ 
+@@ -176,6 +177,7 @@ export const dispatchMethods = {
+ 	},
+ 
+ 	async dispatch(channelId, items, opts = {}) {
++		if (isPlatformChannel(channelId)) throw new Error('平台插件接入尚未启用');
+ 		if (this.stopped || items.length === 0) return;
+ 		// 每轮一条操作链 id：决策（decisions）和装置日志（diag）都带上它，
+ 		// 面板里能把「收到 → 是否回复 → 发送结果 / 失败」串起来看。
+diff --git a/lib/gateway-session.js b/lib/gateway-session.js
+index 30a8206..2f14d43 100644
+--- a/lib/gateway-session.js
++++ b/lib/gateway-session.js
+@@ -7,6 +7,7 @@ import { platformOf, splitChannelId, normalizeRelayId, service } from './gateway
+ import { isPtcPresetDocument, hasCompletePersona, isPtcToolScope } from './preset-doc.js';
+ import { protectAgentPersona } from './persona-shadow.js';
+ import { adapterOf } from './douyin-adapter.js';
++import { isPlatformChannel } from './platform-contract.js';
+ 
+ /**
+  * 记忆类工具：与「谁在说话」无关 —— 归属由工具自己按说话人决定，认不出说话人就什么都不做。
+@@ -672,6 +673,7 @@ export const sessionMethods = {
+ 
+ 	/** 拿到某个聊天对应的活会话（没有就恢复或新建）。 */
+ 	async ensureSession(chat) {
++		if (isPlatformChannel(chat?.channelId)) throw new Error('平台插件接入尚未启用');
+ 		// #78 第 2 步：B站 / 抖音 私聊用的是同一个人的 QQ 私聊会话（见 sessionOwnerChat）
+ 		const owner = this.sessionOwnerChat(chat);
+ 		const key = owner.channelId;
+@@ -897,6 +899,7 @@ export const sessionMethods = {
+ 	},
+ 
+ 	async createSession(chat, workspacePath = this.workspacePath(), mergeFrom = '', { keepTitle = '' } = {}) {
++		if (isPlatformChannel(chat?.channelId) || isPlatformChannel(mergeFrom)) throw new Error('平台插件接入尚未启用');
+ 		const agents = this.agentsService();
+ 		const ws = await this.ensureWorkspace(workspacePath);
+ 		const sessionId = `fish-soul-${randomUUID()}`;
+diff --git a/lib/gateway.js b/lib/gateway.js
+index 4bafdd4..e6cf9aa 100644
+--- a/lib/gateway.js
++++ b/lib/gateway.js
+@@ -34,6 +34,7 @@ import { stripForSpeech } from './tts-text.js';
+ import { saveVoiceFile, voiceIncomingEpoch, audioExt } from './voice-files.js';
+ import { typingDelayMs, interjectScore, interjectConfig, platformOf, splitChannelId, sessionChannelOf, isGroupChannelId, parseClosing, clampReplyWindow, masterTagOf, normalizeDeliveryMode, applyManualName } from './gateway-util.js';
+ import { mediaMethods } from './gateway-media.js';
++import { isPlatformChannel } from './platform-contract.js';
+ import { Outbox, classifySendError } from './outbox.js';
+ import { safeDownload } from './safe-download.js';
+ import { behaviorMethods } from './gateway-behavior.js';
+@@ -1181,6 +1182,8 @@ export class ChatGateway extends gatewayMixins() {
+ 	async sendReply(sessionId, st) {
+ 		const bound = this.bound.get(sessionId);
+ 		if (bound === undefined) return false;
++		// 未完成真实插件路由前，任一侧为预留平台都拒绝，不能回落到 QQ。
++		if (isPlatformChannel(bound.channel_id) || isPlatformChannel(st?.channelId)) return false;
+ 		// 抖音的目标会话 ID（`0:1:uidA:uidB`）。发送前要拿它确认「打开的还是这个人的会话」——
+ 		// 昵称只能用来找会话，撞名或改名时会静默发给错的人。入队时也带着它，重发才不会发错。
+ 		// 🔴 必须声明在**所有使用点之前**：原来它在函数后半段才 `const`，
+diff --git a/lib/platform-contract.js b/lib/platform-contract.js
+new file mode 100644
+index 0000000..5595092
+--- /dev/null
++++ b/lib/platform-contract.js
+@@ -0,0 +1,36 @@
++// 预留平台插件命名空间。此文件只定义身份编码，不加载插件或接收真实消息。
++const PREFIX = 'platform:';
++const fields = ['platform', 'account', 'peer', 'conversation'];
++
++export function isPlatformChannel(value) {
++	return typeof value === 'string' && value.startsWith(PREFIX);
++}
++
++function validIdentity(identity) {
++	return identity !== null && typeof identity === 'object' && !Array.isArray(identity)
++		&& Object.keys(identity).length === fields.length
++		&& fields.every((key) => typeof identity[key] === 'string' && identity[key].length > 0
++			&& identity[key].trim() === identity[key] && Buffer.byteLength(identity[key], 'utf8') <= 256
++			&& !/[\u0000-\u001f\u007f]/u.test(identity[key]))
++		&& /^[a-z][a-z0-9-]{0,47}$/.test(identity.platform);
++}
++
++/** 四个字段一起参与会话标识；显示名不参与身份。 */
++export function platformChannelId(identity) {
++	if (!validIdentity(identity)) throw new TypeError('invalid platform identity');
++	const value = fields.map((key) => identity[key]);
++	return PREFIX + Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
++}
++
++/** 只接受本编码器产生的规范形式；非法值返回 null。 */
++export function parsePlatformChannelId(channelId) {
++	if (!isPlatformChannel(channelId)) return null;
++	const encoded = channelId.slice(PREFIX.length);
++	if (!/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length > 5500) return null;
++	try {
++		const value = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
++		if (!Array.isArray(value) || value.length !== fields.length) return null;
++		const identity = Object.fromEntries(fields.map((key, i) => [key, value[i]]));
++		return validIdentity(identity) && platformChannelId(identity) === channelId ? identity : null;
++	} catch { return null; }
++}
+diff --git a/package.json b/package.json
+index c259a7c..be5f88a 100644
+--- a/package.json
++++ b/package.json
+@@ -64,7 +64,7 @@
+ 		}
+ 	},
+ 	"scripts": {
+-		"test": "node test/check-test-chain.mjs && node scripts/gen-docs-stats.mjs --check && node test/check-suite-count.mjs && node test/check-suite-count-rule.mjs && node test/check-test-integrity.mjs && node test/check-test-integrity-rule.mjs && node scripts/check-no-undef.mjs && node test/red-verify-rule.mjs && node test/check-schemastery-contract.mjs && node test/check-schemastery-contract-rule.mjs && node test/config-shape-contract.mjs && node test/config-echo-contract.mjs && node test/affected-suites-clean.mjs && node test/new-export-gate-rule.mjs && node test/check-commit-author.mjs && node test/check-docs-version-refs.mjs && node test/affected-suites-test.mjs && node test/check-commit-author-rule.mjs && node test/check-commit-author-wire.mjs && node test/check-docs-version-refs-rule.mjs && node test/check-docs-version-refs-wire.mjs && node test/check-release-version.mjs && node test/wire-helper.mjs && node test/marker-audit.mjs && node test/douyin-send.mjs && node test/douyin-mechanism.mjs && node test/douyin-route.mjs && node test/douyin-adapter.mjs && node test/douyin-contract.mjs && node test/memory-bulk-move.mjs && node test/safe-download.mjs && node test/douyin-exact-id.mjs && node test/douyin-pb-init.mjs && node test/douyin-conversation.mjs && node test/douyin-inbox.mjs && node test/douyin-quarantine.mjs && node test/douyin-send-target.mjs && node test/douyin-send-exclusive.mjs && node test/douyin-gap-dedupe.mjs && node test/douyin-message-id-dedupe.mjs && node test/douyin-push-poll-dedupe.mjs && node test/douyin-content-dedupe.mjs && node test/douyin-share-card-dedupe.mjs && node test/douyin-share-card-dom.mjs && node test/douyin-inline-share.mjs && node test/douyin-short-link.mjs && node test/douyin-inline-ledger.mjs && node test/douyin-group-chat.mjs && node test/douyin-group-read.mjs && node test/douyin-group-reply.mjs && node test/session-overflow-recycle.mjs && node test/douyin-read-fail-retry.mjs && node test/douyin-read-cache.mjs && node test/douyin-dm-media-conv.mjs && node test/douyin-meta-lines.mjs && node test/douyin-read-fail-retry-poll.mjs && node test/douyin-live-fails.mjs && node test/douyin-inbox-contract.mjs && node test/person-attribution.mjs && node test/memory-owner-reassign.mjs && node test/douyin-poll-and-timer-safety.mjs && node test/p2-limits.mjs && node test/resource-safety.mjs && node test/leftover-edge-cases.mjs && node test/douyin-master-person-merge.mjs && node test/douyin-master-uid.mjs && node test/douyin-identity-e2e.mjs && node test/douyin-note-upload-poll.mjs && node test/douyin-post-jobs.mjs && node test/douyin-video-post.mjs && node test/douyin-video-trigger.mjs && node test/douyin-video-driver.mjs && node test/retrieval-filtered-vectors.mjs && node test/retrieval-relation-383.mjs && node test/security-boundaries.mjs && node test/douyin-cdp-cursor.mjs && node test/douyin-nav-timeout.mjs && node test/persona-isolation.mjs && node test/prompts.mjs && node test/prompts-route.mjs && node test/diary-topics-217.mjs && node test/smoke.mjs && node test/life-context-interaction.mjs && node test/life-pet-token.mjs && node test/desktop-pet-token-panel.mjs && node test/life-clock-refresh.mjs && node test/browser-launch-early-exit.mjs && node test/douyin-browser.mjs && node test/douyin-crash-restore.mjs && node test/douyin-page-alive.mjs && node test/douyin-eval-timeout.mjs && node test/douyin-bridge-timeout.mjs && node test/douyin-goto-budget.mjs && node test/douyin-goto-eval-budget.mjs && node test/douyin-music.mjs && node test/douyin-ax-button.mjs && node test/startup-gate.mjs && node test/outbox.mjs && node test/import-coverage.mjs && node test/update-check.mjs && node test/update-channel.mjs && node test/issue-fixes.mjs && node test/import-resume.mjs && node test/maibot-extras.mjs && node test/slang-global.mjs && node test/worldinfo.mjs && node test/memory-bulk.mjs && node test/memory-tiers.mjs && node test/retrieval-tier-weights.mjs && node test/retrieval-tier-weights-route.mjs && node test/memory-weekly.mjs && node test/issue-98-self-archive.mjs && node test/issue-99-memory-order.mjs && node test/issue-115-memory-date.mjs && node test/issue-119-memory-page.mjs && node test/issue-125-memory-filter.mjs && node test/issue-78-diagnostic.mjs && node test/memory-storage.mjs && node test/memory-storage-restore.mjs && node test/backup-restore.mjs && node test/douyin-group.mjs && node test/review-fixes.mjs && node test/at-reads-video.mjs && node test/search-source.mjs && node test/followups.mjs && node test/detail-config.mjs && node test/qq-send-any-image.mjs && node test/qq-read-attachment.mjs && node test/qq-batch-window.mjs && node test/llm-roomy-budget.mjs && node test/llm-failure-backoff.mjs && node test/llm-budget-and-social-backoff.mjs && node test/comment-video.mjs && node test/frames.mjs && node test/bili-link-read-budget-450.mjs && node test/face-name.mjs && node test/comment-reply.mjs && node test/chat-comment.mjs && node test/at-target.mjs && node test/quota-caps.mjs && node test/client-lint.mjs && node test/client-panels.mjs && node test/dsh-desktop.mjs && node test/dsh-desktop-as-master.mjs && node test/desktop-as-master-switch.mjs && node test/group-mention-only.mjs && node test/qq-private-allowlist.mjs && node test/issue-59-interject.mjs && node test/issue-59-diagnose.mjs && node test/diag-douyin-running.mjs && node test/sticker-backfill.mjs && node test/issue-118-sticker-diagnostics.mjs && node test/sticker-manage.mjs && node test/bili-emotes.mjs && node test/qq-outbound-sanitize.mjs && node test/repeat-guard-cross-turn.mjs && node test/voice-paragraph-split.mjs && node test/voice-paragraph-split-wire.mjs && node test/person-delete.mjs && node test/qq-group-admin.mjs && node test/douyin-recovery.mjs && node test/session-preset.mjs && node test/preset-host-compat.mjs && node test/qq-connect-error.mjs && node test/douyin-comment-bridge.mjs && node test/douyin-comment-write-unknown.mjs && node test/douyin-reply-verify-status.mjs && node test/bili-comment-emoji.mjs && node test/douyin-state-echo.mjs && node test/issue-75-proactive.mjs && node test/issue-76-capability.mjs && node test/douyin-http-browse.mjs && node test/douyin-verify-backoff.mjs && node test/douyin-digg-bridge.mjs && node test/memory-evidence-transcript.mjs && node test/chat-archive-default.mjs && node test/issue-113-desktop-archive.mjs && node test/dream-transcript-wire.mjs && node test/douyin-frames-collect.mjs && node test/master-qq-uin-rebind.mjs && node test/douyin-session-health.mjs && node test/douyin-delivered.mjs && node test/douyin-card-share.mjs && node test/douyin-push-drop.mjs && node test/douyin-stranger-dm.mjs && node test/douyin-uid-binding.mjs && node test/image-webp-fallback.mjs && node test/douyin-emoji-fallback.mjs && node test/douyin-panel-width-threshold.mjs && node test/douyin-emoji-panel-close.mjs && node test/douyin-cli-rows-backend.mjs && node test/relay-other-platform.mjs && node test/relay-to-friend.mjs && node test/relay-sender-id.mjs && node test/data-dir.mjs && node test/data-dir-panel.mjs && node test/dsh-home-guard.mjs && node test/relay-config-route.mjs && node test/share-fallback.mjs && node test/share-quota-refund.mjs && node test/issue-101-voice-files.mjs && node test/voice-volcengine.mjs && node test/voice-minimax-dashscope.mjs && node test/bili-switch-persist.mjs && node test/cross-channel-context.mjs && node test/reply-target.mjs && node test/shared-session.mjs && node test/outbound-quote-and-images.mjs && node test/sticker-bracket-fallback.mjs && node test/dream-transcript-scope.mjs && node test/memory-date-context.mjs && node test/memory-time-dedupe.mjs && node test/context-source-platform.mjs && node test/memory-source-label.mjs && node test/issue-239-maxtokens-wire.mjs && node test/llm-reasoning-effort.mjs && node test/qq-quote-reply.mjs && node test/qq-quote-route.mjs && node test/qq-delivery-mode.mjs && node test/issue-239-maxtokens.mjs && node test/pending-delivery.mjs && node test/recall-window-78.mjs && node test/memory-recall-recent-78.mjs && node test/client-syntax.mjs && node test/diag-log.mjs && node test/diag-log-dedupe-detail.mjs && node test/llm-diag-error.mjs && node test/check-rings.mjs && node test/release-workflow.mjs && node test/sticker-import-gif.mjs && node test/sticker-real-gif.mjs && node test/sticker-upload-binary.mjs && node test/sticker-vision-tags.mjs && node test/sticker-manual-tags.mjs && node test/sticker-auto-name.mjs && node test/self-update.mjs && node test/group-list.mjs && node test/douyin-inbox-noise.mjs && node test/douyin-inbox-diag.mjs && node test/douyin-inbox-stuck.mjs && node test/reply-window.mjs && node test/douyin-sticker-heuristic.mjs && node test/douyin-image-boundary.mjs && node test/media-image-boundary.mjs && node test/douyin-comment-identity-cid.mjs && node test/douyin-comment-panel-status.mjs && node test/qq-mention-only-echo.mjs && node test/bili-panel-pagination.mjs && node test/bili-comment-link.mjs && node test/bili-comment-visibility.mjs && node test/bili-allowlist.mjs && node test/douyin-master-uid-mismatch.mjs && node test/vision-model.mjs && node test/vision-pass-image-331.mjs && node test/image-inbound-fail.mjs && node test/group-backlog-images.mjs && node test/group-master-tag.mjs && node test/check-route-guard.mjs && node test/check-client-imports.mjs && node test/chat-archive-fts.mjs && node test/chat-search-tool.mjs && node test/memory-invalidate-kind.mjs && node test/dream-merge-duplicates.mjs && node test/mood-guard.mjs && node test/persona-moods-persist.mjs && node test/time-awareness.mjs && node test/tts-strip-emoji.mjs && node test/session-reset-route.mjs && node test/check-secrets.mjs && node test/check-secrets-nickname.mjs && node test/check-docs-freshness.mjs && node test/check-package-json-format.mjs && node test/wire-limits.mjs && node test/check-chromium-suites.mjs && node test/check-ci-workflow-invariants.mjs && node test/check-no-stash-scripts.mjs && node test/douyin-video-wire.mjs && node test/douyin-self-uid.mjs && node test/douyin-group-cursor.mjs && node test/douyin-dom-text.mjs && node test/video-gen.mjs && node test/scheduled-tasks.mjs && node test/scheduled-tasks-ui.mjs && node test/douyin-wave12-fixes.mjs && node test/prefetch-vec-await.mjs && node test/wave2-token-optimizations.mjs && node test/wave3-memory-retrieval.mjs && node test/rc5-token-inflation.mjs && node test/pending-surfaced-closure.mjs && node test/memory-digest-retry-239.mjs && node test/issue-244-paragraph-split.mjs && node test/issue-244-cleanout-e2e.mjs && node test/issue-269-qq-split-budget.mjs && node test/voice-mention-guard.mjs && node test/issue-247-media-url.mjs && node test/check-fork-pr-gate.mjs && node test/check-pr-hygiene.mjs && node test/check-import-cycles.mjs && node test/check-file-size-budget.mjs && node test/check-file-size-budget-rule.mjs && node test/check-silent-catch.mjs && node test/check-silent-catch-rule.mjs && node test/douyin-cookie-refresh.mjs && node test/douyin-back-to-list.mjs && node test/douyin-fastpath.mjs && node test/douyin-post-id-backfill.mjs && node test/douyin-canary-panel.mjs && node test/douyin-note-text.mjs && node test/bili-playback.mjs && node test/prompts-diary.mjs && node test/interject-interest.mjs && node test/transcript-master-only.mjs && node test/usage-visualization.mjs && node test/douyin-media-id-dedupe.mjs && node test/douyin-social-cli.mjs && node test/douyin-hybrid-driver-contract.mjs && node test/douyin-phase1-quality-resume.mjs && node test/douyin-phase2-stability.mjs && node test/douyin-phase2-p1-followups.mjs && node test/douyin-phase3-intelligence.mjs && node test/douyin-fromme-self-match.mjs && node test/douyin-verify-sent.mjs && node test/douyin-send-failfast.mjs && node test/douyin-group-push-park.mjs && node test/dedupe-inner-repeat.mjs && node test/strip-model-tags-suffix.mjs && node test/issue-306-cleanout-adopt.mjs && node test/client-visibility-poll.mjs && node test/douyin-openmotion-panel.mjs && node test/client-douyin-hook-order.mjs && node test/llm-pricing.mjs && node test/tools-extra-allow.mjs && node test/douyin-group-nickname.mjs && node test/vision-pass-image-toggle.mjs && node test/check-bridge-versions.mjs && node test/check-unhandled-void.mjs && node test/check-dep-methods.mjs && node test/reasoning-leak-guard.mjs && node test/english-reasoning-leak-guard.mjs && node test/douyin-music-family-dedupe.mjs && node test/douyin-enterchat-deadline.mjs && node test/douyin-emoji-cooldown.mjs && node test/douyin-emoji-persist.mjs && node test/life-status-snapshot.mjs && node test/life-status-panel.mjs && node test/stable-channel.mjs && node test/diag-op-chain.mjs && node test/douyin-poll-budget.mjs && node test/diag-log-hardening.mjs && node test/douyin-enterchat-name.mjs && node test/douyin-current-peer.mjs && node test/host-030-tools-compat.mjs && node test/archived-sessions-pagination.mjs && node test/issue-404-douyin-group-tools.mjs && node test/retrieval-relation-weight-415.mjs && node test/issue-403-display-name.mjs && node test/douyin-emoji-dedupe.mjs && node test/issue-410-read-budget.mjs && node test/issue-404-douyin-group-tools-wire.mjs && node test/issue-410-read-budget-wire.mjs && node test/issue-405-panel-tab-persist.mjs && node test/douyin-push-name-ttl.mjs && node test/douyin-cursor-ownership.mjs && node test/memory-unanswered-idempotent.mjs && node test/douyin-unattributed-notice.mjs && node test/douyin-inbox-conv-dedupe.mjs && node test/douyin-fresh-conv-verify.mjs && node test/wechat-adapter.mjs && node test/issue-455-tool-privacy.mjs",
++		"test": "node test/check-test-chain.mjs && node scripts/gen-docs-stats.mjs --check && node test/check-suite-count.mjs && node test/check-suite-count-rule.mjs && node test/check-test-integrity.mjs && node test/check-test-integrity-rule.mjs && node scripts/check-no-undef.mjs && node test/red-verify-rule.mjs && node test/check-schemastery-contract.mjs && node test/check-schemastery-contract-rule.mjs && node test/config-shape-contract.mjs && node test/config-echo-contract.mjs && node test/affected-suites-clean.mjs && node test/new-export-gate-rule.mjs && node test/check-commit-author.mjs && node test/check-docs-version-refs.mjs && node test/affected-suites-test.mjs && node test/check-commit-author-rule.mjs && node test/check-commit-author-wire.mjs && node test/check-docs-version-refs-rule.mjs && node test/check-docs-version-refs-wire.mjs && node test/check-release-version.mjs && node test/wire-helper.mjs && node test/marker-audit.mjs && node test/douyin-send.mjs && node test/douyin-mechanism.mjs && node test/douyin-route.mjs && node test/douyin-adapter.mjs && node test/douyin-contract.mjs && node test/memory-bulk-move.mjs && node test/safe-download.mjs && node test/douyin-exact-id.mjs && node test/douyin-pb-init.mjs && node test/douyin-conversation.mjs && node test/douyin-inbox.mjs && node test/douyin-quarantine.mjs && node test/douyin-send-target.mjs && node test/douyin-send-exclusive.mjs && node test/douyin-gap-dedupe.mjs && node test/douyin-message-id-dedupe.mjs && node test/douyin-push-poll-dedupe.mjs && node test/douyin-content-dedupe.mjs && node test/douyin-share-card-dedupe.mjs && node test/douyin-share-card-dom.mjs && node test/douyin-inline-share.mjs && node test/douyin-short-link.mjs && node test/douyin-inline-ledger.mjs && node test/douyin-group-chat.mjs && node test/douyin-group-read.mjs && node test/douyin-group-reply.mjs && node test/session-overflow-recycle.mjs && node test/douyin-read-fail-retry.mjs && node test/douyin-read-cache.mjs && node test/douyin-dm-media-conv.mjs && node test/douyin-meta-lines.mjs && node test/douyin-read-fail-retry-poll.mjs && node test/douyin-live-fails.mjs && node test/douyin-inbox-contract.mjs && node test/person-attribution.mjs && node test/memory-owner-reassign.mjs && node test/douyin-poll-and-timer-safety.mjs && node test/p2-limits.mjs && node test/resource-safety.mjs && node test/leftover-edge-cases.mjs && node test/douyin-master-person-merge.mjs && node test/douyin-master-uid.mjs && node test/douyin-identity-e2e.mjs && node test/douyin-note-upload-poll.mjs && node test/douyin-post-jobs.mjs && node test/douyin-video-post.mjs && node test/douyin-video-trigger.mjs && node test/douyin-video-driver.mjs && node test/retrieval-filtered-vectors.mjs && node test/retrieval-relation-383.mjs && node test/security-boundaries.mjs && node test/douyin-cdp-cursor.mjs && node test/douyin-nav-timeout.mjs && node test/persona-isolation.mjs && node test/prompts.mjs && node test/prompts-route.mjs && node test/diary-topics-217.mjs && node test/smoke.mjs && node test/life-context-interaction.mjs && node test/life-pet-token.mjs && node test/desktop-pet-token-panel.mjs && node test/life-clock-refresh.mjs && node test/browser-launch-early-exit.mjs && node test/douyin-browser.mjs && node test/douyin-crash-restore.mjs && node test/douyin-page-alive.mjs && node test/douyin-eval-timeout.mjs && node test/douyin-bridge-timeout.mjs && node test/douyin-goto-budget.mjs && node test/douyin-goto-eval-budget.mjs && node test/douyin-music.mjs && node test/douyin-ax-button.mjs && node test/startup-gate.mjs && node test/outbox.mjs && node test/import-coverage.mjs && node test/update-check.mjs && node test/update-channel.mjs && node test/issue-fixes.mjs && node test/import-resume.mjs && node test/maibot-extras.mjs && node test/slang-global.mjs && node test/worldinfo.mjs && node test/memory-bulk.mjs && node test/memory-tiers.mjs && node test/retrieval-tier-weights.mjs && node test/retrieval-tier-weights-route.mjs && node test/memory-weekly.mjs && node test/issue-98-self-archive.mjs && node test/issue-99-memory-order.mjs && node test/issue-115-memory-date.mjs && node test/issue-119-memory-page.mjs && node test/issue-125-memory-filter.mjs && node test/issue-78-diagnostic.mjs && node test/memory-storage.mjs && node test/memory-storage-restore.mjs && node test/backup-restore.mjs && node test/douyin-group.mjs && node test/review-fixes.mjs && node test/at-reads-video.mjs && node test/search-source.mjs && node test/followups.mjs && node test/detail-config.mjs && node test/qq-send-any-image.mjs && node test/qq-read-attachment.mjs && node test/qq-batch-window.mjs && node test/llm-roomy-budget.mjs && node test/llm-failure-backoff.mjs && node test/llm-budget-and-social-backoff.mjs && node test/comment-video.mjs && node test/frames.mjs && node test/bili-link-read-budget-450.mjs && node test/face-name.mjs && node test/comment-reply.mjs && node test/chat-comment.mjs && node test/at-target.mjs && node test/quota-caps.mjs && node test/client-lint.mjs && node test/client-panels.mjs && node test/dsh-desktop.mjs && node test/dsh-desktop-as-master.mjs && node test/desktop-as-master-switch.mjs && node test/group-mention-only.mjs && node test/qq-private-allowlist.mjs && node test/issue-59-interject.mjs && node test/issue-59-diagnose.mjs && node test/diag-douyin-running.mjs && node test/sticker-backfill.mjs && node test/issue-118-sticker-diagnostics.mjs && node test/sticker-manage.mjs && node test/bili-emotes.mjs && node test/qq-outbound-sanitize.mjs && node test/repeat-guard-cross-turn.mjs && node test/voice-paragraph-split.mjs && node test/voice-paragraph-split-wire.mjs && node test/person-delete.mjs && node test/qq-group-admin.mjs && node test/douyin-recovery.mjs && node test/session-preset.mjs && node test/preset-host-compat.mjs && node test/qq-connect-error.mjs && node test/douyin-comment-bridge.mjs && node test/douyin-comment-write-unknown.mjs && node test/douyin-reply-verify-status.mjs && node test/bili-comment-emoji.mjs && node test/douyin-state-echo.mjs && node test/issue-75-proactive.mjs && node test/issue-76-capability.mjs && node test/douyin-http-browse.mjs && node test/douyin-verify-backoff.mjs && node test/douyin-digg-bridge.mjs && node test/memory-evidence-transcript.mjs && node test/chat-archive-default.mjs && node test/issue-113-desktop-archive.mjs && node test/dream-transcript-wire.mjs && node test/douyin-frames-collect.mjs && node test/master-qq-uin-rebind.mjs && node test/douyin-session-health.mjs && node test/douyin-delivered.mjs && node test/douyin-card-share.mjs && node test/douyin-push-drop.mjs && node test/douyin-stranger-dm.mjs && node test/douyin-uid-binding.mjs && node test/image-webp-fallback.mjs && node test/douyin-emoji-fallback.mjs && node test/douyin-panel-width-threshold.mjs && node test/douyin-emoji-panel-close.mjs && node test/douyin-cli-rows-backend.mjs && node test/relay-other-platform.mjs && node test/relay-to-friend.mjs && node test/relay-sender-id.mjs && node test/data-dir.mjs && node test/data-dir-panel.mjs && node test/dsh-home-guard.mjs && node test/relay-config-route.mjs && node test/share-fallback.mjs && node test/share-quota-refund.mjs && node test/issue-101-voice-files.mjs && node test/voice-volcengine.mjs && node test/voice-minimax-dashscope.mjs && node test/bili-switch-persist.mjs && node test/cross-channel-context.mjs && node test/reply-target.mjs && node test/shared-session.mjs && node test/outbound-quote-and-images.mjs && node test/sticker-bracket-fallback.mjs && node test/dream-transcript-scope.mjs && node test/memory-date-context.mjs && node test/memory-time-dedupe.mjs && node test/context-source-platform.mjs && node test/memory-source-label.mjs && node test/issue-239-maxtokens-wire.mjs && node test/llm-reasoning-effort.mjs && node test/qq-quote-reply.mjs && node test/qq-quote-route.mjs && node test/qq-delivery-mode.mjs && node test/issue-239-maxtokens.mjs && node test/pending-delivery.mjs && node test/recall-window-78.mjs && node test/memory-recall-recent-78.mjs && node test/client-syntax.mjs && node test/diag-log.mjs && node test/diag-log-dedupe-detail.mjs && node test/llm-diag-error.mjs && node test/check-rings.mjs && node test/release-workflow.mjs && node test/sticker-import-gif.mjs && node test/sticker-real-gif.mjs && node test/sticker-upload-binary.mjs && node test/sticker-vision-tags.mjs && node test/sticker-manual-tags.mjs && node test/sticker-auto-name.mjs && node test/self-update.mjs && node test/group-list.mjs && node test/douyin-inbox-noise.mjs && node test/douyin-inbox-diag.mjs && node test/douyin-inbox-stuck.mjs && node test/reply-window.mjs && node test/douyin-sticker-heuristic.mjs && node test/douyin-image-boundary.mjs && node test/media-image-boundary.mjs && node test/douyin-comment-identity-cid.mjs && node test/douyin-comment-panel-status.mjs && node test/qq-mention-only-echo.mjs && node test/bili-panel-pagination.mjs && node test/bili-comment-link.mjs && node test/bili-comment-visibility.mjs && node test/bili-allowlist.mjs && node test/douyin-master-uid-mismatch.mjs && node test/vision-model.mjs && node test/vision-pass-image-331.mjs && node test/image-inbound-fail.mjs && node test/group-backlog-images.mjs && node test/group-master-tag.mjs && node test/check-route-guard.mjs && node test/check-client-imports.mjs && node test/chat-archive-fts.mjs && node test/chat-search-tool.mjs && node test/memory-invalidate-kind.mjs && node test/dream-merge-duplicates.mjs && node test/mood-guard.mjs && node test/persona-moods-persist.mjs && node test/time-awareness.mjs && node test/tts-strip-emoji.mjs && node test/session-reset-route.mjs && node test/check-secrets.mjs && node test/check-secrets-nickname.mjs && node test/check-docs-freshness.mjs && node test/check-package-json-format.mjs && node test/wire-limits.mjs && node test/check-chromium-suites.mjs && node test/check-ci-workflow-invariants.mjs && node test/check-no-stash-scripts.mjs && node test/douyin-video-wire.mjs && node test/douyin-self-uid.mjs && node test/douyin-group-cursor.mjs && node test/douyin-dom-text.mjs && node test/video-gen.mjs && node test/scheduled-tasks.mjs && node test/scheduled-tasks-ui.mjs && node test/douyin-wave12-fixes.mjs && node test/prefetch-vec-await.mjs && node test/wave2-token-optimizations.mjs && node test/wave3-memory-retrieval.mjs && node test/rc5-token-inflation.mjs && node test/pending-surfaced-closure.mjs && node test/memory-digest-retry-239.mjs && node test/issue-244-paragraph-split.mjs && node test/issue-244-cleanout-e2e.mjs && node test/issue-269-qq-split-budget.mjs && node test/voice-mention-guard.mjs && node test/issue-247-media-url.mjs && node test/check-fork-pr-gate.mjs && node test/check-pr-hygiene.mjs && node test/check-import-cycles.mjs && node test/check-file-size-budget.mjs && node test/check-file-size-budget-rule.mjs && node test/check-silent-catch.mjs && node test/check-silent-catch-rule.mjs && node test/douyin-cookie-refresh.mjs && node test/douyin-back-to-list.mjs && node test/douyin-fastpath.mjs && node test/douyin-post-id-backfill.mjs && node test/douyin-canary-panel.mjs && node test/douyin-note-text.mjs && node test/bili-playback.mjs && node test/prompts-diary.mjs && node test/interject-interest.mjs && node test/transcript-master-only.mjs && node test/usage-visualization.mjs && node test/douyin-media-id-dedupe.mjs && node test/douyin-social-cli.mjs && node test/douyin-hybrid-driver-contract.mjs && node test/douyin-phase1-quality-resume.mjs && node test/douyin-phase2-stability.mjs && node test/douyin-phase2-p1-followups.mjs && node test/douyin-phase3-intelligence.mjs && node test/douyin-fromme-self-match.mjs && node test/douyin-verify-sent.mjs && node test/douyin-send-failfast.mjs && node test/douyin-group-push-park.mjs && node test/dedupe-inner-repeat.mjs && node test/strip-model-tags-suffix.mjs && node test/issue-306-cleanout-adopt.mjs && node test/client-visibility-poll.mjs && node test/douyin-openmotion-panel.mjs && node test/client-douyin-hook-order.mjs && node test/llm-pricing.mjs && node test/tools-extra-allow.mjs && node test/douyin-group-nickname.mjs && node test/vision-pass-image-toggle.mjs && node test/check-bridge-versions.mjs && node test/check-unhandled-void.mjs && node test/check-dep-methods.mjs && node test/reasoning-leak-guard.mjs && node test/english-reasoning-leak-guard.mjs && node test/douyin-music-family-dedupe.mjs && node test/douyin-enterchat-deadline.mjs && node test/douyin-emoji-cooldown.mjs && node test/douyin-emoji-persist.mjs && node test/life-status-snapshot.mjs && node test/life-status-panel.mjs && node test/stable-channel.mjs && node test/diag-op-chain.mjs && node test/douyin-poll-budget.mjs && node test/diag-log-hardening.mjs && node test/douyin-enterchat-name.mjs && node test/douyin-current-peer.mjs && node test/host-030-tools-compat.mjs && node test/archived-sessions-pagination.mjs && node test/issue-404-douyin-group-tools.mjs && node test/retrieval-relation-weight-415.mjs && node test/issue-403-display-name.mjs && node test/douyin-emoji-dedupe.mjs && node test/issue-410-read-budget.mjs && node test/issue-404-douyin-group-tools-wire.mjs && node test/issue-410-read-budget-wire.mjs && node test/issue-405-panel-tab-persist.mjs && node test/douyin-push-name-ttl.mjs && node test/douyin-cursor-ownership.mjs && node test/memory-unanswered-idempotent.mjs && node test/douyin-unattributed-notice.mjs && node test/douyin-inbox-conv-dedupe.mjs && node test/douyin-fresh-conv-verify.mjs && node test/wechat-adapter.mjs && node test/platform-contract-draft.mjs && node test/issue-455-tool-privacy.mjs",
+ 		"test:douyin": "node test/parallel.mjs 4 --only douyin",
+ 		"test:fast": "node test/parallel.mjs 4 --skip \"douyin|browser\"",
+ 		"typecheck": "npx --yes -p typescript tsc -p tsconfig.check.json",
+diff --git a/test/platform-contract-draft.mjs b/test/platform-contract-draft.mjs
+new file mode 100644
+index 0000000..7822e8b
+--- /dev/null
++++ b/test/platform-contract-draft.mjs
+@@ -0,0 +1,46 @@
++import assert from 'node:assert/strict';
++import { tmpHome } from './_tmp.mjs';
++import { isPlatformChannel, platformChannelId, parsePlatformChannelId } from '../lib/platform-contract.js';
++
++process.env.DSH_HOME = tmpHome('platform-contract-');
++const { openDatabase } = await import('../lib/db.js');
++const { ChatGateway } = await import('../lib/gateway.js');
++
++const id = { platform: 'tieba', account: 'account:1', peer: '用户:1', conversation: 'dm:1' };
++const channel = platformChannelId(id);
++assert.deepEqual(parsePlatformChannelId(channel), id);
++for (const key of Object.keys(id)) {
++	assert.notEqual(platformChannelId({ ...id, [key]: `${id[key]}2` }), channel, `${key} 不能串身份`);
++}
++assert.notEqual(platformChannelId({ platform: 'tieba', account: 'a:b', peer: 'c', conversation: 'd' }),
++	platformChannelId({ platform: 'tieba', account: 'a', peer: 'b:c', conversation: 'd' }));
++assert.equal(isPlatformChannel('platform:bad'), true);
++for (const bad of ['platform:', 'platform:%%%', 'platform:e30', 'private:123', channel + '=']) assert.equal(parsePlatformChannelId(bad), null);
++for (const bad of [{ ...id, peer: '' }, { ...id, platform: 'QQ!' }, { ...id, peer: ' x' }, { ...id, peer: 'a\u0000b' }, { ...id, extra: 1 }]) {
++	assert.throws(() => platformChannelId(bad), TypeError);
++}
++
++const db = openDatabase();
++const sent = [];
++let begin = 0;
++const gw = new ChatGateway({
++	ctx: { get: () => undefined }, db, clock: { now: () => Date.now() },
++	getConfig: () => ({ qq: { enabled: true }, sessions: { replyTarget: 'qq' } }), log: () => {},
++	channel: { connected: true, send: async (...args) => sent.push(args) },
++	soul: { beginTurn: () => { begin++; } }
++});
++const chat = { channelId: channel, chatType: 'private', targetId: id.peer };
++await assert.rejects(() => gw.ensureSession(chat), /尚未启用/);
++await assert.rejects(() => gw.createSession(chat), /尚未启用/);
++await assert.rejects(() => gw.dispatch(channel, [{ m: chat, person: null }]), /尚未启用/);
++gw.bound.set('qq-session', { channel_id: 'private:12345678', session_id: 'qq-session' });
++assert.equal(await gw.sendReply('qq-session', { channelId: channel, text: 'private message' }), false);
++gw.bound.set('plugin-session', { channel_id: channel, session_id: 'plugin-session' });
++assert.equal(await gw.sendReply('plugin-session', { channelId: 'private:12345678', text: 'private message' }), false);
++assert.equal(await gw.sendReply('plugin-session', { text: 'private message' }), false);
++assert.equal(sent.length, 0);
++assert.equal(begin, 0);
++assert.equal(db.prepare('SELECT COUNT(*) AS n FROM chat_session').get().n, 0);
++gw.stop();
++db.close();
++console.log('platform contract draft: identity and gateway fail-closed checks passed');

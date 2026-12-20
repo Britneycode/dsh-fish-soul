@@ -17,7 +17,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: 版本号
@@ -52,7 +52,7 @@ jobs:
           grep -q "版本 \*\*$VER\*\*" README.md || { echo "README 里的版本不是 $VER"; exit 1; }
       - name: 准备支持受信任发布的 Node / npm
         if: steps.v.outputs.skip != '1'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       - name: 发版前测试门禁
@@ -96,7 +96,7 @@ jobs:
           exit 1
       - name: 升级 npm CLI（受信任发布要求 >=11.5.1）
         if: steps.v.outputs.skip != '1'
-        run: npm install -g npm@latest && npm --version
+        run: npm install -g npm@11.21.3 && npm --version
       - name: npm publish
         # 两条入口共用；重跑时已有 npm 版本则跳过，走 npm 受信任发布（OIDC）免长期 Token。
         if: steps.v.outputs.skip != '1'

@@ -39,6 +39,7 @@
 - `node test/check-fork-pr-gate.mjs` —— fork PR 审查门槛（scripts/check-fork-pr-gate.mjs 的 gateDecision 纯函数）
 - `node test/check-import-cycles.mjs` —— 循环依赖检查 —— lib 内部模块的 import 图不能有环
 - `node test/check-no-stash-scripts.mjs` —— 静态检查：仓库里的脚本不能调用 git stash
+- `node test/check-no-undef-client.mjs` —— client.js 是浏览器面板，拼错的名字只会在真宿主里变成 ReferenceError；因此必须走与仓库 no-undef 完全相同的 CLI，而不是另写一套近似规则
 - `node test/check-package-json-format.mjs` —— package.json 的格式必须逐字节等于「JSON 解析后再序列化」的结果
 - `node test/check-pr-hygiene.mjs` —— PR 增量卫生（scripts/pr-diff-hygiene.mjs）
 - `node test/check-release-version.mjs` —— 静态检查：发版三处版本号必须一致 —— package.json / CHANGELOG.md / README.md

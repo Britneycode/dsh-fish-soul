@@ -10,7 +10,7 @@
 | Node engines | >=22.5.0 |
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
-| `lib/` 文件数 | 139 |
+| `lib/` 文件数 | 137 |
 | `test/` 磁盘 `.mjs` | 382 |
 | 真套件数 | **368**（全部登记在 test 链：368 条） |
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |

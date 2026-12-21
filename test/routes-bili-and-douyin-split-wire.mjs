@@ -65,6 +65,20 @@ try {
 	assert.equal(cfgRes.code, 200);
 	assert.equal(cfgRes.body.ok, true);
 	assert.equal(saved[0].bili.masterUid, '123456');
+	// 跨源 403 必须返回 true（不落入后续兜底路由）
+	let crossSent = null;
+	const crossHandled = await handleBiliRoute({
+		method: 'POST',
+		path: '/channels/bili-config',
+		url: new URL('http://localhost/channels/bili-config'),
+		req: { headers: {} },
+		send: (code, body) => { crossSent = { code, body }; },
+		readBody: async () => '{}',
+		sameOrigin: () => false,
+		deps: { db, getConfig: () => cfg, saveConfig: () => {}, log: () => {} }
+	});
+	assert.equal(crossHandled, true);
+	assert.equal(crossSent.code, 403);
 	const qrRes = await invoke('POST', '/bili/qr/start');
 	assert.equal(qrRes.body.ok, true);
 	assert.ok(qrRes.body.svg.includes('<svg'));

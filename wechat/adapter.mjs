@@ -17,7 +17,7 @@
 
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,6 +27,16 @@ const WX_ID_BASE = 800_000_000_000;
 const WX_ID_SPAN = 100_000_000_000;
 const SEEN_LIMIT = 5000;
 const SENT_ID_LIMIT = 2000;
+
+/**
+ * Check whether a numeric OneBot ID belongs to the disjoint WeChat synthetic ID band.
+ * @param {number | string} id
+ * @returns {boolean}
+ */
+export function isWxSyntheticId(id) {
+	const n = Number(id);
+	return Number.isFinite(n) && n >= WX_ID_BASE && n < WX_ID_BASE + WX_ID_SPAN;
+}
 
 /**
  * Parse runtime configuration from environment variables with safe defaults.
@@ -98,10 +108,17 @@ export class WxIdRegistry {
 	}
 
 	save() {
+		let tmpFile = '';
 		try {
 			mkdirSync(dirname(this.mapFile), { recursive: true, mode: 0o700 });
-			writeFileSync(this.mapFile, JSON.stringify(this.wxidMap, null, 2), { mode: 0o600 });
+			tmpFile = `${this.mapFile}.tmp.${process.pid}.${Date.now()}`;
+			writeFileSync(tmpFile, JSON.stringify(this.wxidMap, null, 2), { mode: 0o600 });
+			renameSync(tmpFile, this.mapFile);
+			tmpFile = '';
 		} catch (e) {
+			if (tmpFile !== '') {
+				try { rmSync(tmpFile, { force: true }); } catch { /* ignore temp cleanup failure */ }
+			}
 			this.log('WARN', 'map save failed: ' + (e instanceof Error ? e.message : String(e)));
 		}
 	}
@@ -631,7 +648,7 @@ class WxLink {
 				this.log('INFO', `WX 语音出站 → ${wxid} (${buf.length} bytes)`);
 				const { stdout } = await this.execFileImpl(this.cfg.pythonBin, [this.cfg.voiceScript, tmpAudio], {
 					env: process.env,
-					timeout: 120000
+					timeout: 190000
 				});
 				this.log('INFO', 'send_voice.py ok: ' + String(stdout || '').trim().slice(0, 100));
 				const messageId = wxMessageId(wxid, `voice-${Date.now()}-${Math.random()}`);
@@ -681,6 +698,9 @@ export function createAdapter(options = {}) {
 	const wx = new WxLink(cfg, { log, registry, napcat, WebSocketImpl, fetchImpl, execFileImpl, fanout });
 
 	async function sendToWeChat(targetId, segs) {
+		const wxid = registry.idToWxid(targetId);
+		if (!wxid) throw new Error(`unknown wechat synthetic id: ${targetId}`);
+		if (cfg.ignoreWxGroups && wxid.endsWith('@chatroom')) throw new Error('wx groups disabled');
 		const recSeg = Array.isArray(segs) ? segs.find((x) => x && x.type === 'record') : null;
 		if (recSeg) {
 			const r = await wx.sendVoice(targetId, recSeg.data && recSeg.data.file);
@@ -721,23 +741,27 @@ export function createAdapter(options = {}) {
 						member_count: 0
 					};
 				}
+				if (isWxSyntheticId(gid)) return null;
 				return await napcat.call('get_group_info', { group_id: gid });
 			}
 			case 'get_stranger_info': {
 				const id = Number(p.user_id);
 				const wxid = registry.idToWxid(id);
 				if (wxid) return { user_id: id, nickname: registry.getMeta(wxid)?.name || wxid };
+				if (isWxSyntheticId(id)) return null;
 				return await napcat.call('get_stranger_info', { user_id: id });
 			}
 
 			case 'send_private_msg': {
 				const uid = Number(p.user_id);
 				if (registry.idToWxid(uid)) return await sendToWeChat(uid, p.message);
+				if (isWxSyntheticId(uid)) throw new Error(`unknown wechat synthetic id: ${uid}`);
 				return await napcat.call('send_private_msg', { user_id: uid, message: p.message }, 30000);
 			}
 			case 'send_group_msg': {
 				const gid = Number(p.group_id);
 				if (registry.idToWxid(gid)) return await sendToWeChat(gid, p.message);
+				if (isWxSyntheticId(gid)) throw new Error(`unknown wechat synthetic id: ${gid}`);
 				return await napcat.call('send_group_msg', { group_id: gid, message: p.message }, 30000);
 			}
 			case 'send_msg': {
@@ -752,7 +776,7 @@ export function createAdapter(options = {}) {
 			case 'get_friend_msg_history':
 			case 'get_group_msg_history': {
 				const id = Number(p.user_id || p.group_id);
-				if (registry.idToWxid(id)) return { messages: [] };
+				if (registry.idToWxid(id) || isWxSyntheticId(id)) return { messages: [] };
 				return await napcat.call(action, p);
 			}
 
@@ -760,7 +784,7 @@ export function createAdapter(options = {}) {
 			case 'mark_msg_as_read':
 			case 'send_like': {
 				const target = Number(p.user_id || p.group_id);
-				if (registry.idToWxid(target)) return null;
+				if (registry.idToWxid(target) || isWxSyntheticId(target)) return null;
 				return await napcat.call(action, p);
 			}
 			case 'delete_msg': {

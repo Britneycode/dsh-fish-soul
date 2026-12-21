@@ -16,6 +16,7 @@ Environment overrides:
 """
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -137,41 +138,52 @@ def main():
     cancel_btn_name = env.get("WX_CANCEL_BTN_NAME", "取消")
     fallback_send_pos = parse_pos(env.get("WX_SEND_BTN_POS", ""))
 
-    win_id = find_wechat_window(env)
-    subprocess.run(["xdotool", "windowactivate", win_id], check=True, env=env, timeout=10)
-    time.sleep(0.8)
+    recording_active = False
 
-    rec_btn = find_button_phys([rec_btn_name], scale, off_x, off_y)
-    if not rec_btn:
-        print(f"ERR no {rec_btn_name} button found", file=sys.stderr)
-        return 2
+    def handle_sigterm(_signum, _frame):
+        raise SystemExit(143) if not recording_active else RuntimeError("SIGTERM received while recording")
 
-    with tempfile.TemporaryDirectory(prefix="wx-voice-wav-") as tmp_dir:
-        wav_path = ensure_wav(src_audio, tmp_dir)
+    prev_sigterm = signal.signal(signal.SIGTERM, handle_sigterm)
+    try:
+        with tempfile.TemporaryDirectory(prefix="wx-voice-wav-") as tmp_dir:
+            wav_path = ensure_wav(src_audio, tmp_dir)
 
-        print("1) start recording @", rec_btn, flush=True)
-        click_xy(rec_btn[0], rec_btn[1], env)
-        time.sleep(2.0)
-
-        try:
-            print("2) play audio", flush=True)
-            subprocess.run(["paplay", f"--device={sink}", wav_path], check=True, env=env, timeout=120)
+            win_id = find_wechat_window(env)
+            subprocess.run(["xdotool", "windowactivate", win_id], check=True, env=env, timeout=10)
             time.sleep(0.8)
 
-            send_btn = find_button_phys([send_btn_name, "发送语音"], scale, off_x, off_y) or fallback_send_pos
-            if not send_btn:
-                raise RuntimeError(f"no {send_btn_name} button found after recording (set WX_SEND_BTN_POS if needed)")
+            rec_btn = find_button_phys([rec_btn_name], scale, off_x, off_y)
+            if not rec_btn:
+                print(f"ERR no {rec_btn_name} button found", file=sys.stderr)
+                return 2
 
-            print("3) send @", send_btn, flush=True)
-            click_xy(send_btn[0], send_btn[1], env)
-            time.sleep(1.5)
-        except Exception as exc:
-            print(f"ERR playback/send aborted: {exc}", file=sys.stderr)
+            print("1) start recording @", rec_btn, flush=True)
+            click_xy(rec_btn[0], rec_btn[1], env)
+            recording_active = True
+            time.sleep(2.0)
+
             try:
-                cancel_recording(cancel_btn_name, scale, off_x, off_y, env)
-            except Exception:
-                pass
-            return 1
+                print("2) play audio", flush=True)
+                subprocess.run(["paplay", f"--device={sink}", wav_path], check=True, env=env, timeout=120)
+                time.sleep(0.8)
+
+                send_btn = find_button_phys([send_btn_name, "发送语音"], scale, off_x, off_y) or fallback_send_pos
+                if not send_btn:
+                    raise RuntimeError(f"no {send_btn_name} button found after recording (set WX_SEND_BTN_POS if needed)")
+
+                print("3) send @", send_btn, flush=True)
+                click_xy(send_btn[0], send_btn[1], env)
+                recording_active = False
+                time.sleep(1.5)
+            except BaseException as exc:
+                print(f"ERR playback/send aborted: {exc}", file=sys.stderr)
+                try:
+                    cancel_recording(cancel_btn_name, scale, off_x, off_y, env)
+                except Exception:
+                    pass
+                return 1
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
 
     print("DONE", flush=True)
     return 0

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -11,6 +11,7 @@ import {
 	WxIdRegistry,
 	createAdapter,
 	detectAudioExt,
+	isWxSyntheticId,
 	parseConfig,
 	renderWxText,
 	segsToText,
@@ -452,4 +453,165 @@ function makeBus() {
 	assert.ok(!adapterSrc.includes('/home/AIQQ'), 'author host path must be absent');
 	assert.ok(!adapterSrc.includes('@小九'), 'hardcoded personal persona name must be absent');
 	console.log('✓ 4. Static secret/hardcode regression check');
+}
+
+// 5. #474 regressions: fail-closed synthetic ID, ignoreWxGroups outbound guard, atomic save, chunked WS, guarded error, close reason <=123B, voice timeout >=190s
+{
+	assert.equal(isWxSyntheticId(800_000_000_001), true);
+	assert.equal(isWxSyntheticId(899_999_999_999), true);
+	assert.equal(isWxSyntheticId(799_999_999_999), false);
+	assert.equal(isWxSyntheticId(900_000_000_000), false);
+	assert.equal(isWxSyntheticId(10001), false);
+
+	const regDir = mkdtempSync(join(tmpdir(), 'wx-atomic-'));
+	try {
+		const reg = new WxIdRegistry(regDir, () => {});
+		reg.wxidToId('wxid_atomic', 'Atomic');
+		const files = readdirSync(regDir);
+		assert.deepEqual(files, ['wxid-map.json'], 'atomic save must not leave temp files behind');
+		assert.ok(readFileSync(join(regDir, 'wxid-map.json'), 'utf8').includes('wxid_atomic'));
+	} finally {
+		rmSync(regDir, { recursive: true, force: true });
+	}
+
+	// Synthetic ID fail-closed + ignoreWxGroups outbound guard + voice timeout >= 190000
+	const stateDir = mkdtempSync(join(tmpdir(), 'wx-474-'));
+	const napcatSeen = [];
+	const execOpts = [];
+	const napcatSrv = createSimpleMockWsServer((ws) => {
+		ws.on('message', (buf) => {
+			const msg = JSON.parse(buf.toString('utf8'));
+			napcatSeen.push(msg.action);
+			ws.send(JSON.stringify({ status: 'ok', retcode: 0, echo: msg.echo, data: { ok: true } }));
+		});
+	});
+	const nAddr = await napcatSrv.listen();
+	const adapter = createAdapter({
+		config: {
+			listenHost: '127.0.0.1',
+			listenPort: 0,
+			adapterToken: 'tok-474',
+			napcatUrl: `ws://127.0.0.1:${nAddr.port}/?access_token=upstream-mock-tok`,
+			wxWs: 'ws://127.0.0.1:1/ws',
+			wxApi: 'http://127.0.0.1:1',
+			wxToken: 'wx-tok',
+			stateDir,
+			ignoreWxGroups: true
+		},
+		log: () => {},
+		execFileImpl: async (_bin, _args, opts) => { execOpts.push(opts); return { stdout: 'DONE', stderr: '' }; }
+	});
+	const dsAddr = await adapter.start();
+	const dsWs = new WebSocket(`ws://127.0.0.1:${dsAddr.port}/?access_token=tok-474`);
+	await new Promise((res, rej) => { dsWs.onopen = res; dsWs.onerror = rej; });
+	const call = (action, params) => new Promise((res) => {
+		const echo = `${action}-${Math.random()}`;
+		const onMsg = (ev) => {
+			const msg = JSON.parse(String(ev.data));
+			if (msg.echo === echo) { dsWs.removeEventListener('message', onMsg); res(msg); }
+		};
+		dsWs.addEventListener('message', onMsg);
+		dsWs.send(JSON.stringify({ action, params, echo }));
+	});
+	try {
+		napcatSeen.length = 0;
+		const unknownId = 800_000_000_123;
+		const privErr = await call('send_private_msg', { user_id: unknownId, message: [{ type: 'text', data: { text: 'hi' } }] });
+		assert.equal(privErr.status, 'failed');
+		const grpErr = await call('send_group_msg', { group_id: unknownId, message: [{ type: 'text', data: { text: 'hi' } }] });
+		assert.equal(grpErr.status, 'failed');
+		const gInfo = await call('get_group_info', { group_id: unknownId });
+		assert.equal(gInfo.data, null);
+		const sInfo = await call('get_stranger_info', { user_id: unknownId });
+		assert.equal(sInfo.data, null);
+		const hist = await call('get_friend_msg_history', { user_id: unknownId });
+		assert.deepEqual(hist.data, { messages: [] });
+		const like = await call('send_like', { user_id: unknownId, times: 1 });
+		assert.equal(like.data, null);
+		assert.deepEqual(napcatSeen.filter((a) => a !== 'get_login_info'), [], 'unmapped synthetic WeChat IDs must never reach NapCat');
+
+		// Persisted @chatroom blocked when ignoreWxGroups=true
+		const persistedRoomId = adapter.registry.wxidToId('persisted@chatroom', 'OldGroup');
+		const blockedGrp = await call('send_group_msg', { group_id: persistedRoomId, message: [{ type: 'text', data: { text: 'hi' } }] });
+		assert.equal(blockedGrp.status, 'failed');
+		assert.match(String(blockedGrp.wording || ''), /wx groups disabled/);
+
+		// Voice timeout >= 190000ms
+		const aliceId = adapter.registry.wxidToId('wxid_voice_474', 'VoiceAlice');
+		adapter.wx.ensureChat = async () => {};
+		await adapter.wx.sendVoice(aliceId, Buffer.from('RIFF\x00\x00\x00\x00WAVEfmt ').toString('base64'));
+		assert.ok(execOpts[0]?.timeout >= 190000, `expected timeout >= 190000, got ${execOpts[0]?.timeout}`);
+	} finally {
+		dsWs.close();
+		await adapter.stop();
+		await napcatSrv.close();
+		rmSync(stateDir, { recursive: true, force: true });
+	}
+
+	// ws-server: fragmented large frame, unattached error listener does not crash, close reason truncated <= 123B
+	let gotLen = 0;
+	let serverClient = null;
+	const chunkSrv = createWsServer({
+		host: '127.0.0.1',
+		port: 0,
+		token: 'chunk-tok',
+		onConnection: (ws) => {
+			serverClient = ws;
+			ws.on('message', (buf) => {
+				gotLen = buf.length;
+				ws.close(1000, 'x'.repeat(200));
+			});
+		}
+	});
+	const cAddr = await chunkSrv.listen();
+	try {
+		const big = Buffer.alloc(300 * 1024, 0x41);
+		const closeLen = await new Promise((resolve, reject) => {
+			const sock = net.connect(cAddr.port, '127.0.0.1');
+			const key = Buffer.from('1234567890abcdef').toString('base64');
+			sock.once('error', reject);
+			sock.on('connect', () => {
+				sock.write(
+					`GET /?access_token=chunk-tok HTTP/1.1\r\nHost: 127.0.0.1:${cAddr.port}\r\n` +
+					`Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+				);
+			});
+			let handshakeDone = false;
+			let rx = Buffer.alloc(0);
+			sock.on('data', (chunk) => {
+				if (!handshakeDone) {
+					rx = Buffer.concat([rx, chunk]);
+					if (!rx.includes('\r\n\r\n')) return;
+					handshakeDone = true;
+					rx = Buffer.alloc(0);
+					// Build masked frame and drip in 16KB TCP chunks
+					const hdr = Buffer.alloc(10);
+					hdr[0] = 0x81;
+					hdr[1] = 0x80 | 127;
+					hdr.writeBigUInt64BE(BigInt(big.length), 2);
+					const mask = Buffer.from([1, 2, 3, 4]);
+					const masked = Buffer.from(big);
+					for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i & 3];
+					const frame = Buffer.concat([hdr, mask, masked]);
+					for (let i = 0; i < frame.length; i += 16384) sock.write(frame.subarray(i, i + 16384));
+					return;
+				}
+				rx = Buffer.concat([rx, chunk]);
+				if (rx.length >= 4 && (rx[0] & 0x0f) === 0x08) {
+					const rlen = rx[1] & 0x7f;
+					const payloadLen = rlen === 126 ? rx.readUInt16BE(2) : rlen;
+					resolve(payloadLen);
+					sock.destroy();
+				}
+			});
+		});
+		assert.equal(gotLen, big.length);
+		assert.ok(closeLen <= 125, `close frame payload must be <= 125 bytes, got ${closeLen}`);
+		// Emitting socket error with no 'error' listener on WsClient must not throw ERR_UNHANDLED_ERROR
+		assert.ok(serverClient);
+		serverClient.socket.emit('error', new Error('simulated ECONNRESET'));
+	} finally {
+		await chunkSrv.close();
+	}
+	console.log('✓ 5. #474 synthetic ID fail-closed, ignoreWxGroups outbound guard, atomic save, chunked WS, error guard, close reason clamp, voice timeout');
 }

@@ -95,7 +95,10 @@ class WsClient extends EventEmitter {
 		this.remoteAddress = remoteAddress;
 		this.maxPayloadBytes = maxPayloadBytes;
 		this.readyState = WS_READY_STATE.OPEN;
-		this.buffer = initialData && initialData.length > 0 ? Buffer.from(initialData) : Buffer.alloc(0);
+		this.chunks = [];
+		this.headOffset = 0;
+		this.bufferedBytes = 0;
+		if (initialData && initialData.length > 0) this.appendChunk(Buffer.from(initialData));
 		this.fragChunks = [];
 		this.fragOpcode = null;
 		this.fragBytes = 0;
@@ -107,14 +110,14 @@ class WsClient extends EventEmitter {
 			this.emit('close');
 		});
 		socket.on('error', (err) => {
-			this.emit('error', err);
+			if (this.listenerCount('error') > 0) this.emit('error', err);
 			if (this.readyState !== WS_READY_STATE.CLOSED) {
 				this.readyState = WS_READY_STATE.CLOSED;
 				this.emit('close');
 			}
 		});
 
-		if (this.buffer.length > 0) queueMicrotask(() => this.drainFrames());
+		if (this.bufferedBytes > 0) queueMicrotask(() => this.drainFrames());
 	}
 
 	/** @param {string | Buffer} data */
@@ -131,7 +134,7 @@ class WsClient extends EventEmitter {
 	close(code = 1000, reason = '') {
 		if (this.readyState === WS_READY_STATE.CLOSED || this.readyState === WS_READY_STATE.CLOSING) return;
 		this.readyState = WS_READY_STATE.CLOSING;
-		const reasonBuf = Buffer.from(String(reason), 'utf8');
+		const reasonBuf = Buffer.from(String(reason), 'utf8').subarray(0, 123);
 		const payload = Buffer.allocUnsafe(2 + reasonBuf.length);
 		payload.writeUInt16BE(code, 0);
 		reasonBuf.copy(payload, 2);
@@ -149,17 +152,61 @@ class WsClient extends EventEmitter {
 	}
 
 	/** @param {Buffer} chunk */
+	appendChunk(chunk) {
+		if (!chunk || chunk.length === 0) return;
+		this.chunks.push(chunk);
+		this.bufferedBytes += chunk.length;
+	}
+
+	/** Read `count` bytes starting from current queue head without consuming (O(count)). */
+	peekBytes(count) {
+		const out = Buffer.allocUnsafe(count);
+		let copied = 0;
+		let idx = 0;
+		let off = this.headOffset;
+		while (copied < count && idx < this.chunks.length) {
+			const c = this.chunks[idx];
+			const avail = c.length - off;
+			const take = Math.min(avail, count - copied);
+			c.copy(out, copied, off, off + take);
+			copied += take;
+			idx++;
+			off = 0;
+		}
+		return out;
+	}
+
+	/** Drop `count` bytes from queue head in amortized O(1). */
+	consumeBytes(count) {
+		let left = count;
+		while (left > 0 && this.chunks.length > 0) {
+			const head = this.chunks[0];
+			const avail = head.length - this.headOffset;
+			if (avail > left) {
+				this.headOffset += left;
+				this.bufferedBytes -= left;
+				return;
+			}
+			this.chunks.shift();
+			this.headOffset = 0;
+			this.bufferedBytes -= avail;
+			left -= avail;
+		}
+	}
+
+	/** @param {Buffer} chunk */
 	onData(chunk) {
 		if (this.readyState === WS_READY_STATE.CLOSED) return;
-		this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
+		this.appendChunk(chunk);
 		this.drainFrames();
 	}
 
 	drainFrames() {
 		while (this.readyState === WS_READY_STATE.OPEN || this.readyState === WS_READY_STATE.CLOSING) {
-			if (this.buffer.length < 2) return;
-			const b0 = this.buffer[0];
-			const b1 = this.buffer[1];
+			if (this.bufferedBytes < 2) return;
+			const hdr2 = this.peekBytes(2);
+			const b0 = hdr2[0];
+			const b1 = hdr2[1];
 			const fin = (b0 & 0x80) !== 0;
 			const rsv = b0 & 0x70;
 			const opcode = b0 & 0x0f;
@@ -176,12 +223,12 @@ class WsClient extends EventEmitter {
 				return;
 			}
 			if (len === 126) {
-				if (this.buffer.length < 4) return;
-				len = this.buffer.readUInt16BE(2);
+				if (this.bufferedBytes < 4) return;
+				len = this.peekBytes(4).readUInt16BE(2);
 				offset = 4;
 			} else if (len === 127) {
-				if (this.buffer.length < 10) return;
-				const bigLen = this.buffer.readBigUInt64BE(2);
+				if (this.bufferedBytes < 10) return;
+				const bigLen = this.peekBytes(10).readBigUInt64BE(2);
 				if (bigLen > BigInt(this.maxPayloadBytes)) {
 					this.failAndClose(1009, 'Payload too large');
 					return;
@@ -196,11 +243,12 @@ class WsClient extends EventEmitter {
 			}
 
 			const frameLen = offset + 4 + len;
-			if (this.buffer.length < frameLen) return;
+			if (this.bufferedBytes < frameLen) return;
 
-			const maskKey = this.buffer.subarray(offset, offset + 4);
-			const payload = Buffer.from(this.buffer.subarray(offset + 4, frameLen));
-			this.buffer = this.buffer.subarray(frameLen);
+			const frame = this.peekBytes(frameLen);
+			this.consumeBytes(frameLen);
+			const maskKey = frame.subarray(offset, offset + 4);
+			const payload = Buffer.from(frame.subarray(offset + 4, frameLen));
 
 			for (let i = 0; i < payload.length; i++) {
 				payload[i] ^= maskKey[i & 3];

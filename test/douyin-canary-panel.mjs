@@ -70,8 +70,8 @@ test('回归守卫：canaryOnce 的实现里必须有 ensurePanel 调用', async
 	// （假 driver 的 ensurePanel 就不会被调，deepEqual 会红，但如果有人顺手把断言也改了…）
 	// 所以直接看源码：这个文件里 canaryOnce 必须出现 driver.ensurePanel。
 	const { readFile } = await import('node:fs/promises')
-	const src = await readFile(new URL('../lib/channels/douyin.js', import.meta.url), 'utf8')
-	const body = src.slice(src.indexOf('async canaryOnce()'))
-	const fn = body.slice(0, body.indexOf('\n\t}') + 3)
+	const src = await readFile(new URL('../lib/channels/douyin-health.js', import.meta.url), 'utf8')
+	const body = src.slice(src.indexOf('export async function canaryOnce('))
+	const fn = body.slice(0, body.indexOf('\n}') + 2)
 	assert.match(fn, /driver\.ensurePanel/, 'canaryOnce 必须先开面板再自检，否则页面停在首页时会误报改版')
 })

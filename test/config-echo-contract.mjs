@@ -135,6 +135,7 @@ const SAMPLES = {
 	'qq.privateAllowList': ['10001'],
 	'qq.callNames': ['小鱼'],
 	'qq.interject.keywords': ['摸鱼'],
+	'qq.interject.watchUins': ['123456'],
 	'qq.groupAdmin.groupId': '123456789',
 	'qq.groupAdmin.approveReason': '欢迎加入',
 	'qq.groupAdmin.rejectReason': '暂时不行',

@@ -94,12 +94,12 @@ jobs:
           git fetch --unshallow origin ${{ github.base_ref }} 2>/dev/null || git fetch origin ${{ github.base_ref }}
           BASE=$(git merge-base HEAD origin/${{ github.base_ref }})
           if [ -z "$BASE" ]; then echo "::error::取不到与 ${{ github.base_ref }} 的共同祖先"; exit 1; fi
-          CODE=$(git diff --name-only "$BASE" HEAD -- 'lib/**' 'scripts/**' | grep -E '\.(js|mjs)$' || true)
+          CODE=$(git diff --name-only "$BASE" HEAD -- 'lib/**' 'scripts/**' 'wechat/**' | grep -E '\.(js|mjs|py)$' || true)
           TEST=$(git diff --name-only "$BASE" HEAD -- 'test/**' | grep -E '\.mjs$' || true)
           echo "代码文件：${CODE:-（无）}"
           echo "测试文件：${TEST:-（无）}"
           if [ -n "$CODE" ] && [ -z "$TEST" ]; then
-            echo "::error::fork PR 改了 lib/ 或 scripts/ 的代码，但没有任何测试改动。高危路径裸奔，先补测试再提 PR。"
+            echo "::error::fork PR 改了 lib/、scripts/ 或 wechat/ 的代码，但没有任何测试改动。高危路径裸奔，先补测试再提 PR。"
             exit 1
           fi
 
@@ -139,6 +139,8 @@ jobs:
         if: steps.docs.outputs.only != '1'
         run: |
           for f in lib/*.js lib/channels/*.js; do node --check "$f" || exit 1; done
+          for f in wechat/*.mjs; do node --check "$f" || exit 1; done
+          python3 -m py_compile wechat/send_voice.py
           node test/client-lint.mjs
           node test/client-syntax.mjs
           node test/check-test-chain.mjs

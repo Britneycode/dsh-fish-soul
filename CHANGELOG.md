@@ -1,4 +1,11 @@
 # dsh-fish-soul 变更记录
+- v0.20.0：新增群插话关注与忙时开关、上下文自动换会话、自动语音与 `say_in_group` 工具，外置 4 段记忆/周记/导入提示词；修复宿主归档后停回、日记归属混淆与微信适配器稳定性问题，并补齐 `wechat/` 门禁、前端基线预算与提交者校验。
+  - **群插话、自动换会话、自动语音与 `say_in_group`（#466）**：新增 `qq.interject.watchUins`（关注名单命中后跳过概率直接触发，仍受冷却和每小时上限约束）与 `qq.interject.allowWhenBusy`（默认关闭，开启后忙时概率减半、仅睡眠时静音）；新增 `sessions.autoReset`（默认关闭，阈值 `0.5..0.95`，默认 `0.8`）在上下文压力到线后自动换新会话；新增 `voice.autoVoice`（默认关闭，按冷却时间、每日上限与群/私聊范围控制自动语音，发送成功后才扣额度，明确 `[语音]` 请求不受限制）；新增仅在主人 QQ 私聊可见的 `say_in_group` 工具（校验群白名单、连接状态、暂停状态及每群 60 秒冷却）。设置页已同步提供对应入口。
+  - **外置 4 段固定框架提示词（#263）**：在 `lib/prompts.js` 新增 `memoryExtract`、`weekly`、`historyEra`、`historyRecent` 四个可自定义模板键，记忆整理、周记压缩与聊天记录导入均改由 `renderPrompt` 渲染，降低插件升级后定制提示词被覆盖的概率。
+  - **宿主归档恢复、SnowLuma 重连、live 工具与语音修复（#465）**：检测宿主侧 `archivedSessionIds` 后按熔断保护退役旧会话并新建会话（不主动取消宿主归档），被宿主归档拦下的轮次自动重试一次；复用 live 会话时重新同步可见工具表；SnowLuma 在未连接阶段触发 `onerror` 时也会关闭旧连接并进入重连；清理 `round` 与 `goal_round` 模型残留标签；显式 `[语音]` 段落不再被心情语音开关拦截，并扩充语音请求识别表达。
+  - **日记归属与想聊名单收紧（#462）**：日记素材保留 `[群聊·群名]` / `[群聊]` / `和<姓名>：` 来源标记，并明确区分旧日记参考与她自己的动态经历；想聊话题 `whoOwner()` 严格限定在当天真实私聊小结名单内，不再全局回查 `person` 表或把未出现的主人硬塞进名单；记忆小结 schema 与默认日记提示词补充归属约束。
+  - **微信适配器、WS 与语音脚本加固（#474）**：`wechat/adapter.mjs` 拦截未映射的微信合成 ID 避免透传 NapCat，群忽略开启或目标未映射时出站 fail-closed，ID 映射表改为临时文件 `0o600` 原子重命名落盘，语音超时从 120 秒放宽到 190 秒；`wechat/ws-server.mjs` 改为分块队列缓冲、无监听器时不抛出未捕获 `error` 事件、关闭帧原因截断至 123 字节；`wechat/send_voice.py` 提前完成 WAV 转码并在收到 `SIGTERM` 时取消录音。
+  - **模块拆分与工程门禁补齐（#473）**：将 B站路由拆至 `lib/routes-bili.js`（修复 3 处早退未返回 `true`）、将抖音健康核验拆至 `lib/channels/douyin-health.js`；将 `wechat/` 纳入 `CODEOWNERS`、`check-no-undef`、`tsconfig.check.json`、`new-export-gate` 搬移豁免及 CI 语法/`py_compile`/fork PR 检查；`lib/client*.js` 与 `wechat/**/*.mjs` 纳入行数预算（`lib/client.js` 3037、`lib/client.soul.js` 1960 作为只降不升基线）；`test/check-commit-author.mjs` 新增 `committer` 身份校验（放行 GitHub Web Flow `noreply@github.com`）。
 - v0.19.62：修复聊完自动记的失败提示关不掉与抖音私信可能按昵称发错人的问题，并加固 CI 供应链与测试完整性；新增只读插件目录，收紧桌宠接口鉴权。
   - **「有聊天没记成」不再关不掉（#456）**：告警上多了「知道了」，点一下只是不再显示，诊断记录和运行日志原样保留；之后又失败照样重新提醒。
   - **抖音私信不再仅凭昵称认身份（#402）**：拿不到会话 ID 证据就不发，宁可发不出去也不发错人。

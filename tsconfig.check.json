@@ -20,6 +20,8 @@
 		"lib/hostdeps.mjs",
 		"lib/agent-tools.js",
 		"lib/preset-doc.js",
-		"lib/persona-shadow.js"
+		"lib/persona-shadow.js",
+		"wechat/adapter.mjs",
+		"wechat/ws-server.mjs"
 	]
 }

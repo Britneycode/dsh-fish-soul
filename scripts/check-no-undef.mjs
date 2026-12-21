@@ -52,7 +52,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 				`${rootPosix}/types/node-ambient.d.ts`,
 				`${rootPosix}/lib/**/*.js`,
 				`${rootPosix}/lib/**/*.mjs`,
-				`${rootPosix}/scripts/**/*.mjs`
+				`${rootPosix}/scripts/**/*.mjs`,
+				`${rootPosix}/wechat/**/*.mjs`
 			]
 		};
 		const cfgPath = join(dir, 'tsconfig.json');

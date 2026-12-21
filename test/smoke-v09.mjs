@@ -397,6 +397,8 @@ export async function run(t) {
 		assert.match(context.text(at('p20002')), /\[你现在的状态\] .*有点想对方/, '心情 → 状态提示');
 
 		// 日记：现在写一篇（假模型）→ 她自己的私密记忆 + 明天想聊的；第二天跟那个人私聊时提醒
+		// #462：日记话题严格只认今天真的出现在私聊小结里的名单（mat.people），这里补一条今日小结
+		sm.insertMemory(db, null, { ownerId: owner, channel: 'qq-private', kind: 'episode', content: '和阿二聊了高数复习', importance: 2 }, (await call('GET', '/life/state')).json.clock.virtualNowMs);
 		const name = db.prepare("SELECT display_name FROM person WHERE qq_uin = '20002'").get().display_name;
 		services.llm = { listProviders: () => [], async *stream() { yield { type: 'text-delta', text: JSON.stringify({ diary: '今天陪大家复习高数，有点累但挺开心。', topics: [{ who: name, topic: '问问他高数复习到哪了' }] }) }; } };
 		try {

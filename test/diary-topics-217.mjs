@@ -173,16 +173,15 @@ test('提示词里写的真是今天聊过的内容（材料没被改坏）', as
 
 // ── 独立审查抓出的四个问题（M1~M4），每条都配一条会变红的断言 ──
 
-test('M1 回归：master 行默认叫「主人」，主人今天没进小结时也不能把人丢掉', async () => {
+test('M1 契约变更（#462）：主人今天没进私聊小结时，绝不通过全局人表兜底落成 user:master', async () => {
 	const db = freshDb();
-	// ensureMasterPerson 建出的 master 行 display_name 就是「主人」（db.js:684）
 	db.prepare("DELETE FROM person WHERE canonical_id = 'master'").run();
 	db.prepare("INSERT INTO person (canonical_id, display_name, relation_stage, interaction_count, first_seen_at, last_seen_at) VALUES ('master','主人','close',0,?,?)").run(NOW, NOW);
 	ins(db, 'user:p_abc', 'episode', '问了高数');   // 今天只有 p_abc 说过话，master 不在名单里
 
 	const r = await makeDiary(db, { topics: [{ who: '主人', topic: '想跟他说说话' }] }).tick({ force: true });
-	assert.equal(r.topics[0]?.ownerId, 'user:master', '「主人」必须能认，不能因为名单里没有就丢掉');
-	assert.deepEqual(makeDiary(db).topicsFor('user:master', NOW), ['想跟他说说话']);
+	assert.equal(r.topics.length, 0, '主人今天没在小结里出现时不能硬落成 user:master');
+	assert.deepEqual(makeDiary(db).topicsFor('user:master', NOW), []);
 });
 
 test('M2：名册行里不带（主人）标注 —— 照抄整行也必须能认出', async () => {

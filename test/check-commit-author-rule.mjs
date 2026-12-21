@@ -7,7 +7,7 @@
 //   ② 真实协作者（多个人名 + 正常邮箱）必须放行。
 // 只写 ① 等于没测。
 import assert from 'node:assert/strict';
-import { parseAuthors, rejectReason } from './check-commit-author.mjs';
+import { parseAuthors, parseCommitIdentities, rejectReason } from './check-commit-author.mjs';
 
 // ① 日志解析：git 的 %x09 是制表符，作者名里可能有空格
 {
@@ -73,6 +73,27 @@ import { parseAuthors, rejectReason } from './check-commit-author.mjs';
 	assert.notEqual(rejectReason(null), '', '④null 要拒，不能抛');
 	assert.notEqual(rejectReason(undefined), '', '④undefined 要拒，不能抛');
 	console.log('✓ ④ 缺字段不崩');
+}
+
+// ⑤ parseCommitIdentities：解析 author + committer（\x1f 分隔，tab 不干扰）
+{
+	const log = [
+		'abc1234567890\x1fWei\tird Name\x1freal@qq.com\x1fGitHub\x1fnoreply@github.com',
+		'def4567890123\x1fBritneycode\x1freal@gmail.com\x1ft\x1ft@t',
+		'ghi7890123456\x1fBritneycode\x1freal@gmail.com\x1fAlma\x1falma@local',
+		'incomplete\x1fonly\x1fthree'
+	].join('\n');
+	const parsed = parseCommitIdentities(log);
+	assert.equal(parsed.length, 3, '⑤ 跳过字段不足 5 段的残行');
+	assert.deepEqual(
+		parsed[0],
+		{ sha: 'abc1234', author: 'Wei\tird Name', email: 'real@qq.com', committer: 'GitHub', committerEmail: 'noreply@github.com' },
+		'⑤ author 含 tab 不干扰切分，短 sha 7 位'
+	);
+	assert.equal(rejectReason({ author: parsed[0].committer, email: parsed[0].committerEmail }), '', '⑤ GitHub Web Flow committer 放行');
+	assert.notEqual(rejectReason({ author: parsed[1].committer, email: parsed[1].committerEmail }), '', '⑤ 占位 committer t@t 必须拒');
+	assert.notEqual(rejectReason({ author: parsed[2].committer, email: parsed[2].committerEmail }), '', '⑤ 占位 committer alma@local 必须拒');
+	console.log('✓ ⑤ parseCommitIdentities：放行 GitHub noreply@github.com，拒绝占位 committer');
 }
 
 console.log('\ncommit-author ok');

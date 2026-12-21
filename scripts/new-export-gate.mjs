@@ -133,7 +133,7 @@ export function addedExports(diff) {
 		if (file === "") continue;
 		if (raw.startsWith("-") && !raw.startsWith("---")) {
 			pending = ""; depth = 0;
-			if (/^(?:lib|scripts)\/.+\.(?:js|mjs)$/.test(srcFile)) {
+			if (/\.(?:js|mjs|cjs|ts|mts)$/.test(srcFile) && !srcFile.startsWith('test/')) {
 				const rmMatch = raw.slice(1).match(/^(?:export\s+)?(?:async\s+)?(?:function|class|const|let)\s+(\w+)/);
 				if (rmMatch) movedNames.add(rmMatch[1]);
 			}

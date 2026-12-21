@@ -254,4 +254,21 @@ const mkDiff = (...lines) => lines.join('\n');
 	console.log('✓ ⑫ Markdown 文档代码块不误报，新增非 test .mjs 导出照常检测');
 }
 
+// ⑬ 非 lib/scripts 源码目录（如 wechat/）的同 diff 搬移导出同样豁免
+{
+	const wechatMovedDiff = mkDiff(
+		'diff --git a/wechat/a.mjs b/wechat/a.mjs',
+		'--- a/wechat/a.mjs',
+		'+++ b/wechat/a.mjs',
+		'-export function moveMe() {}',
+		'diff --git a/wechat/b.mjs b/wechat/b.mjs',
+		'--- /dev/null',
+		'+++ b/wechat/b.mjs',
+		'+export function moveMe() {}'
+	);
+	const r = decide(wechatMovedDiff, { readTest: () => '', testFiles: ['test/a.mjs'] });
+	assert.deepEqual(r.added, [], '⑬ wechat/a.mjs → wechat/b.mjs 搬移导出不应误报');
+	console.log('✓ ⑬ wechat/ 同 diff 搬移导出豁免');
+}
+
 console.log('\nnew-export-gate ok');

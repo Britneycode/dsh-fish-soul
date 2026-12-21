@@ -54,7 +54,32 @@ export function parseAuthors(log) {
 }
 
 /**
- * 判定一个作者是否可接受。
+ * 从 `git log --format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce` 输出里解析每个提交的作者与提交者。
+ * 使用 ASCII unit separator（`\x1f`）分隔，避免作者/提交者名里的制表符干扰字段切分。
+ *
+ * @param {string} log 每行形如 `<sha>\x1f<author>\x1f<authorEmail>\x1f<committer>\x1f<committerEmail>`
+ * @returns {Array<{sha: string, author: string, email: string, committer: string, committerEmail: string}>}
+ */
+export function parseCommitIdentities(log) {
+	const out = [];
+	for (const raw of String(log ?? '').split('\n')) {
+		const line = raw.replace(/\r$/, '');
+		if (line.trim() === '') continue;
+		const parts = line.split('\x1f');
+		if (parts.length < 5) continue;
+		const sha = parts[0].trim();
+		const author = parts[1].trim();
+		const email = parts[2].trim();
+		const committer = parts[3].trim();
+		const committerEmail = parts[4].trim();
+		if (sha === '') continue;
+		out.push({ sha: sha.slice(0, 7), author, email, committer, committerEmail });
+	}
+	return out;
+}
+
+/**
+ * 判定一个作者或提交者是否可接受。
  *
  * 规则（刻意宽松 —— 宁可漏报也不误伤协作者）：
  *   · 邮箱空 ⇒ 不接受（`git config user.email` 没配就是这样）；
@@ -121,24 +146,34 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 
 	let log = '';
 	try {
-		log = git('log', '--format=%H%x09%an%x09%ae', `${base}..HEAD`);
+		log = git('log', '--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce', `${base}..HEAD`);
 	} catch (error) {
 		console.error(`✗ 取不到 ${base}..HEAD（${String(error instanceof Error ? error.message : error).slice(0, 120)}）—— 拒绝静默通过。`);
 		process.exit(2);
 	}
 
-	const entries = parseAuthors(log);
-	const bad = entries.map((e) => ({ ...e, reason: rejectReason(e) })).filter((e) => e.reason !== '');
+	const entries = parseCommitIdentities(log);
+	const bad = [];
+	for (const e of entries) {
+		const authorReason = rejectReason({ author: e.author, email: e.email });
+		if (authorReason !== '') {
+			bad.push({ sha: e.sha, role: 'author', author: e.author, email: e.email, reason: authorReason });
+		}
+		const committerReason = rejectReason({ author: e.committer, email: e.committerEmail });
+		if (committerReason !== '') {
+			bad.push({ sha: e.sha, role: 'committer', author: e.committer, email: e.committerEmail, reason: committerReason });
+		}
+	}
 
 	if (entries.length === 0) {
-		console.log(`✓ 提交作者检查：${base}..HEAD 没有新提交`);
+		console.log(`✓ 提交作者/提交者检查：${base}..HEAD 没有新提交`);
 	} else {
 		assert.deepEqual(
-			bad.map((b) => `${b.sha} ${b.author} <${b.email}> —— ${b.reason}`),
+			bad.map((b) => `${b.sha} [${b.role}] ${b.author} <${b.email}> —— ${b.reason}`),
 			[],
 			[
-				`有 ${bad.length} 个提交的作者不是仓库认可的账号：`,
-				...bad.map((b) => `  ${b.sha} ${b.author} <${b.email}> —— ${b.reason}`),
+				`有 ${bad.length} 处提交身份（author/committer）不是仓库认可的账号：`,
+				...bad.map((b) => `  ${b.sha} [${b.role}] ${b.author} <${b.email}> —— ${b.reason}`),
 				'',
 				'为什么错：GitHub 对不上账号 ⇒ 灰色头像、不关联贡献、通知丢失，且推出去后只能 force push 才能改。',
 				'应该怎么改：',
@@ -149,6 +184,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 				inCi ? '  · CI 里发现：本地改完 force-with-lease 推回同一分支即可（PR 上允许）。' : ''
 			].join('\n')
 		);
-		console.log(`✓ 提交作者检查：${base}..HEAD 共 ${entries.length} 笔，作者都可接受`);
+		console.log(`✓ 提交作者/提交者检查：${base}..HEAD 共 ${entries.length} 笔，author 与 committer 都可接受`);
 	}
 }

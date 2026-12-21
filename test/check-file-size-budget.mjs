@@ -18,7 +18,7 @@
  *   （否则 import 一次就 assert 一次，测试没法用）。
  */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -85,7 +85,12 @@ export function checkBudget(root) {
 	const limit = Number(budget.limit);
 	const overrides = budget.overrides ?? {};
 
-	const all = collectModules(root, 'lib');
+	const dirs = [...new Set(
+		(budget.applyTo ?? [])
+			.map((p) => String(p).split('/')[0])
+			.filter((d) => d && !d.includes('*') && existsSync(join(root, d)))
+	)];
+	const all = dirs.flatMap((d) => collectModules(root, d));
 	const inScope = all
 		.filter((rel) => (budget.applyTo ?? []).some((p) => matches(rel, p)))
 		.filter((rel) => !(budget.exclude ?? []).some((p) => matches(rel, p)));

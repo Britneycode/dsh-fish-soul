@@ -106,14 +106,20 @@ try {
 	const lines = voiceLines({ v: { speak: 'mirror', maxChars: 60 }, ttsReady: true, where: 'QQ', autoVoiceOk: true });
 	assert.match(lines[0] ?? '', /\[语音提示\]/);
 
-	// 发出才扣额度 + group:false 不走 autoVoice 限制 + 显式语音绕过冷却
+	// 发出才扣额度 + group:false 不走 autoVoice 限制 + 显式语音绕过冷却（固定 Date.now 避免跨零点漂移）
 	const sentSegs = [];
-	gw.channel = { connected: true, send: async (_ch, segs) => { sentSegs.push(segs); return 'm2'; } };
-	gw.bound.set('s-av', { channel_id: 'private:10001', title: '私聊', workspace_path: '' });
-	await gw.sendReply('s-av', { text: '[语音] 冷却期间自动语音', images: [], autoVoiceExplicit: false });
-	assert.equal(sentSegs[0][0].type, 'text', '日额度耗尽时自动语音应降级为文字');
-	await gw.sendReply('s-av', { text: '[语音] 显式请求语音', images: [], autoVoiceExplicit: true });
-	assert.equal(sentSegs[1][0].type, 'record', '显式语音请求应绕过冷却/额度');
+	const realNow = Date.now;
+	Date.now = () => t0 + 30 * 60_000;
+	try {
+		gw.channel = { connected: true, send: async (_ch, segs) => { sentSegs.push(segs); return 'm2'; } };
+		gw.bound.set('s-av', { channel_id: 'private:10001', title: '私聊', workspace_path: '' });
+		await gw.sendReply('s-av', { text: '[语音] 冷却期间自动语音', images: [], autoVoiceExplicit: false });
+		assert.equal(sentSegs[0][0].type, 'text', '日额度耗尽时自动语音应降级为文字');
+		await gw.sendReply('s-av', { text: '[语音] 显式请求语音', images: [], autoVoiceExplicit: true });
+		assert.equal(sentSegs[1][0].type, 'record', '显式语音请求应绕过冷却/额度');
+	} finally {
+		Date.now = realNow;
+	}
 
 	// 4) say_in_group 工具可见性与边界
 	const { visibleToolNames } = buildChatToolWhen({

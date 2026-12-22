@@ -1,4 +1,7 @@
 # dsh-fish-soul 变更记录
+- v0.20.3：修复多行中文分条切出单字碎片与设置页悬浮提示被遮挡的问题（#476、#477）。
+  - **中文多行分条（#476）**：带句末标点的长段优先按句拆分，不再把「D 级」这类中英混排空格当分词点匀切出单独一行的单字碎片；英文与无标点段落的分条方式不变。
+  - **设置页悬浮提示（#477）**：「?」说明气泡统一向下弹出，不再只在首行向下、其余向上被上一行遮挡，最后一行也能正常查看。
 - v0.20.2：安全边界加固、CI 与静态门禁补齐及维护性清理（PR #480）。
   - **安全与边界加固**：`noteInteraction` 补齐 `SOURCE_EXT` 防止外部消息身份被覆盖为 `user:master`；收敛 `SESSION_CHANNELS`、`CHANNEL_ID_RE` 与 `isGroupSessionChannel` 统一判群，修复 `ext-group` 隐私与模型路由；按平台隔离 `masterQqUin` 判定，外置群聊禁用 `isMaster`；SnowLuma `onerror` 恢复令牌自愈；`attachments.js` 增加信任根 `lstatSync` 校验，`getVoiceConfig()` 对外脱敏；`/ext-platforms/state` 增加 `sameOrigin` 校验；`platform-catalog.js` 与 `platform-install.js` 拒绝 `@deepseek-ai/*`、增加 `expectedNpm`/`expectedVersion` TOCTOU 校验与 120 秒有界超时保护（移除提前 `unref`）；`video-frames.js` 校验 HTTP(S) 与 ffmpeg 协议白名单；`prompts.js` 改为单遍占位符替换；`volcSpeech` 改用有界读取；`douyin-bridge/browser.mjs` 校验端口与 PID。
   - **CI 与工程门禁加固**：固定 `typescript@7.1.2`；拆分 `release.yml` 为只读 `verify` 与受限 `publish`；加固 `stable-channel.yml` 与 `scripts/stable-channel.mjs`（按最新 `merge-gate` 选版、写前单调重读与写后回读）；加固路由守卫、测试完整性、静默空 catch 与裸 `void` 检查（修复 `lib/storage.js` 裸 `void`）；将 `wechat/` 与 `.py`/`.patch` 纳入相关门禁；补齐 `tsconfig.check.json` 全部 11 个文件的 `// @ts-check` 并新增 `test/check-tsconfig-ts-check.mjs`；`scripts/pr-diff-hygiene.mjs` 新增发版 PR 纯净检查。

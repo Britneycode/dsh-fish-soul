@@ -12,7 +12,9 @@ const { apply, testHooks } = await import('../lib/index.js');
 const { openDatabase, insertChatSession, ensureMasterPerson, resolveOrCreateExternalPerson } = await import('../lib/db.js');
 const { SOURCE_EXT } = await import('../lib/gateway-dispatch.js');
 const { ChatGateway } = await import('../lib/gateway.js');
-const { isGroupSessionChannel, SESSION_CHANNELS, CHANNEL_ID_RE } = await import('../lib/gateway-util.js');
+const { isGroupSessionChannel, SESSION_CHANNELS, CHANNEL_ID_RE, capMap, capSet } = await import('../lib/gateway-util.js');
+const { DouyinAdapter } = await import('../lib/douyin-adapter.js');
+const { setKv } = await import('../lib/db.js');
 const { resolveChatModel, chatModelsConfig } = await import('../lib/behavior.js');
 const { ChatDigester } = await import('../lib/soul-memory.js');
 const { SnowLumaChannel } = await import('../lib/channels/snowluma.js');
@@ -274,7 +276,7 @@ const ok = (msg) => console.log('✓', msg);
 	ok('P2 attachments 根校验 / ffmpeg 协议白名单 / prompts 单遍替换 / volcSpeech 有界读取');
 }
 
-// 6. P2: GET /ext-platforms/state sameOrigin、platform-install 拒 @deepseek-ai/*、TOCTOU 校验与超时释放锁。
+// 6. P2: GET /ext-platforms/state sameOrigin、platform-install 拒 @deepseek-ai/ 作用域、TOCTOU 校验与超时释放锁。
 {
 	let res = null;
 	await handleExtPlatformsRoute({
@@ -330,6 +332,32 @@ const ok = (msg) => console.log('✓', msg);
 	});
 	assert.equal(afterTimeout.ok, true, '超时后锁应释放且不死锁');
 	ok('P2 /ext-platforms/state sameOrigin 与 platform-install TOCTOU/@deepseek-ai/超时保护');
+}
+
+// 7. Batch D: douyin.browse.shareInDm 接线到 shareTarget()；capMap / capSet 上界淘汰。
+{
+	const ddb = openDatabase();
+	try {
+		setKv(ddb, 'douyin.convId.douyin:12345', '0:1:99999:12345');
+		let shareInDm = false;
+		const adapter = Object.assign(Object.create(DouyinAdapter.prototype), {
+			db: ddb,
+			douyinConfig: () => ({ enabled: true, shareCard: true, masterName: '主人', browse: { shareInDm } }),
+			masterDouyinIdentity: () => 'douyin:12345'
+		});
+		assert.equal(adapter.shareTarget(), '', 'browse.shareInDm=false 时 shareTarget 应返回空串');
+		shareInDm = true;
+		assert.deepEqual(adapter.shareTarget(), { channelId: 'douyin:主人', uid: '12345', convId: '0:1:99999:12345', name: '主人' }, 'browse.shareInDm 开启时应返回目标会话');
+	} finally {
+		ddb.close();
+	}
+	const m = new Map([['a', 1], ['b', 2], ['c', 3]]);
+	capMap(m, 2);
+	assert.deepEqual([...m.keys()], ['b', 'c'], 'capMap 应按插入顺序淘汰最旧键');
+	const s = new Set(['x', 'y', 'z']);
+	capSet(s, 2);
+	assert.deepEqual([...s.values()], ['y', 'z'], 'capSet 应按插入顺序淘汰最旧值');
+	ok('Batch D shareInDm 接线与 capMap/capSet 上界淘汰');
 }
 
 console.log('audit-security-fixes ok');

@@ -16,7 +16,7 @@
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
 | 日常命令跑的套件数 | 376（= 真套件 − skip 正则命中的套件） |
-| HEAD | `9f41016` |
+| HEAD | `71df45a` |
 
 ## 机械约束闸
 

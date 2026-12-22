@@ -227,9 +227,11 @@ function renderDiagPane(entries) {
 }
 
 test('「运行日志」页上能看到抖音那两条提示', () => {
+  const e1 = { at: Date.now(), key: 'douyin-inbox-gap', label: '抖音私信可能有遗漏', level: 'warn', detail: { channelId: 'douyin:某某', reason: '读取失败' }, count: 1 };
+  const e2 = { at: Date.now(), key: 'douyin-inbox-unknown', label: '抖音私信待核实', level: 'warn', detail: { channelId: 'douyin:某某', count: 2, error: '未取得处理确认，请核实' }, count: 1 };
   const tree = renderDiagPane([
-    { at: Date.now(), key: 'douyin-inbox-gap', label: '抖音私信可能有遗漏', level: 'warn', detail: { channelId: 'douyin:某某', reason: '读取失败' }, count: 1 },
-    { at: Date.now(), key: 'douyin-inbox-unknown', label: '抖音私信待核实', level: 'warn', detail: { channelId: 'douyin:某某', count: 2, error: '未取得处理确认，请核实' }, count: 1 },
+    { ...e1, summary: describeEntry(e1) },
+    { ...e2, summary: describeEntry(e2) },
   ]);
   const text = JSON.stringify(tree);
   assert.ok(text.includes('抖音私信可能有遗漏'), `要显示标题：${text}`);

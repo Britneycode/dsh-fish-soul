@@ -28,6 +28,7 @@ const WX_ID_BASE = 800_000_000_000;
 const WX_ID_SPAN = 100_000_000_000;
 const SEEN_LIMIT = 5000;
 const SENT_ID_LIMIT = 2000;
+const WX_MAX_ENTRIES = 50_000;
 
 /**
  * Check whether a numeric OneBot ID belongs to the disjoint WeChat synthetic ID band.
@@ -148,6 +149,14 @@ export class WxIdRegistry {
 			probes++;
 			if (probes >= WX_ID_SPAN) throw new Error('wxid registry exhausted');
 			candidate = WX_ID_BASE + ((candidate - WX_ID_BASE + 1) % WX_ID_SPAN);
+		}
+		const keys = Object.keys(this.wxidMap);
+		if (keys.length >= WX_MAX_ENTRIES) {
+			const oldestWxid = keys[0];
+			const oldest = this.wxidMap[oldestWxid];
+			delete this.wxidMap[oldestWxid];
+			if (oldest && this.idMap[oldest.id] === oldestWxid) delete this.idMap[oldest.id];
+			this.log('WARN', `wxid map reached cap ${WX_MAX_ENTRIES}, evicted oldest entry`);
 		}
 		this.wxidMap[key] = { id: candidate, name: name || '' };
 		this.idMap[candidate] = key;

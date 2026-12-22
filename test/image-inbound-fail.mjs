@@ -34,19 +34,19 @@ const gateway = (diag) => Object.assign(Object.create(ChatGateway.prototype), {
 });
 
 test('入站图片下载放宽到 20 秒', async () => {
-	const { fetchImageBytes } = await import('../lib/gateway-util.js');
+	const { fetchInboundImage } = await import('../lib/gateway-util.js');
 	const calls = [];
-	const bytes = await fetchImageBytes({ url: 'https://i0.hdslb.com/bfs/x.jpg' }, async (url, opts) => { calls.push(opts); return null; });
-	assert.equal(bytes, null);
+	const r = await fetchInboundImage({ url: 'https://i0.hdslb.com/bfs/x.jpg' }, async (url, opts) => { calls.push(opts); return null; });
+	assert.equal(r.ok, false);
 	assert.equal(calls[0].timeoutMs, 20000, `入站图要放宽到 20s，实际 ${calls[0].timeoutMs}`);
 });
 
 test('同一个源失败后再试一次，两个源各试各的', async () => {
-	const { fetchImageBytes } = await import('../lib/gateway-util.js');
+	const { fetchInboundImage } = await import('../lib/gateway-util.js');
 	const calls = [];
 	const download = async (url) => { calls.push(url); return calls.length >= 3 ? PNG : null; };
-	const got = await fetchImageBytes({ url: 'https://a.example/1.jpg', file: 'https://b.example/2.jpg' }, download);
-	assert.deepEqual(got, PNG);
+	const got = await fetchInboundImage({ url: 'https://a.example/1.jpg', file: 'https://b.example/2.jpg' }, download);
+	assert.deepEqual(got, { ok: true, bytes: PNG });
 	assert.deepEqual(calls, ['https://a.example/1.jpg', 'https://a.example/1.jpg', 'https://b.example/2.jpg']);
 });
 

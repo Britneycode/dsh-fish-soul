@@ -124,7 +124,7 @@ function describeCycle(component, graph) {
 	return order.join(' → ');
 }
 
-const modules = collectModules(libDir);
+const modules = [...collectModules(libDir), ...collectModules(join(root, 'wechat'))];
 const moduleSet = new Set(modules);
 const graph = new Map(modules.map((f) => [f, importsOf(f, moduleSet)]));
 const cycles = findCycles(modules, graph);

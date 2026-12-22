@@ -131,7 +131,7 @@ function makeCtx(host) {
 	assert.match(await host.tools.get('chat_search', group).execute({ query: '隔离测试口令' }, { agent: group }), /群友：群聊里也有隔离测试口令/, '鱼群默认只查当前会话');
 	assert.match(await host.tools.get('chat_search', group).execute({ query: '隔离测试口令', channel: 'private:10001' }, { agent: group }), /不能翻别人的私聊/);
 	ok('鱼桌面主人记忆及鱼群按人记忆路径不回归');
-	for (const dispose of ctx.effects.reverse()) { try { await dispose(); } catch {} }
+	for (const dispose of ctx.effects.reverse()) { try { await dispose(); } catch { /* 测试收尾忽略清理异常 */ } }
 }
 
 // 老宿主（没有 include）在独立进程重新装配真实插件：when 不能放行空 channel，guard 也拒绝。

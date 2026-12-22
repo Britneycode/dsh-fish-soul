@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {
 	parseSingleConversation, isSingleConversation, peerUidFromConversation,
-	soleConversationId, soleSingleConversationId, conversationIdentity, isPeerMessage, senderBelongsToConversation,
+	soleConversationId, soleSingleConversationId, conversationIdentity, senderBelongsToConversation,
 	isDouyinConversationId, isGroupConversationId
 } from '../lib/douyin-conversation.js';
 
@@ -47,15 +47,20 @@ assert.equal(conversationIdentity(`0:1:${ME}:${PEER}`, []), '', '推不出对端
 // 昵称变了身份键不变（这条是整个修复的意义）
 assert.equal(conversationIdentity(`0:1:${ME}:${PEER}`, [ME]), conversationIdentity(`0:1:${ME}:${PEER}`, [ME]));
 
-// ── 是不是对方发的 ──
-assert.equal(isPeerMessage({ convId: `0:1:${ME}:${PEER}`, senderId: PEER }, [ME]), true);
-assert.equal(isPeerMessage({ convId: `0:1:${ME}:${PEER}`, senderId: ME }, [ME]), false, '自己发的');
-assert.equal(isPeerMessage({ convId: `0:1:${ME}:${PEER}`, senderId: '999' }, [ME]), false, '第三方 uid');
-// 没有 convId 才退回 fromMe；拿不到就是未知
-assert.equal(isPeerMessage({ fromMe: false }, [ME]), true);
-assert.equal(isPeerMessage({ fromMe: true }, [ME]), false);
-assert.equal(isPeerMessage({ fromMe: null }, [ME]), null, '未知');
-assert.equal(isPeerMessage({}, [ME]), null);
+// ── 会话 ID 种类判定与边界 ──
+const VALID_GROUP_CONV = '7512345678901234567:987654321098765432:0';
+const BARE_GROUP_CONV = '7512345678901234567';
+assert.equal(isDouyinConversationId(`0:1:${ME}:${PEER}`), true);
+assert.equal(isDouyinConversationId(VALID_GROUP_CONV), true);
+assert.equal(isDouyinConversationId(BARE_GROUP_CONV), true);
+assert.equal(isDouyinConversationId('0:2:7300'), false, '0:2:* 不是抖音实测群会话形状');
+assert.equal(isDouyinConversationId('not-a-conv'), false);
+assert.equal(isGroupConversationId(VALID_GROUP_CONV), true);
+assert.equal(isGroupConversationId(BARE_GROUP_CONV), true);
+assert.equal(isGroupConversationId(`0:1:${ME}:${PEER}`), false);
+assert.equal(senderBelongsToConversation({ convId: ` 0:1:${ME}:${PEER} `, senderId: ` ${PEER} ` }, [` ${ME} `]), true, '容忍空白');
+assert.equal(senderBelongsToConversation({ convId: `0:1:${ME}:${PEER}`, senderId: PEER }, ['other', ME]), true, '多候选 selfIds');
+assert.equal(senderBelongsToConversation({ convId: VALID_GROUP_CONV, senderId: PEER }, [ME]), false, '群聊不走单聊自洽');
 
 // ── 证据自洽：发送者必须是会话两侧之一 ──
 assert.equal(senderBelongsToConversation({ convId: `0:1:${ME}:${PEER}`, senderId: PEER }, [ME]), true);

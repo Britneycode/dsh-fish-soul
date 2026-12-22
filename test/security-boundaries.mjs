@@ -8,7 +8,7 @@ import { Readable } from 'node:stream';
 import { 抠正文图 } from '../lib/channels/vendor/qq-bridge.js';
 import { tmpHome } from './_tmp.mjs';
 import { readResponseBounded } from '../lib/bounded-response.js';
-import { fetchImageBytes } from '../lib/gateway-util.js';
+import { fetchInboundImage } from '../lib/gateway-util.js';
 import { ChatGateway } from '../lib/gateway.js';
 import { registerRoutes } from '../lib/routes.js';
 import { openDatabase } from '../lib/db.js';
@@ -30,8 +30,8 @@ test('下载按实际字节限流：无长度、伪造长度、边界和超限',
 test('入站图片的两个远程字段都传递限额，不能读取本地 URL', async () => {
   const calls = [];
   const download = async (url, opts) => { calls.push({ url, ...opts }); return null; };
-  assert.equal(await fetchImageBytes({ url: 'https://example.test/image' }, download), null);
-  assert.equal(await fetchImageBytes({ file: 'https://example.test/image' }, download), null);
+  assert.equal((await fetchInboundImage({ url: 'https://example.test/image' }, download)).ok, false);
+  assert.equal((await fetchInboundImage({ file: 'https://example.test/image' }, download)).ok, false);
   assert.deepEqual([...new Set(calls.map(x => x.maxBytes))], [10 * 1024 * 1024], '所有尝试都带限额（#147：同一源会重试一次，按次断言不可靠）');
 });
 
@@ -76,9 +76,9 @@ test('QQ 和 B站/抖音私信都拒绝越界链接，正常图片继续可发',
 test('入站 file:// 无论大小均拒绝，不能读取本地敏感文件', async () => {
   const dir = join(home, 'local'); mkdirSync(dir, { recursive: true });
   const file = join(dir, 'local.png'); writeFileSync(file, PNG);
-  assert.equal(await fetchImageBytes({ url: pathToFileURL(file).href }), null);
-  assert.equal(await fetchImageBytes({ file: pathToFileURL(file).href }), null);
-  assert.equal(await fetchImageBytes({ url: pathToFileURL(dir).href }), null);
+  assert.equal((await fetchInboundImage({ url: pathToFileURL(file).href })).ok, false);
+  assert.equal((await fetchInboundImage({ file: pathToFileURL(file).href })).ok, false);
+  assert.equal((await fetchInboundImage({ url: pathToFileURL(dir).href })).ok, false);
 });
 
 test('图片允许目录都不可用时拒绝发送并记录警告', () => {
@@ -102,9 +102,9 @@ if (process.platform === 'linux') test('入站 file:// 的 FIFO 不阻塞且不�
   const made = spawnSync('mkfifo', [fifo], { encoding: 'utf8', timeout: 5000 });
   assert.equal(made.status, 0, `创建 FIFO 失败: ${made.error ?? made.stderr}`);
   const moduleUrl = pathToFileURL(join(process.cwd(), 'lib/gateway-util.js')).href;
-  const script = `import { fetchImageBytes } from ${JSON.stringify(moduleUrl)};
-const result = await fetchImageBytes({ url: ${JSON.stringify(pathToFileURL(fifo).href)} });
-if (result !== null) process.exit(2);`;
+  const script = `import { fetchInboundImage } from ${JSON.stringify(moduleUrl)};
+const result = await fetchInboundImage({ url: ${JSON.stringify(pathToFileURL(fifo).href)} });
+if (result.ok !== false) process.exit(2);`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
   assert.equal(child.error, undefined, `FIFO 读取被阻塞: ${child.error}`);
   assert.equal(child.status, 0, `FIFO 应被拒绝: ${child.stderr}`);

@@ -254,9 +254,10 @@ console.log('✓ 4. install/update/uninstall mutations and concurrency lock');
 		ctx: { pluginManager: { installBundle: async () => ({ application: 'restart-required' }), removeBundle: async () => ({ application: 'applied' }), updateBundle: async () => ({ result: { application: 'applied' } }) } },
 		loadCatalog: async () => ({ ok: true, plugins: [baseEntry] })
 	};
-	assert.equal((await callRoute('POST', '/platform-catalog/install', { id: 'qq-official-bot', confirm: true }, true, deps)).payload.ok, true);
-	assert.equal((await callRoute('POST', '/platform-catalog/update', { id: 'qq-official-bot', confirm: true }, true, deps)).payload.ok, true);
-	assert.equal((await callRoute('POST', '/platform-catalog/uninstall', { id: 'qq-official-bot', confirm: true }, true, deps)).payload.ok, true);
+	assert.equal((await callRoute('POST', '/platform-catalog/install', { id: 'qq-official-bot', confirm: true }, true, deps)).code, 400);
+	assert.equal((await callRoute('POST', '/platform-catalog/install', { id: 'qq-official-bot', confirm: true, expectedNpm: 'dsh-fish-qq-official-bot', expectedVersion: '0.1.0' }, true, deps)).payload.ok, true);
+	assert.equal((await callRoute('POST', '/platform-catalog/update', { id: 'qq-official-bot', confirm: true, expectedNpm: 'dsh-fish-qq-official-bot', expectedVersion: '0.1.0' }, true, deps)).payload.ok, true);
+	assert.equal((await callRoute('POST', '/platform-catalog/uninstall', { id: 'qq-official-bot', confirm: true, expectedNpm: 'dsh-fish-qq-official-bot', expectedVersion: '0.1.0' }, true, deps)).payload.ok, true);
 
 	// GET /platform-catalog through registerRoutes enriches canManage/canUpdate/installedPackages.
 	let handler;
@@ -330,7 +331,7 @@ console.log('✓ 5. route guards and registerRoutes catalog enrichment');
 	const confirmBtn = find(tree, 'button').find((b) => b.children.includes('确认安装'));
 	assert.ok(confirmBtn, 'expected inline confirm button');
 	await confirmBtn.props.onClick();
-	assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['POST', '/platform-catalog/install', { id: 'qq-official-bot', confirm: true }]]);
+	assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['POST', '/platform-catalog/install', { id: 'qq-official-bot', confirm: true, expectedNpm: 'dsh-fish-qq-official-bot', expectedVersion: '0.1.0' }]]);
 	assert.equal(slots[1], 1, 'successful install triggers catalog reload');
 
 	// Fallback copy command mode when canManage=false.

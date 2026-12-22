@@ -22,40 +22,50 @@ assert.ok(files.length >= 10 && files.includes('routes-scheduled-tasks.js'),
 
 const holes = [];
 
+const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+const ROUTE_BRANCH_RE = /path\s*===\s*'|path\.startsWith\s*\(|path\.match\s*\(|\/[^/\s]+\/\.test\s*\(\s*path\s*\)|\.exec\s*\(\s*path\s*\)/;
+
 for (const f of files) {
 	const src = readFileSync(join(dir, f), 'utf8');
+	const lines = src.split('\n');
 
-	// 模式 A：文件级总闸（在函数开头、第一个路由判断之前就有顶层 sameOrigin / POST 总拦截，
-	// 排除仅在开头定义 `const guard = () => { ... sameOrigin ... 403 }` 辅助函数的情况）
-	const earlyLines = src.split('\n').slice(0, 80);
-	const hasTopLevelGuard = earlyLines.some((l, idx) =>
-		/^\t+if\s*\(\s*!sameOrigin\s*\(/.test(l)
-		|| (/^\t+if\s*\(\s*method\s*!==\s*'POST'\s*\)\s*return\s+false;/.test(l)
-			&& /^\t+if\s*\(\s*!guard\s*\(\)\s*\)/.test(earlyLines[idx + 1] ?? ''))
-	);
+	// 模式 A：真正的文件级总闸 —— 必须在顶层函数体（恰好 1 个 tab 缩进）且在**首个路由分支之前**
+	let hasTopLevelGuard = false;
+	for (let i = 0; i < Math.min(lines.length, 100); i++) {
+		const l = lines[i];
+		if (/^\t{1}if\s*\(\s*!sameOrigin\s*\(/.test(l)
+			|| (/^\t{1}if\s*\(\s*method\s*!==\s*'POST'\s*\)\s*return\s+false;/.test(l)
+				&& /^\t{1}if\s*\(\s*!(?:guard\s*\(\)|sameOrigin\s*\()/.test(lines[i + 1] ?? ''))) {
+			hasTopLevelGuard = true;
+			break;
+		}
+		// 跳过早退型路由前缀过滤（如 `if (!path.startsWith('/douyin/')) return false;`），只在进入真正路由分支后停扫
+		if (/return\s+false;\s*\}?\s*$/.test(l)) continue;
+		if (/^\t{1}(?:const\s+\w+\s*=.*\b)?if\s*\(/.test(l) && ROUTE_BRANCH_RE.test(l)) break;
+		if (ROUTE_BRANCH_RE.test(l) && /^\t{1}if\s*\(/.test(l)) break;
+		if (/^\t{1}const\s+\w*Match\s*=\s*\/.*\/\.exec\(\s*path\s*\)/.test(l)) break;
+	}
 	if (hasTopLevelGuard) {
-		// 有总闸的文件不用逐路由检查
 		continue;
 	}
 
-	// 模式 B：逐路由检查
-	const lines = src.split('\n');
+	// 模式 B：逐路由检查（剥离注释后再查 sameOrigin / guard()，并覆盖多行 if (method === 'POST') + if (path === ...)）
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		// 只匹配最外层的写路由判断（缩进 ≤4 个 tab 的 if）
-		// 排除嵌套子分支（如 if (path === '/bili/post-now') { 在外层写路由块内部）
+		const trimmed = line.trim();
+		if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
 		const indent = line.match(/^(\t*)/)?.[1]?.length ?? 0;
-		if (indent > 4) continue; // 嵌套太深的不是最外层路由
+		if (indent > 4) continue;
 
-		const isWrite = /method\s*===\s*'(?:POST|PUT|DELETE|PATCH)'/.test(line) || /\bpost\b/.test(line);
-		const hasPath = /path\s*===\s*'|path\.startsWith\s*\(|path\.match\s*\(|\/[^/\s]+\/\.test\s*\(\s*path\s*\)/.test(line);
-		if (!isWrite || !hasPath) continue;
-		if (line.trim().startsWith('//') || line.trim().startsWith('*')) continue;
+		const noStrings = line.replace(/'[^']*'|"[^"]*"/g, "''");
+		const isWrite = /method\s*===\s*'(?:POST|PUT|DELETE|PATCH)'/.test(line) || /\bpost\b/.test(noStrings);
+		const hasPath = ROUTE_BRANCH_RE.test(line);
+		const nextHasPath = isWrite && !hasPath && lines.slice(i + 1, i + 4).some((nl) => ROUTE_BRANCH_RE.test(nl));
+		if (!isWrite || (!hasPath && !nextHasPath)) continue;
 
-		// 从这个 if 开始往下扫 5 行，找 sameOrigin 或 guard
-		const window = lines.slice(i, i + 6).join('\n');
-		if (!window.includes('sameOrigin') && !window.includes('guard()')) {
-			holes.push(`${f}:${i + 1} ${line.trim().slice(0, 80)}`);
+		const window = stripComments(lines.slice(i, i + 7).join('\n'));
+		if (!/\bsameOrigin\s*\(|\bguard\s*\(/.test(window)) {
+			holes.push(`${f}:${i + 1} ${trimmed.slice(0, 80)}`);
 		}
 	}
 }

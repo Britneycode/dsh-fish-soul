@@ -32,7 +32,6 @@ import { pathToFileURL } from 'node:url';
 export function findBareVoids(src) {
 	const text = String(src ?? '');
 	const masked = maskStringsAndComments(text);
-	const tryRanges = findTryBlocks(masked);
 	const results = [];
 	for (const m of masked.matchAll(/\bvoid\b/g)) {
 		const exprStart = skipSpaces(masked, m.index + 4);
@@ -40,7 +39,6 @@ export function findBareVoids(src) {
 		if (!masked.startsWith('this', exprStart)) continue;
 		const afterThis = exprStart + 4;
 		if (!/[.?\[]/.test(masked[afterThis] ?? '')) continue;
-		if (tryRanges.some(([open, close]) => m.index > open && m.index < close)) continue;
 		const statement = readStatement(masked, m.index);
 		if (hasRejectionHandler(statement)) continue;
 		const line = text.slice(0, m.index).split('\n').length;
@@ -176,6 +174,7 @@ function collect(root) {
 		}
 	};
 	walk(join(root, 'lib'));
+	try { walk(join(root, 'wechat')); } catch { /* wechat 目录不存在时忽略 */ }
 	return out;
 }
 
@@ -189,7 +188,7 @@ function selfCheck() {
 	assert.equal(hits('/* void this.foo(); */'), 0, '块注释里的 void 不算');
 	assert.equal(hits('const s = "void this.foo();";'), 0, '字符串里的 void 不算');
 	assert.equal(hits('void 0; void (0);'), 0, 'void 0 是合法用法');
-	assert.equal(hits('try { void this.foo(); } catch (e) { report(e); }'), 0, 'try 块内由 catch 接住');
+	assert.equal(hits('try { void this.foo(); } catch (e) { report(e); }'), 1, 'try/catch 接不住异步 rejection，必须命中');
 	assert.equal(hits('void this.foo().then((ok) => ok, (e) => report(e));'), 0, '.then 的第二个参数也是兜底');
 	assert.equal(hits('void this.foo().catch((e) => report(e));'), 0, '链式 catch 就算兜底');
 	assert.equal(hits('void this.foo()\n\t.catch((e) => report(e));'), 0, '跨行 catch 也算兜底');

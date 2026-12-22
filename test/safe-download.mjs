@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { createSafeDownload, createSafeDownloadStream, publicIPv4 } from '../lib/safe-download.js';
-import { fetchImageBytes } from '../lib/gateway-util.js';
+import { fetchInboundImage } from '../lib/gateway-util.js';
 import { VoiceService } from '../lib/voice.js';
 
 function fixture({ answers = [{address:'8.8.8.8',family:4}], responses = [{status:200, body:['abcd']}] } = {}) {
@@ -52,7 +52,7 @@ test('按实际流量限额：无长度、虚报、小于和等于边界', async
 });
 
 test('入站图片及语音不能直接读取本地文件，内联音频按大小限制', async () => {
- assert.equal(await fetchImageBytes({url:'file:///etc/passwd'}),null);
+ assert.equal((await fetchInboundImage({url:'file:///etc/passwd'})).ok,false);
  const voice=new VoiceService({getConfig:()=>({})});
  assert.equal(await voice.fetchQqRecord(null,{path:'/etc/passwd'}),null);
  assert.equal((await voice.fetchQqRecord(null,{base64:Buffer.from('ok').toString('base64')})).toString(),'ok');

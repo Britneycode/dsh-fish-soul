@@ -319,7 +319,14 @@ async function collectEvidence({ candidates, repo, token, nowMs, log: logLine = 
 		if (!sha) throw new Error(`读不到 tag ${tag} 指向的提交`);
 
 		const checksRes = await getJson(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, token);
-		const gate = (checksRes.body?.check_runs ?? []).find((c) => c.name === 'merge-gate');
+		const gateRuns = (checksRes.body?.check_runs ?? []).filter((c) => c.name === 'merge-gate');
+		gateRuns.sort((a, b) => {
+			const ta = Date.parse(a.completed_at ?? a.started_at ?? '') || 0;
+			const tb = Date.parse(b.completed_at ?? b.started_at ?? '') || 0;
+			if (tb !== ta) return tb - ta;
+			return (Number(b.id) || 0) - (Number(a.id) || 0);
+		});
+		const gate = gateRuns[0];
 		const ciGreen = gate?.conclusion === 'success';
 
 		evidence[version] = {
@@ -487,6 +494,21 @@ export async function runStableChannel(argv = [], overrides = {}) {
 		emitWarn('缺少 NPM_TOKEN（repo secret），无法写 dist-tag ⇒ 本轮失败');
 		return 1;
 	}
+	// 单调性护栏：读到写之间隔着多次 GitHub HTTP 往返；写前重读一次 dist-tags，若已被别人推进到 >= picked 就放弃写。
+	try {
+		const latestTags = readDistTagsFn({ quiet: true });
+		if (latestTags && latestTags.ok === true && latestTags.stable !== null && compareVersions(latestTags.stable, picked) >= 0) {
+			emit(`写前重读发现 stable 已前进到 ${latestTags.stable}（>= ${picked}），跳过写入`);
+			return 0;
+		}
+	} catch (err) {
+		if (isAuthError(err)) {
+			emitWarn(`写前重读 npm dist-tags 权限错误（${err.message}）⇒ 检查 NPM_TOKEN，本轮失败`);
+			return 1;
+		}
+		emitWarn(`写前重读 npm dist-tags 失败（${err.message}），继续按保守策略中止写入`);
+		return 0;
+	}
 	try {
 		writeFn(picked, npmToken);
 	} catch (err) {
@@ -494,7 +516,7 @@ export async function runStableChannel(argv = [], overrides = {}) {
 		return 1;
 	}
 
-	// 写后回读：registry 有传播延迟，轮询确认 stable 真的指到了新版本。
+	// 写后回读：registry 有传播延迟，轮询确认 stable 真的指到了新版本（或已被并发执行者推进到更高版本）。
 	for (let i = 0; i < 15; i += 1) {
 		let after;
 		try {
@@ -506,9 +528,13 @@ export async function runStableChannel(argv = [], overrides = {}) {
 			}
 			after = { ok: false };
 		}
-		if (after && after.ok === true && after.stable === picked) {
-			emit(`回读确认 stable = ${picked}`);
-			return 0;
+		if (after && after.ok === true && after.stable !== null) {
+			let cmp = -1;
+			try { cmp = compareVersions(after.stable, picked); } catch { cmp = after.stable === picked ? 0 : -1; }
+			if (cmp >= 0) {
+				emit(`回读确认 stable = ${after.stable}`);
+				return 0;
+			}
 		}
 		await sleepFn(2000);
 	}

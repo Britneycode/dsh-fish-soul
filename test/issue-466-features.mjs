@@ -117,6 +117,18 @@ try {
 		assert.equal(sentSegs[0][0].type, 'text', '日额度耗尽时自动语音应降级为文字');
 		await gw.sendReply('s-av', { text: '[语音] 显式请求语音', images: [], autoVoiceExplicit: true });
 		assert.equal(sentSegs[1][0].type, 'record', '显式语音请求应绕过冷却/额度');
+
+		// group:false 时群聊不走 autoVoice 限制（即使日额度已耗尽也照常发语音）
+		gw.bound.set('s-av-grp', { channel_id: 'group:999001', title: '群聊', workspace_path: '' });
+		await gw.sendReply('s-av-grp', { text: '[语音] 群聊不受 autoVoice 限制', images: [], autoVoiceExplicit: false });
+		assert.equal(sentSegs[2][0].type, 'record', 'group:false 时群聊不应受 autoVoice 额度限制');
+
+		// 发出失败时不消耗 autoVoice 额度
+		const tFresh = t0 + 24 * 3600_000;
+		Date.now = () => tFresh;
+		gw.channel = { connected: true, send: async () => { throw new Error('network down'); } };
+		await gw.sendReply('s-av', { text: '[语音] 发送失败不应扣额度', images: [], autoVoiceExplicit: false });
+		assert.equal(gw.autoVoiceQuota(tFresh).ok, true, '发送失败不得消耗 autoVoice 冷却/额度');
 	} finally {
 		Date.now = realNow;
 	}

@@ -71,4 +71,18 @@ assert.ok(
 		'受信任发布要求 npm >=11.5.1；改成完全不升级会回到旧 npm，照样发不出去'
 );
 
-console.log(`✓ CI workflow 固定版本检查：${wfFiles.length} 个 workflow 全部 pin 到 SHA + 注释版本号；release.yml 的 npm CLI 固定到具体版本`);
+// ④ package.json 的 typecheck 和 scripts/check-no-undef.mjs 必须 pin typescript 精确版本
+const pkgJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.match(
+	String(pkgJson.scripts?.typecheck ?? ''),
+	/-p typescript@\d+\.\d+\.\d+\b/,
+	'package.json scripts.typecheck 必须锁定 typescript@X.Y.Z（不能用浮动 npx -p typescript）'
+);
+const noUndefSrc = readFileSync(join(root, 'scripts', 'check-no-undef.mjs'), 'utf8');
+assert.match(
+	noUndefSrc,
+	/typescript@\d+\.\d+\.\d+\b/,
+	'scripts/check-no-undef.mjs 必须锁定 typescript@X.Y.Z（不能用浮动 npx -p typescript）'
+);
+
+console.log(`✓ CI workflow 固定版本检查：${wfFiles.length} 个 workflow 全部 pin 到 SHA + 注释版本号；release.yml 的 npm CLI 与 typescript 均已固定到具体版本`);

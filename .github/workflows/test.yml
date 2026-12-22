@@ -138,7 +138,7 @@ jobs:
       - name: 快速闸（语法 + client-lint + 测试链自指）
         if: steps.docs.outputs.only != '1'
         run: |
-          for f in lib/*.js lib/channels/*.js; do node --check "$f" || exit 1; done
+          for f in lib/*.js lib/*.mjs lib/channels/*.js; do node --check "$f" || exit 1; done
           for f in wechat/*.mjs; do node --check "$f" || exit 1; done
           python3 -m py_compile wechat/send_voice.py
           node test/client-lint.mjs

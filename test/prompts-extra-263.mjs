@@ -128,6 +128,33 @@ try {
 	assert.equal(start.status, 'running');
 	for (let i = 0; i < 40 && importer.state()?.status === 'running'; i++) await new Promise((r) => setTimeout(r, 25));
 	assert.ok(seenHist.some((p) => p.startsWith('MY_HIST_R 小鱼')), `HistoryImporter 应使用自定义 historyRecent：${seenHist[0]?.slice(0, 60)}`);
+
+	// 3d. 无时间戳 + 超过 CHUNKS_PER_PERSON(12) 段：覆盖无时间戳 required {{when}} 与 historyEra 接线
+	const eraSeen = [];
+	const eraImporter = new HistoryImporter({
+		db,
+		clock: { now: () => Date.parse('2026-12-21T12:00:00+08:00') },
+		worker: null,
+		callLlm: async (p) => { eraSeen.push(p); return '{"memories":[],"relation":"friend"}'; },
+		personaName: () => '小鱼',
+		masterQq: () => '10001',
+		selfQq: () => '99999',
+		log: () => {}
+	});
+	const noTsMsgs = Array.from({ length: 160 }, (_, i) => ({
+		sender: { uin: '123456', name: '张三' },
+		content: { text: `第${i + 1}段` + '聊'.repeat(295) }
+	}));
+	noTsMsgs.push({ sender: { uin: '99999', name: '小鱼' }, content: { text: '收到' } });
+	const eraPreview = eraImporter.preview({ text: JSON.stringify(noTsMsgs), fileName: 'no-ts.json' });
+	const eraStart = eraImporter.start({
+		previewId: eraPreview.previewId,
+		selfKeys: ['qq:99999'],
+		mapping: { 'qq:123456': '123456' }
+	});
+	assert.equal(eraStart.status, 'running');
+	for (let i = 0; i < 80 && eraImporter.state()?.status === 'running'; i++) await new Promise((r) => setTimeout(r, 25));
+	assert.ok(eraSeen.some((p) => p.startsWith('MY_HIST_E 小鱼')), `HistoryImporter 应使用自定义 historyEra（且无时间戳不回退）：${eraSeen[0]?.slice(0, 80)}`);
 	console.log('✓ #263 四段固定框架提示词外置与接线测试通过');
 } finally {
 	clearAll();

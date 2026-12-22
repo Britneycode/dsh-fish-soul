@@ -1,19 +1,25 @@
-// 用真实 GIF 跑一遍导入链路（用户提供的文件）。
-//
-// 2026-11-12：用户报「本地那个 GIF 图导入不进去」，文件是
-// C:\Users\13372\Downloads\95BC0E6AC65107FCC2990285387AA790.gif
-// 965,713 字节、256x256、GIF89a。
-//
-// base64 后约 1.29MB —— 超过旧的共享 256KB body 上限，正是修复要覆盖的场景。
+// 用合成的大体积 GIF89a（>300KB）跑一遍导入链路，覆盖「base64 超过旧 256KB 上限」的故障场景。
+// 不依赖本机个人路径，确保 CI 与所有操作系统稳定执行。
 import assert from 'node:assert/strict';
 import { tmpHome } from './_tmp.mjs';
 import { mkdirSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const SRC = 'C:/Users/13372/Downloads/95BC0E6AC65107FCC2990285387AA790.gif';
-if (!existsSync(SRC)) {
-	console.log('（跳过：本机没有这个 GIF）');
-	process.exit(0);
+/** 构造合法 GIF89a 容器（1x1 + Comment Extension 分块填充至 targetBytes + 0x3B 尾字节）。 */
+function makeSyntheticGif(targetBytes = 320 * 1024) {
+	const header = Buffer.from([
+		0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+		0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 // 1x1 logical screen descriptor
+	]);
+	const parts = [header, Buffer.from([0x21, 0xfe])]; // Comment Extension introducer
+	let size = header.length + 2;
+	const blockData = Buffer.alloc(255, 0x41);
+	while (size + 256 + 2 < targetBytes) {
+		parts.push(Buffer.from([255]), blockData);
+		size += 256;
+	}
+	parts.push(Buffer.from([0x00, 0x3b])); // block terminator + GIF trailer
+	return Buffer.concat(parts);
 }
 
 process.env.DSH_HOME = tmpHome('sticker-real-gif-');
@@ -28,9 +34,9 @@ const ws = join(process.env.DSH_HOME, 'workspace');
 mkdirSync(ws, { recursive: true });
 
 const stickers = new StickerBox({ db, getConfig: () => ({ stickers: { collect: true, perDay: 10 } }), log: () => {} });
-const bytes = readFileSync(SRC);
+const bytes = makeSyntheticGif(320 * 1024);
 const b64 = bytes.toString('base64');
-console.log(`  真实文件：${bytes.length} 字节，base64 后 ${b64.length} 字节（约 ${Math.round(b64.length / 1024)}KB）`);
+console.log(`  合成 GIF：${bytes.length} 字节，base64 后 ${b64.length} 字节（约 ${Math.round(b64.length / 1024)}KB）`);
 
 async function callImport(payload, { maxBody = null } = {}) {
 	let sent = null;

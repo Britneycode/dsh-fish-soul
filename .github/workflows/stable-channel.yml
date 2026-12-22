@@ -19,6 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   advance:
+    environment: npm-stable-tag
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -40,3 +41,9 @@ jobs:
           else
             node scripts/stable-channel.mjs
           fi
+      - name: 失败告警摘要
+        if: failure()
+        run: |
+          echo "::error::stable-channel 定时推进失败，请检查 NPM_TOKEN、GitHub Environment(npm-stable-tag) 与最近一次 run 日志"
+          echo "### stable-channel 推进失败" >> "$GITHUB_STEP_SUMMARY"
+          echo "请核查日志、\`npm view dsh-fish-soul dist-tags\` 与 GitHub Environment \`npm-stable-tag\`。" >> "$GITHUB_STEP_SUMMARY"

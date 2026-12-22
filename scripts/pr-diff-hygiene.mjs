@@ -216,6 +216,22 @@ export function formatOnlyHunks(fullDiff, _ignoreWsDiff) {
 	return out;
 }
 
+/**
+ * 规则 C（发版 PR 纯净度）：一旦本次增量改了 package.json 的 `"version"`，
+ * 就不应在同一笔 PR 里夹带 lib/ 或 wechat/ 业务代码改动（防 PR #475/#454 大杂烩发版）。
+ * @param {{ versionChanged: boolean, changedFiles: string[] }} o
+ * @returns {string[]}
+ */
+export function releasePrPurityViolations({ versionChanged, changedFiles }) {
+	if (!versionChanged) return [];
+	const codeChanges = (Array.isArray(changedFiles) ? changedFiles : [])
+		.filter((f) => /^(?:lib|wechat)\/.+\.(?:js|mjs|py|css)$/.test(f));
+	if (codeChanges.length === 0) return [];
+	return [
+		`发版改动（package.json version 变更）不得夹带 lib/ 或 wechat/ 业务代码（请拆成独立 PR 合入后再发版）：${codeChanges.slice(0, 8).join('、')}${codeChanges.length > 8 ? ` 等共 ${codeChanges.length} 个文件` : ''}`
+	];
+}
+
 /** 本地工作区 vs origin/main 的增量入口。 */
 function runCli() {
 	const args = process.argv.slice(2);
@@ -254,6 +270,18 @@ function runCli() {
 	// 规则 B：纯格式 hunk
 	const fmt = formatOnlyHunks(fullDiff, wsDiff);
 	if (fmt.length > 0) violations.push(...fmt);
+	// 规则 C：发版 PR 纯净度（改 version 时不得夹带 lib/ 或 wechat/ 代码）
+	const changedFiles = git(['diff', '--name-only', `${base}...${head}`]).split('\n').map((s) => s.trim()).filter(Boolean);
+	if (changedFiles.includes('package.json')) {
+		const pkgVer = (rev) => {
+			try { return JSON.parse(git(['show', `${rev}:package.json`])).version ?? ''; } catch { return ''; }
+		};
+		const oldVer = pkgVer(base);
+		const newVer = pkgVer(head);
+		if (oldVer && newVer && oldVer !== newVer) {
+			violations.push(...releasePrPurityViolations({ versionChanged: true, changedFiles }));
+		}
+	}
 
 	if (violations.length > 0) {
 		console.error('✗ PR 增量卫生检查没过：\n' + violations.map((v) => '  ' + v).join('\n'));

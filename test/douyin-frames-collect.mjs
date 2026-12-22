@@ -35,7 +35,7 @@ const { DouyinBrowser } = await import('../lib/douyin-browse.js');
 	// 用 10 秒的视频：span≈9，step=max(1, round(9/9))=1
 	await douyinFrames(['https://cdn/1.mp4'], { id: 'v1', durationMs: 10_000, dir: tmpHome('dsh-fr-') }).catch(() => {});
 	// 上面走的是真 grabMontage（会因没网失败），所以另测参数计算：直接看 buildFfmpegArgs 的 step
-	const vf = (step) => buildFfmpegArgs({ url: 'u', out: 'o', step }).join(' ');
+	const vf = (step) => buildFfmpegArgs({ url: 'https://example.com/u.mp4', out: 'o', step }).join(' ');
 	assert.ok(vf(1).includes('fps=1/1'), 'step 要真的进 ffmpeg 参数');
 	assert.ok(vf(3).includes('fps=1/3'), 'step 变了参数要跟着变');
 	void fakeGrab; void calls;

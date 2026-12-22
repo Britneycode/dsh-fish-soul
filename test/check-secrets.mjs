@@ -64,7 +64,7 @@ if (existsSync(BASELINE_FILE)) {
 //   `git ls-files`                 = 已跟踪
 //   `git ls-files -o --exclude-standard` = 未跟踪但没被忽略（即将提交的）
 // gitignore 的本地文件（docs/handoff.md、history/、探针脚本）不进仓库 ⇒ 不扫、不拦、不占 baseline。
-const SCAN_EXT = /\.(mjs|js|json|md|yml|yaml|txt|css|html|sh)$/;
+const SCAN_EXT = /\.(mjs|js|json|md|yml|yaml|txt|css|html|sh|py|patch)$/;
 function listRepoFiles() {
 	// ⚠️ `-c core.quotePath=false` 不能省：git 默认把非 ASCII 路径转义成
 	// "docs/\346\226\260...\346\241\243" 这种带引号的八进制串，末尾的引号会让

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 /**
  * OneBot v11 aggregator merging QQ (NapCat) and WeChat (MimicWX) into one OneBot stream.
  *
@@ -667,7 +668,7 @@ class WxLink {
 
 /**
  * Create an isolated OneBot v11 aggregator instance.
- * @param {object} [options]
+ * @param {any} [options]
  */
 export function createAdapter(options = {}) {
 	const cfg = { ...parseConfig(options.env), ...(options.config || {}) };
@@ -703,10 +704,12 @@ export function createAdapter(options = {}) {
 		if (cfg.ignoreWxGroups && wxid.endsWith('@chatroom')) throw new Error('wx groups disabled');
 		const recSeg = Array.isArray(segs) ? segs.find((x) => x && x.type === 'record') : null;
 		if (recSeg) {
+			/** @type {any} */
 			const r = await wx.sendVoice(targetId, recSeg.data && recSeg.data.file);
 			return { message_id: r.message_id };
 		}
 		const text = segsToText(segs);
+		/** @type {any} */
 		const r = await wx.send(targetId, text);
 		return { message_id: r.message_id };
 	}

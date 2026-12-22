@@ -144,7 +144,7 @@ function collect(root) {
 	//    · `test/` —— 读不到夹具就 `continue`，等于悄悄少跑一个用例（假绿）；
 	//    · `scripts/` —— 取不到输入就 `exit 0`，等于闸门没跑却报通过。
 	//    `lib/channels/vendor/` 是第三方原样搬进来的，不纳入（同 check-file-size-budget 的口径）。
-	for (const dir of ['test', 'scripts']) {
+	for (const dir of ['test', 'scripts', 'wechat']) {
 		const abs = join(root, dir);
 		if (existsSync(abs)) walk(abs);
 	}
@@ -166,8 +166,8 @@ export const LEGACY_SILENT = new Set([
 	// 将来若要逐条清理，把 `路径:行号` 加在这里，同时从 LEGACY_SCOPES 移除该目录。
 ]);
 
-/** 存量较多、暂整体豁免的目录（只对**既有行号**豁免，见 checkSilentCatch 的 scope 参数）。 */
-const LEGACY_SCOPES = new Set(['scripts/', 'test/']);
+/** 原先整目录豁免已移除：scripts/ 和 test/ 存量空 catch 已清零或写明理由，新增空 catch 立即拦截。 */
+const LEGACY_SCOPES = new Set();
 
 /**
  * 执行检查（纯函数）。

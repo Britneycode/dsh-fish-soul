@@ -11,10 +11,32 @@ concurrency:
   group: release
   cancel-in-progress: true
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 jobs:
-  release:
+  verify:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: 发版前测试门禁
+        run: |
+          npm run typecheck
+          node scripts/check-no-undef.mjs
+          node test/parallel.mjs 4
+  publish:
+    needs: verify
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -55,16 +77,12 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - name: 发版前测试门禁
-        if: steps.v.outputs.skip != '1'
-        run: |
-          npm run typecheck
-          node scripts/check-no-undef.mjs
-          node test/parallel.mjs 4
       - name: 正文
         if: steps.v.outputs.skip != '1' && steps.v.outputs.existing_tag != '1'
+        env:
+          RELEASE_VER: ${{ steps.v.outputs.ver }}
         run: |
-          VER='${{ steps.v.outputs.ver }}'
+          VER="$RELEASE_VER"
           awk -v head="- v$VER" '
             index($0, head) == 1 { on = 1; sub(/——$/, ""); print; next }
             on && /^- / { exit }
@@ -76,16 +94,18 @@ jobs:
         if: steps.v.outputs.skip != '1' && steps.v.outputs.existing_tag != '1'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VER: ${{ steps.v.outputs.ver }}
         run: |
-          VER='${{ steps.v.outputs.ver }}'
+          VER="$RELEASE_VER"
           TITLE="v$VER"
           gh release create "v$VER" --target "$GITHUB_SHA" --title "$TITLE" --notes-file /tmp/notes.md
       - name: 等待已有标签的 Release
         if: steps.v.outputs.skip != '1' && steps.v.outputs.existing_tag == '1'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VER: ${{ steps.v.outputs.ver }}
         run: |
-          VER='${{ steps.v.outputs.ver }}'
+          VER="$RELEASE_VER"
           # release.sh 推 main 后才创建 Release，runner 可能先启动，等待其完成。
           for attempt in $(seq 1 24); do
             DRAFT=$(gh release view "v$VER" --json isDraft --jq '.isDraft' 2>/dev/null || true)
@@ -100,8 +120,10 @@ jobs:
       - name: npm publish
         # 两条入口共用；重跑时已有 npm 版本则跳过，走 npm 受信任发布（OIDC）免长期 Token。
         if: steps.v.outputs.skip != '1'
+        env:
+          RELEASE_VER: ${{ steps.v.outputs.ver }}
         run: |
-          VER='${{ steps.v.outputs.ver }}'
+          VER="$RELEASE_VER"
           CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://registry.npmjs.org/dsh-fish-soul/$VER?check=${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-publish")
           if [ "$CODE" = "200" ]; then
             echo "registry 里已有 $VER，跳过 publish"
@@ -117,20 +139,9 @@ jobs:
           fi
           npm publish --provenance
       - name: 校验四环
-        # 收尾校验：npm latest 要等于本次版本、gitHead 要等于本次提交。
-        #
-        # 🔴 2026-11-12：这一步连续三次 `free(): invalid next size (normal)` + exit 134
-        #    （glibc 堆损坏，本地复现不出来，是 runner 上解析大 JSON 的老毛病）。
-        #    病根在拿「整包文档」—— registry.npmjs.org/dsh-fish-soul 那份有 265KB，
-        #    每次轮询都要 node 解析一遍、还要经管道过一遍 stdin。
-        #
-        #    现在逻辑只在 scripts/check-rings.mjs 里维护一份（也方便本地手动跑），
-        #    它只用两个小端点（各约 6KB）：/<版本> 和 /latest。
-        #
-        #    0.15.42 又学一课：单版本端点 6 分钟内就有了，latest 标签还没跟上，
-        #    300s 等不够。所以改成两段式（先等包、再等标签），每段最多 900s，
-        #    失败时也说得出是「包没发出去」还是「标签没跟上」。
         if: steps.v.outputs.skip != '1'
         timeout-minutes: 35
+        env:
+          RELEASE_VER: ${{ steps.v.outputs.ver }}
         run: |
-          node scripts/check-rings.mjs '${{ steps.v.outputs.ver }}' "$GITHUB_SHA" --wait 900
+          node scripts/check-rings.mjs "$RELEASE_VER" "$GITHUB_SHA" --wait 900

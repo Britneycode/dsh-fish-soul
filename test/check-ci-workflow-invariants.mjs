@@ -143,4 +143,20 @@ assert.match(
 	'CI 的 npm-test 必须运行 npm run typecheck —— 否则类型回退无闸'
 );
 
-console.log('✓ CI 工作流不变量（concurrency / chromium / merge-gate / push hygiene / export --strict / no-undef / typecheck）全部通过');
+// ⑦ release.yml 不变量：verify 只读与 publish 写权限分离、publish 不取消进行中任务、RELEASE_VER 走 env
+const relWf = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8');
+assert.match(relWf, /\n  verify:\n/, 'release.yml 必须拆分只读 verify job');
+assert.match(relWf, /\n  publish:\n[\s\S]*?needs:\s*verify/, 'release.yml 的 publish job 必须依赖 verify');
+assert.match(relWf, /\n  publish:\n[\s\S]*?cancel-in-progress:\s*false/, 'release.yml 的 publish job 必须设置 cancel-in-progress: false，防止发版中途取消');
+assert.doesNotMatch(relWf, /VER='\$\{\{\s*steps\.v\.outputs\.ver\s*\}\}'/, 'release.yml 不得直接把 workflow output 拼进 bash 引号');
+
+// ⑧ stable-channel.yml 不变量：只读权限、无 pull_request 触发、串行 concurrency、独立 Environment、失败摘要
+const stWf = readFileSync(join(root, '.github', 'workflows', 'stable-channel.yml'), 'utf8');
+assert.doesNotMatch(stWf, /contents:\s*write/, 'stable-channel.yml 不得持有 contents: write');
+assert.doesNotMatch(stWf, /\bpull_request:/, 'stable-channel.yml 不得挂在 pull_request 触发器下');
+assert.match(stWf, /^concurrency:/m, 'stable-channel.yml 必须配置 workflow 级 concurrency');
+assert.match(stWf, /environment:\s*npm-stable-tag/, 'stable-channel.yml 必须隔离 NPM_TOKEN 至独立 Environment');
+assert.match(stWf, /if:\s*failure\(\)/, 'stable-channel.yml 必须有失败摘要告警步骤');
+assert.match(stWf, /VERSION_INPUT:\s*\$\{\{\s*github\.event\.inputs\.version\s*\}\}/, 'stable-channel.yml 手动输入必须通过 env 传递');
+
+console.log('✓ CI 工作流不变量（test.yml / release.yml / stable-channel.yml）全部通过');

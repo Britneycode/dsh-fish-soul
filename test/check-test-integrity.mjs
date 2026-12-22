@@ -122,9 +122,14 @@ export function analyzeTestDiff(entry) {
 	if (!/^test\/.+\.mjs$/.test(file) || EXCLUDE_FILES.has(file)) return out;
 
 	const live = (l) => !String(l.text).includes(IGNORE_MARK);
-	const removedAssert = removed.filter((l) => live(l) && ASSERT_RE.test(l.text));
-	const addedAssert = added.filter((l) => live(l) && ASSERT_RE.test(l.text));
-	const addedTexts = new Set(added.filter(live).map((l) => String(l.text).trim()));
+	const stripComment = (s) => String(s).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '');
+	const ignoredLines = added.filter((l) => String(l.text).includes(IGNORE_MARK));
+	if (ignoredLines.length > 0 && process.env.CI) {
+		console.warn(`::warning::${file} 使用了 ${ignoredLines.length} 处 ${IGNORE_MARK} 豁免，请人工复核`);
+	}
+	const removedAssert = removed.filter((l) => live(l) && ASSERT_RE.test(stripComment(l.text)));
+	const addedAssert = added.filter((l) => live(l) && ASSERT_RE.test(stripComment(l.text)));
+	const addedTexts = new Set(added.filter(live).map((l) => stripComment(l.text).trim()));
 
 	// ① 净减少：删的断言比新增的多 ⇒ 列出删掉且没有同文替换的行
 	if (removedAssert.length > addedAssert.length) {

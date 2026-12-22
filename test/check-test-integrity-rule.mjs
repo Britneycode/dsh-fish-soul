@@ -91,6 +91,13 @@ const rules = (findings) => findings.map((f) => f.rule).sort();
 	console.log('✓ ⑧ 行尾 `test-integrity:ignore` 可豁免');
 }
 
+// ⑧b 注释掉断言（+// assert.equal(...)）必须被抓成 assert-count-drop
+{
+	const got = analyzeTestDiff(entry(['\tassert.equal(real(), true);'], ['\t// assert.equal(real(), true);']));
+	assert.deepEqual(rules(got), ['assert-count-drop'], `⑧b 注释断言必须命中 assert-count-drop，实际：${rules(got)}`);
+	console.log('✓ ⑧b 注释掉断言无法绕过 assert-count-drop');
+}
+
 // ⑨ 非 test/*.mjs 文件 ⇒ 不看（lib/ 里删 assert 不关测试完整性的事）
 {
 	assert.deepEqual(analyzeTestDiff(entry(['\tassert.equal(a, 1);'], [], 'lib/foo.js')), [], '⑨非测试文件不扫');

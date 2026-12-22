@@ -11,12 +11,12 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 145 |
-| `test/` 磁盘 `.mjs` | 394 |
-| 真套件数 | **380**（全部登记在 test 链：380 条） |
+| `test/` 磁盘 `.mjs` | 395 |
+| 真套件数 | **381**（全部登记在 test 链：381 条） |
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
-| 日常命令跑的套件数 | 375（= 真套件 − skip 正则命中的套件） |
-| HEAD | `7cca2a9` |
+| 日常命令跑的套件数 | 376（= 真套件 − skip 正则命中的套件） |
+| HEAD | `9f41016` |
 
 ## 机械约束闸
 
@@ -56,4 +56,5 @@
 - `node test/check-test-chain.mjs` —— 自指检查：test/ 下的每个 .mjs 套件都必须在 package.json 的 test 脚本里
 - `node test/check-test-integrity-rule.mjs` —— 测试完整性闸（test/check-test-integrity.mjs）的测试
 - `node test/check-test-integrity.mjs` —— 测试完整性闸 —— PR 的 test/.mjs 增量里不许「把测试改成不会红」
+- `node test/check-tsconfig-ts-check.mjs` —— 静态检查：tsconfig.check.json 的 include 列表里每个 .js/.mjs 文件必须实际开启类型检查（要么全局 checkJs:true，要么文件头部有 // @ts-check）
 - `node test/check-unhandled-void.mjs` —— 裸 void 静态闸 —— void this.foo() 不自己 catch，错误会变成 unhandledRejection

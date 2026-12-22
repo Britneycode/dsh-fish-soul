@@ -230,7 +230,7 @@ const pick = (input) => pickStableCandidate({ now: NOW, ...input });
 		let reads = 0;
 		const code = await runStableChannel([], base({
 			writeDistTag: (v, t) => { writes.push([v, t]); },
-			readDistTags: () => { reads += 1; return { ok: true, stable: reads === 1 ? '0.19.47' : '0.19.48' }; }
+			readDistTags: () => { reads += 1; return { ok: true, stable: reads <= 2 ? '0.19.47' : '0.19.48' }; }
 		}));
 		assert.equal(code, 0);
 		assert.deepEqual(writes, [['0.19.48', TEST_TOKEN]], '写入选中的版本并带 token');
@@ -246,8 +246,30 @@ const pick = (input) => pickStableCandidate({ now: NOW, ...input });
 			sleep: async () => { sleeps += 1; }
 		}));
 		assert.equal(code, 1, '回读没确认必须非零退出');
-		assert.equal(reads, 16, '初始 1 次 + 回读 15 次');
+		assert.equal(reads, 17, '初始 1 次 + 写前重读 1 次 + 回读 15 次');
 		assert.equal(sleeps, 15);
+	}
+
+	// 单调性护栏：写前重读发现 stable 已被别人推进到 >= picked ⇒ 不写入、exit 0
+	{
+		let reads = 0;
+		let writes = 0;
+		const code = await runStableChannel([], base({
+			writeDistTag: () => { writes += 1; },
+			readDistTags: () => { reads += 1; return { ok: true, stable: reads === 1 ? '0.19.47' : '0.19.50' }; }
+		}));
+		assert.equal(code, 0, '并发已推进到更高版时应成功跳过');
+		assert.equal(writes, 0, '不得把 stable 推回旧版本');
+	}
+
+	// 回读发现 stable 已前进到 > picked ⇒ 同样视为成功
+	{
+		let reads = 0;
+		const code = await runStableChannel([], base({
+			writeDistTag: () => {},
+			readDistTags: () => { reads += 1; return { ok: true, stable: reads <= 2 ? '0.19.47' : '0.19.49' }; }
+		}));
+		assert.equal(code, 0, '写后被推进到更高版本也应视为成功');
 	}
 
 	// 401 / 403 是配置错（非零）；网络抖动 / 5xx 不推进但 exit 0

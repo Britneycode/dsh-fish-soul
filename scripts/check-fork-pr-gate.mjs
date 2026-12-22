@@ -78,7 +78,7 @@ export function gateDecision(meta, rollup, testChain, testSources = {}) {
 		return { code: 0, report: '✓ 不是 fork PR（同仓分支），CI 会自动跑 —— 本门槛不适用' };
 	}
 	const files = Array.isArray(meta?.files) ? meta.files : [];
-	const codeFiles = files.filter((f) => /^(lib|scripts)\/.+\.(js|mjs)$/.test(f.path));
+	const codeFiles = files.filter((f) => /^(lib|scripts|wechat)\/.+\.(js|mjs|py)$/.test(f.path));
 	const testFiles = files.filter((f) => /^test\/.+\.mjs$/.test(f.path));
 	const roll = Array.isArray(rollup) ? rollup : [];
 

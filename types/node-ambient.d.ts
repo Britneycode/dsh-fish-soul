@@ -14,6 +14,7 @@ declare module 'node:sqlite' {
 declare module 'node:crypto' {
 	export function createHash(algorithm: string): any;
 	export function randomUUID(): string;
+	export function timingSafeEqual(a: any, b: any): boolean;
 	export function publicEncrypt(key: any, buffer: any): Buffer;
 	export function privateDecrypt(key: any, buffer: any): Buffer;
 	export function createPublicKey(key: any): any;
@@ -32,6 +33,7 @@ declare module 'node:fs' {
 	export function renameSync(oldPath: any, newPath: any): void;
 	export function unlinkSync(p: any): void;
 	export function realpathSync(p: any, opts?: any): any;
+	export function mkdtempSync(prefix: any, opts?: any): string;
 	export function rmSync(p: any, opts?: any): void;
 	export function copyFileSync(src: any, dest: any, mode?: number): void;
 	export function chmodSync(p: any, mode: any): void;
@@ -62,7 +64,36 @@ declare module 'node:events' {
 		on(event: any, listener: (...args: any[]) => void): any;
 		off(event: any, listener: (...args: any[]) => void): any;
 		emit(event: any, ...args: any[]): boolean;
+		listenerCount(event: any): number;
 	}
+}
+
+interface ImportMeta {
+	url: string;
+	dirname: string;
+	filename: string;
+}
+
+declare namespace NodeJS {
+	type ErrnoException = Error & { code?: string; errno?: number; path?: string; syscall?: string };
+	type ProcessEnv = Record<string, string | undefined>;
+	type Timeout = any;
+}
+
+declare module '@deepseek-ai/schemastery' {
+	const mod: any;
+	export default mod;
+	export const z: any;
+}
+declare module '@deepseek-ai/dsh-tools' {
+	const mod: any;
+	export default mod;
+	export const defineTool: any;
+}
+declare module '@deepseek-ai/dsh-llm' {
+	const mod: any;
+	export default mod;
+	export const createUserMessage: any;
 }
 
 declare module 'node:module' {
@@ -75,9 +106,16 @@ declare class Buffer extends Uint8Array {
 	// 那是声明不全，不是代码错。
 	static from(value: any, encodingOrOffset?: any, length?: number): Buffer;
 	static alloc(size: number, fill?: any): Buffer;
+	static allocUnsafe(size: number): Buffer;
 	static isBuffer(obj: any): obj is Buffer;
 	static concat(list: readonly any[], totalLength?: number): Buffer;
 	static byteLength(value: any, encoding?: string): number;
+	copy(target: any, targetStart?: number, sourceStart?: number, sourceEnd?: number): number;
+	writeUInt16BE(value: number, offset?: number): number;
+	writeBigUInt64BE(value: bigint, offset?: number): number;
+	readUInt16BE(offset?: number): number;
+	readBigUInt64BE(offset?: number): bigint;
+	subarray(begin?: number, end?: number): Buffer;
 	toString(encoding?: string): string;
 }
 
@@ -141,6 +179,10 @@ declare module 'node:dns/promises' {
 }
 
 declare module 'node:http' {
+	export class IncomingMessage {
+		[key: string]: any;
+	}
+	export function createServer(...args: any[]): any;
 	export function request(...args: any[]): any;
 	export function get(...args: any[]): any;
 	export const Agent: any;

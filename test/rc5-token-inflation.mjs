@@ -602,7 +602,7 @@ test('E2E RC5 simulation: 50 turns of active QQ conversation produce 0 permanent
 			}
 			console.log(`[benchmark] BEFORE(~RC5 baseline): +2100~3000 tok/turn permanent reminder appends | AFTER(50 turns): static=${staticChars} chars (0 drifts), volatileMax=${maxCtxChars} chars, rc5Appends=${runtimeAppends}/50`);
 		} finally {
-			for (const d of disposers) { try { d(); } catch {} }
+			for (const d of disposers) { try { d(); } catch { /* 测试收尾忽略清理异常 */ } }
 		}
 	} finally {
 		process.env.DSH_HOME = prevHome;

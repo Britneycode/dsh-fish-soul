@@ -60,8 +60,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 		writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
 		const cmd = process.platform === 'win32' ? 'cmd' : 'npx';
 		const args = process.platform === 'win32'
-			? ['/c', 'npx', '--yes', '-p', 'typescript', 'tsc', '-p', cfgPath]
-			: ['--yes', '-p', 'typescript', 'tsc', '-p', cfgPath];
+			? ['/c', 'npx', '--yes', '-p', 'typescript@7.1.2', 'tsc', '-p', cfgPath]
+			: ['--yes', '-p', 'typescript@7.1.2', 'tsc', '-p', cfgPath];
 		r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

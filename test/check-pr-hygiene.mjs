@@ -12,7 +12,7 @@
 //   ③ formatOnlyHunks：纯格式 hunk 报出来，实质改动不报
 //   ④ 全仓基线：main 上现有 config-*.js 的键 **不查**（只查新增）
 import assert from 'node:assert/strict';
-import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, SCHEMA_UI_ALLOWLIST } from '../scripts/pr-diff-hygiene.mjs';
+import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, releasePrPurityViolations, SCHEMA_UI_ALLOWLIST } from '../scripts/pr-diff-hygiene.mjs';
 
 // ① extractSchemaKeys：嵌套路径 + 叶子
 {
@@ -271,6 +271,17 @@ import { extractSchemaKeys, schemaUiViolations, formatOnlyHunks, SCHEMA_UI_ALLOW
 	];
 	assert.deepEqual(formatOnlyHunks(diff.join('\n'), ''), [], '⑧foo(a)→foo(a,a) 不是格式改动');
 	console.log('✓ ⑧ 重复参数数量变化不误报格式');
+}
+
+// ⑨ 发版 PR 纯净度：改 version 时不得夹带 lib/ 或 wechat/ 代码
+{
+	assert.deepEqual(releasePrPurityViolations({ versionChanged: false, changedFiles: ['lib/a.js'] }), []);
+	assert.deepEqual(releasePrPurityViolations({ versionChanged: true, changedFiles: ['package.json', 'CHANGELOG.md', 'README.md', 'docs/_stats.md'] }), []);
+	const bad = releasePrPurityViolations({ versionChanged: true, changedFiles: ['package.json', 'lib/index.js', 'wechat/adapter.mjs'] });
+	assert.equal(bad.length, 1);
+	assert.match(bad[0], /lib\/index\.js/);
+	assert.match(bad[0], /wechat\/adapter\.mjs/);
+	console.log('✓ ⑨ 发版 PR 纯净度规则（纯发版放行，夹带业务代码拦截）');
 }
 
 console.log('\npr-hygiene ok');

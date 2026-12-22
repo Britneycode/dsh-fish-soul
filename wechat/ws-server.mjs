@@ -1,3 +1,4 @@
+// @ts-check
 import { createServer } from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -94,6 +95,7 @@ class WsClient extends EventEmitter {
 		this.socket = socket;
 		this.remoteAddress = remoteAddress;
 		this.maxPayloadBytes = maxPayloadBytes;
+		/** @type {number} */
 		this.readyState = WS_READY_STATE.OPEN;
 		this.chunks = [];
 		this.headOffset = 0;
@@ -414,7 +416,7 @@ export function createWsServer({
 			server.once('listening', onListening);
 			server.listen(port, host);
 		}),
-		close: () => new Promise((resolve) => {
+		close: () => /** @type {Promise<void>} */ (new Promise((resolve) => {
 			for (const c of [...clients]) {
 				c.close(1001, 'Server shutting down');
 				c.socket.destroy();
@@ -425,6 +427,6 @@ export function createWsServer({
 				return;
 			}
 			server.close(() => resolve());
-		})
+		}))
 	};
 }

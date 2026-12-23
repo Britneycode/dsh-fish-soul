@@ -458,6 +458,10 @@ summary.fs-step-head>svg{flex:none;color:var(--fg-tertiary);transform:rotate(-90
 @media (hover:hover){.fs-fold:hover{border-color:var(--fs-line-strong)}}
 details.fs-fold::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout}
 details.fs-fold:not([open])::details-content{block-size:0;opacity:0}
+/* 展开后的折叠区不能裁剪悬浮提示：.fs-tip-pop 是绝对定位，最后一行向下弹出会超出卡片下边框。 */
+.fs-fold[open],.fs-step[open]{overflow:visible}
+details.fs-fold[open]::details-content,details.fs-step[open]::details-content{overflow:visible}
+details.fs-fold[open]>summary.fs-fold-head,details.fs-step[open]>summary.fs-step-head{border-top-left-radius:inherit;border-top-right-radius:inherit}
 summary.fs-fold-head{display:flex;align-items:center;gap:8px;min-height:38px;padding:8px 18px;font-size:12px;line-height:18px;font-weight:600;color:var(--fg-secondary);list-style:none;cursor:pointer;transition:background var(--fs-dur-fast) var(--fs-ease-out),color var(--fs-dur-fast) var(--fs-ease-out)}
 .fs-group summary.fs-fold-head{min-height:34px;padding:7px 12px}
 summary.fs-fold-head::-webkit-details-marker{display:none}

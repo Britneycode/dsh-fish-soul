@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { VoiceService, TTS_PROVIDERS, dashscopeApiRoot, isDashScopeStt, isDashScopeTts, isMinimaxStt, isMinimaxTts, mediaTypeOfAudio, normalizeSttBase, voiceConfig } from '../lib/voice.js';
+import { fixWavForVoice, normalizeWav, padWavToSecond } from '../lib/wav.js';
 
 // MiniMax 与阿里百炼的语音接口形状跟 OpenAI 不一样：
 //  - 百炼 Qwen-ASR 没有 /audio/transcriptions，OpenAI 兼容模式走 /chat/completions
@@ -293,5 +294,48 @@ assert.equal(isDashScopeStt('https://maas-api.antdigital.com/v1', 'qwen3-asr-fla
 // ── 15. mediaTypeOfAudio：试听返回的 mediaType 不能永远写 audio/mpeg ───────
 assert.equal(mediaTypeOfAudio(MP3), 'audio/mpeg');
 assert.equal(mediaTypeOfAudio(Buffer.from('RIFF$\x00\x00\x00WAVE', 'latin1')), 'audio/wav');
+
+// ── 16. 阿里云流式 WAV：占位长度要修、尾部要补到整秒 ──────────────────────
+function pcmWav({ frames = 800, sampleRate = 8000, placeholder = false } = {}) {
+	const header = Buffer.alloc(44);
+	const dataLen = frames * 2;
+	header.write('RIFF', 0, 'latin1');
+	header.writeUInt32LE(placeholder ? 0x7fffffff : 36 + dataLen, 4);
+	header.write('WAVE', 8, 'latin1');
+	header.write('fmt ', 12, 'latin1');
+	header.writeUInt32LE(16, 16);
+	header.writeUInt16LE(1, 20); // PCM
+	header.writeUInt16LE(1, 22); // mono
+	header.writeUInt32LE(sampleRate, 24);
+	header.writeUInt32LE(sampleRate * 2, 28);
+	header.writeUInt16LE(2, 32);
+	header.writeUInt16LE(16, 34);
+	header.write('data', 36, 'latin1');
+	header.writeUInt32LE(placeholder ? 0x7fffffff : dataLen, 40);
+	return Buffer.concat([header, Buffer.alloc(dataLen)]);
+}
+{
+	const placeholder = pcmWav({ frames: 800, placeholder: true });
+	const normalized = normalizeWav(placeholder);
+	assert.equal(normalized.fixed, true, '占位长度要识别并修');
+	assert.equal(normalized.buffer.readUInt32LE(4), normalized.buffer.length - 8, 'RIFF 尺寸改成真实值');
+	assert.equal(normalized.buffer.readUInt32LE(40), 800 * 2, 'data 尺寸改成真实值');
+	assert.deepEqual(normalized.buffer.subarray(44), placeholder.subarray(44), '音频字节一个不动');
+	assert.equal(normalizeWav(pcmWav()).fixed, false, '正常 wav 不重复修');
+
+	const short = pcmWav({ frames: 800 }); // 0.1s
+	const padded = padWavToSecond(short);
+	assert.equal(padded.paddedMs, 900, '0.1s → 补到 1s');
+	assert.equal(padded.buffer.readUInt32LE(40), 8000 * 2, 'data 尺寸按补齐后的真实值写');
+	assert.equal(padded.buffer.readUInt32LE(4), padded.buffer.length - 8, 'RIFF 尺寸同步');
+	assert.equal(padWavToSecond(pcmWav({ frames: 8000 })).paddedMs, 0, '已经整秒不补');
+	assert.equal(padWavToSecond(pcmWav({ frames: 7970 })).paddedMs, 0, '差额 ≤30ms 不补');
+
+	const fixed = fixWavForVoice(pcmWav({ frames: 800, placeholder: true }));
+	assert.equal(fixed.readUInt32LE(4), fixed.length - 8, 'fixWavForVoice 修头');
+	assert.equal(fixed.readUInt32LE(40), 8000 * 2, 'fixWavForVoice 补到整秒');
+	const notWav = Buffer.from('not a wav');
+	assert.equal(fixWavForVoice(notWav), notWav, '不是 wav 原样返回');
+}
 
 console.log('voice-minimax-dashscope: 全部通过');

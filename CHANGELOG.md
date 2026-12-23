@@ -1,4 +1,8 @@
 # dsh-fish-soul 变更记录
+- v0.20.4：修复异步注册联网工具在 `memory` 档被过滤的问题，固定平台插件目录 commit 与 SHA-256 校验，并在默认 RRF 检索中加入词法锚点保护与低对比度向量降权（#485、#484、#486）。
+  - **联网工具过滤修复（#485）**：`hostToolNameSet` 合并无作用域与 `agent` 作用域的工具集合，避免 `dsh-tool-web` 通过 `AgentToolRegistry` 异步挂载的 `web_search` / `web_fetch` 在 `setupAgent` 时刻被 `known` 过滤掉，同时继续拦截宿主未安装的联网工具。
+  - **平台插件目录信任模型加固（#484）**：`lib/platform-catalog.js` 将 `registry.json` 与 `local` 类型源码链接固定到 `dsh-fish-soul-platforms` 的 40 位提交 `a024a4f1f2386b431f1bd15531a0ba34eeb9e018` 并校验响应体 SHA-256；安装确认提示补充完整 `detailsUrl`。
+  - **默认 RRF 词法锚点保护与区分度降权（#486）**：向量相似度前 10 名区分度过低时线性降权至 `0.25`；查询含编号/日期/多位数锚点且整词命中，或 BM25 第一名整词得分明显领先（`>= 1.25×`）时启用锚点保护（不影响 `PENDING_VEC_COMPENSATION` 基准项与纯语义查询）；`explain` 新增 `vecContrast` 与 `lexicalAnchor` 字段，并新增合成 A/B 回归基准 `test/retrieval-lexical-anchor-486.mjs`。
 - v0.20.3：修复多行中文分条切出单字碎片与设置页悬浮提示被遮挡的问题（#476、#477）。
   - **中文多行分条（#476）**：带句末标点的长段优先按句拆分，不再把「D 级」这类中英混排空格当分词点匀切出单独一行的单字碎片；英文与无标点段落的分条方式不变。
   - **设置页悬浮提示（#477）**：「?」说明气泡统一向下弹出，不再只在首行向下、其余向上被上一行遮挡，最后一行也能正常查看。

@@ -104,6 +104,9 @@ class FakeHostTools {
 		// 含挂在 agent 父作用域的预设工具）—— 对齐 dsh-tools/src/index.ts:329-335。
 		// 旧写法取 #inherited(undefined) 只认全局层，比真宿主更严，会把 shell_exec 误判成 unknown。
 		const known = new Set(this.#inherited(scope).keys());
+		for (const source of this.globalIncludes) {
+			for (const def of (source.getAll(undefined) ?? [])) known.add(def.name);
+		}
 		const unknown = (allow ?? []).filter((n) => !known.has(n));
 		if (unknown.length > 0) {
 			throw new Error(`tools.restrict() names unknown inherited tool${unknown.length > 1 ? 's' : ''} ${unknown.map((n) => `"${n}"`).join(', ')}`);
@@ -423,6 +426,30 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 		'主人私聊放行预设作用域里的宿主工具（extraAllow 不再静默失效）');
 	assert.match(guard({ agent: { id: 'guest' }, name: PRESET_TOOL, arguments: {} }), /不能用/, '别人的私聊仍然拒绝');
 	ok('④ 护栏：主人私聊放行预设作用域的宿主工具，非主人仍然拒');
+}
+
+// ───────────── ⑤ #485：异步 AgentToolRegistry 工具（web_search / web_fetch）不被 known 过滤掉 ─────────────
+{
+	const { host, gw } = scenario({ web: { enabled: true, provider: 'host' } });
+	host.unregister('web_search');
+	host.unregister('web_fetch');
+	const webRegistry = new AgentVisibleTools();
+	webRegistry.register({ name: 'web_search' });
+	webRegistry.register({ name: 'web_fetch' });
+	host.include(webRegistry);
+
+	const agent = { id: 'agent-async-web' };
+	await gw.setupAgent({ tools: host.forScope(agent) }, MASTER_QQ, agent);
+	assert.equal(host.restrictCalls.length, 1, '一次收窄成功（未就绪的条件联网工具可被 restrict 点名）');
+	assert.ok(host.restrictCalls[0].allow.includes('web_search'), 'allow 保留异步注册的 web_search');
+	assert.ok(host.restrictCalls[0].allow.includes('web_fetch'), 'allow 保留异步注册的 web_fetch');
+	assert.equal(host.names(agent).includes('web_search'), false, 'set(agent) 前仍不可见');
+	assert.equal(host.names(agent).includes('web_fetch'), false, 'set(agent) 前仍不可见');
+
+	webRegistry.set(agent, ['web_search', 'web_fetch']);
+	assert.ok(host.names(agent).includes('web_search'), 'set(agent) 后 web_search 正常可见');
+	assert.ok(host.names(agent).includes('web_fetch'), 'set(agent) 后 web_fetch 正常可见');
+	ok('⑤ #485：异步 AgentToolRegistry 注册的 web_search/web_fetch 在 restrict 时被保留');
 }
 
 console.log('\n宿主 0.3.0 工具面适配：全部通过');

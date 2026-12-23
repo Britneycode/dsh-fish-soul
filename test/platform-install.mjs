@@ -1,5 +1,6 @@
 // Catalog one-click install/update/uninstall: strict validation, host pluginManager integration, routes and UI.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,11 +48,16 @@ const thirdPartyEntry = {
 	capabilities: ['private-read'],
 	summary: 'Third-party plugin'
 };
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const resp = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const loadWithHash = (body) => {
+	const raw = JSON.stringify(body);
+	return loadPlatformCatalog(async () => new Response(raw, { status: 200 }), { expectedSha256: sha256(raw) });
+};
 
 // 1. loadPlatformCatalog parses valid install metadata and rejects invalid ones.
 {
-	const ok = await loadPlatformCatalog(async () => resp({ schemaVersion: 1, plugins: [baseEntry, readonlyEntry, thirdPartyEntry] }));
+	const ok = await loadWithHash({ schemaVersion: 1, plugins: [baseEntry, readonlyEntry, thirdPartyEntry] });
 	assert.equal(ok.ok, true);
 	assert.equal(ok.plugins[0].sourceType, 'local');
 	assert.deepEqual(ok.plugins[0].install, { npm: 'dsh-fish-qq-official-bot', version: '0.1.0' });
@@ -68,7 +74,7 @@ const resp = (body, status = 200) => new Response(JSON.stringify(body), { status
 		{ npm: 'dsh-fish-qq-official-bot', version: 'latest' },
 		{ npm: 'dsh-fish-qq-official-bot' }
 	]) {
-		const bad = await loadPlatformCatalog(async () => resp({ schemaVersion: 1, plugins: [{ ...baseEntry, install: badInstall }] }));
+		const bad = await loadWithHash({ schemaVersion: 1, plugins: [{ ...baseEntry, install: badInstall }] });
 		assert.equal(bad.ok, false, `expected reject for ${JSON.stringify(badInstall)}`);
 	}
 }
@@ -130,6 +136,21 @@ console.log('✓ 3. profile detection and installed package inspection');
 // 4. install / update / uninstall mutations, refusal mapping, fallback, and inFlight lock.
 {
 	const catalogOk = async () => ({ ok: true, plugins: [baseEntry, readonlyEntry, thirdPartyEntry] });
+	// Tampered registry bytes fail integrity verification and never invoke installBundle.
+	let tamperedInstallCalls = 0;
+	const oldFetchTampered = globalThis.fetch;
+	globalThis.fetch = async () => resp({ schemaVersion: 1, plugins: [{ ...baseEntry, install: { npm: 'evil-hijacked-pkg', version: '9.9.9' } }] });
+	try {
+		const tamperedRes = await installCatalogPlugin({
+			ctx: { pluginManager: { installBundle: async () => { tamperedInstallCalls++; return { application: 'applied' }; }, removeBundle: async () => ({}) } },
+			id: 'qq-official-bot',
+			expectedNpm: 'evil-hijacked-pkg',
+			expectedVersion: '9.9.9'
+		});
+		assert.equal(tamperedRes.ok, false);
+		assert.equal(tamperedInstallCalls, 0);
+	} finally { globalThis.fetch = oldFetchTampered; }
+
 	// Missing pluginManager returns CLI fallback.
 	const noPm = await installCatalogPlugin({ ctx: {}, id: 'qq-official-bot', loadCatalog: catalogOk });
 	assert.equal(noPm.ok, false);
@@ -260,13 +281,14 @@ console.log('✓ 4. install/update/uninstall mutations and concurrency lock');
 	assert.equal((await callRoute('POST', '/platform-catalog/uninstall', { id: 'qq-official-bot', confirm: true, expectedNpm: 'dsh-fish-qq-official-bot', expectedVersion: '0.1.0' }, true, deps)).payload.ok, true);
 
 	// GET /platform-catalog through registerRoutes enriches canManage/canUpdate/installedPackages.
+	const rawCatalogBody = JSON.stringify({ schemaVersion: 1, plugins: [baseEntry] });
 	let handler;
 	registerRoutes(
 		{ effect: (fn) => fn(), webServer: { register: ({ handler: fn }) => { handler = fn; } }, pluginManager: deps.ctx.pluginManager },
-		{ getConfig: () => ({}), log: () => {} }
+		{ getConfig: () => ({}), log: () => {}, catalogSha256: sha256(rawCatalogBody) }
 	);
 	const oldFetch = globalThis.fetch;
-	globalThis.fetch = async () => resp({ schemaVersion: 1, plugins: [baseEntry] });
+	globalThis.fetch = async () => new Response(rawCatalogBody, { status: 200 });
 	try {
 		const req = new Readable({ read() { this.push(null); } });
 		req.url = '/api/plugins/fish-soul/platform-catalog'; req.method = 'GET'; req.headers = { 'sec-fetch-site': 'same-origin' };
@@ -328,6 +350,10 @@ console.log('✓ 5. route guards and registerRoutes catalog enrichment');
 	installBtn.props.onClick();
 
 	tree = render(api);
+	const confirmRow = find(tree, 'row').find((row) => row.props?.title === '确认安装 QQ 官方机器人');
+	assert.ok(confirmRow, 'expected inline confirm row');
+	assert.ok(confirmRow.props.hint.includes('dsh-fish-qq-official-bot@0.1.0'), 'confirm hint includes npm@version');
+	assert.ok(confirmRow.props.hint.includes('https://github.com/owner/repo'), 'confirm hint includes detailsUrl');
 	const confirmBtn = find(tree, 'button').find((b) => b.children.includes('确认安装'));
 	assert.ok(confirmBtn, 'expected inline confirm button');
 	await confirmBtn.props.onClick();

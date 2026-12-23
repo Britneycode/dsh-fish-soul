@@ -338,4 +338,14 @@ function pcmWav({ frames = 800, sampleRate = 8000, placeholder = false } = {}) {
 	assert.equal(fixWavForVoice(notWav), notWav, '不是 wav 原样返回');
 }
 
+// ── 17. 接线：synthesize 真的会修头+补秒（撤掉 fixWavForVoice 调用这条必须红）──
+{
+	const s = svc(
+		{ ttsBaseURL: 'https://maas-api.antdigital.com/v1', ttsModel: 'qwen3-tts-flash', ttsApiKey: 'k' },
+		async () => ({ ok: true, status: 200, json: async () => ({ output: { audio: { data: pcmWav({ frames: 800, placeholder: true }).toString('base64') } } }), text: async () => '' })
+	);
+	const out = await s.synthesize('你好');
+	assert.equal(out.readUInt32LE(40), 8000 * 2, '占位头被修且补到整秒');
+}
+
 console.log('voice-minimax-dashscope: 全部通过');

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { VoiceService, isDashScopeStt, isMinimaxStt, isMinimaxTts, normalizeSttBase, voiceConfig } from '../lib/voice.js';
+import { VoiceService, TTS_PROVIDERS, dashscopeApiRoot, isDashScopeStt, isDashScopeTts, isMinimaxStt, isMinimaxTts, mediaTypeOfAudio, normalizeSttBase, voiceConfig } from '../lib/voice.js';
 
 // MiniMax 与阿里百炼的语音接口形状跟 OpenAI 不一样：
 //  - 百炼 Qwen-ASR 没有 /audio/transcriptions，OpenAI 兼容模式走 /chat/completions
@@ -203,5 +203,95 @@ assert.equal(live.ttsVoice, '冰糖');
 	);
 	assert.equal(await s.transcribe(MP3), null, '空结果返回 null，调用方会显示「没听清」');
 }
+
+// ── 11. 蚂蚁数科 / 百炼 TTS：认服务商、原生接口地址归一 ──────────────────
+assert.ok(TTS_PROVIDERS.includes('dashscope'), '说的服务商列表要有 dashscope');
+assert.equal(isDashScopeTts('https://maas-api.antdigital.com/v1', 'qwen3-tts-flash'), true, '蚂蚁数科地址认得出');
+assert.equal(isDashScopeTts('https://dashscope.aliyuncs.com', 'qwen3-tts-flash'), true, '百炼地址认得出');
+assert.equal(isDashScopeTts('', 'qwen3-tts-flash'), true, '按模型名认得出');
+assert.equal(isDashScopeTts('', 'qwen-audio-3.1-tts-next'), true, 'qwen-audio TTS 也认');
+assert.equal(isDashScopeTts('', 'qwen3-tts-flash', 'dashscope'), true, '显式指定也认');
+assert.equal(isDashScopeTts('https://maas-api.antdigital.com/v1', 'qwen3-tts-flash', 'openai'), false, '显式选 openai 就不走百炼');
+assert.equal(isDashScopeTts('https://api.siliconflow.cn/v1', 'FunAudioLLM/CosyVoice2-0.5B'), false, '硅基流动不是百炼 TTS');
+
+assert.equal(dashscopeApiRoot('https://maas-api.antdigital.com/v1'), 'https://maas-api.antdigital.com/api/v1', '蚂蚁数科 /v1 归一到 /api/v1');
+assert.equal(dashscopeApiRoot('https://maas-api.antdigital.com'), 'https://maas-api.antdigital.com/api/v1', '只填域名补 /api/v1');
+assert.equal(dashscopeApiRoot('https://dashscope.aliyuncs.com'), 'https://dashscope.aliyuncs.com/api/v1', '百炼域名补 /api/v1');
+assert.equal(dashscopeApiRoot('https://dashscope.aliyuncs.com/compatible-mode/v1'), 'https://dashscope.aliyuncs.com/api/v1', 'compatible-mode 地址归一');
+assert.equal(dashscopeApiRoot('https://x.example.com/api/v1'), 'https://x.example.com/api/v1', '已经 /api/v1 不重复拼');
+
+assert.equal(
+	voiceConfig({ ttsBaseURL: 'https://maas-api.antdigital.com/v1', ttsModel: 'qwen3-tts-flash', ttsApiKey: 'k' }).ttsVoice,
+	'Cherry',
+	'百炼 TTS 默认音色 Cherry'
+);
+assert.equal(
+	voiceConfig({ ttsProvider: 'dashscope', ttsBaseURL: 'https://maas-api.antdigital.com/v1', ttsApiKey: 'k' }).ttsProvider,
+	'dashscope',
+	'说的服务商能保存 dashscope'
+);
+assert.equal(normalizeSttBase('https://maas-api.antdigital.com'), 'https://maas-api.antdigital.com/v1', '蚂蚁数科听的地址只填域名也补 /v1');
+assert.equal(isDashScopeStt('https://maas-api.antdigital.com/v1', 'qwen3-asr-flash'), true, '蚂蚁数科的听也认得出');
+
+// ── 12. 百炼 / 蚂蚁数科说：走 DashScope 原生接口，不是 /audio/speech ────────
+{
+	const wav = Buffer.from('RIFF$\x00\x00\x00WAVEfmt ', 'latin1');
+	let seenUrl = '';
+	let seenBody = null;
+	let seenAuth = '';
+	const s = svc(
+		{ ttsBaseURL: 'https://maas-api.antdigital.com/v1', ttsModel: 'qwen3-tts-flash', ttsVoice: 'Cherry', ttsApiKey: 'k' },
+		async (url, init) => {
+			seenUrl = url;
+			seenBody = JSON.parse(init.body);
+			seenAuth = init.headers.authorization;
+			return { ok: true, status: 200, json: async () => ({ output: { audio: { data: wav.toString('base64'), url: '' } } }), text: async () => '' };
+		}
+	);
+	const out = await s.synthesize('你好呀');
+	assert.equal(seenUrl, 'https://maas-api.antdigital.com/api/v1/services/aigc/multimodal-generation/generation', 'qwen3-tts-flash 走 multimodal-generation');
+	assert.equal(seenAuth, 'Bearer k', '鉴权走 Bearer');
+	assert.equal(seenBody.model, 'qwen3-tts-flash');
+	assert.equal(seenBody.input.text, '你好呀');
+	assert.equal(seenBody.input.voice, 'Cherry');
+	assert.equal(seenBody.input.language_type, 'Auto');
+	assert.deepEqual([...out], [...wav], 'base64 音频原样解出来');
+	assert.equal(mediaTypeOfAudio(out), 'audio/wav', 'WAV 的 mediaType 要认出来');
+}
+
+// ── 13. qwen-audio-3.1-tts-next：走 SpeechSynthesizer，用 text_prompt ─────
+{
+	const wav = Buffer.from('RIFF$\x00\x00\x00WAVEfmt ', 'latin1');
+	let seenUrl = '';
+	let seenBody = null;
+	const s = svc(
+		{ ttsBaseURL: 'https://maas-api.antdigital.com/v1', ttsModel: 'qwen-audio-3.1-tts-next', ttsVoice: '', ttsApiKey: 'k' },
+		async (url, init) => {
+			seenUrl = url;
+			seenBody = JSON.parse(init.body);
+			return { ok: true, status: 200, json: async () => ({ output: { audio: { data: wav.toString('base64'), url: '' } } }), text: async () => '' };
+		}
+	);
+	const out = await s.synthesize('你好');
+	assert.equal(seenUrl, 'https://maas-api.antdigital.com/api/v1/services/audio/tts/SpeechSynthesizer', 'qwen-audio TTS 走 SpeechSynthesizer');
+	assert.equal(seenBody.input.text_prompt, '你好');
+	assert.equal(seenBody.input.format, 'mp3');
+	assert.deepEqual([...out], [...wav]);
+}
+
+// ── 14. DashScope 的 JSON 错误要认真报出来，不能当成功 ────────────────────
+{
+	const s = svc(
+		{ ttsBaseURL: 'https://maas-api.antdigital.com/v1', ttsModel: 'qwen3-tts-flash', ttsApiKey: 'k' },
+		async () => ({ ok: true, status: 200, json: async () => ({ code: 'InvalidParameter', message: 'Invalid voice specified' }), text: async () => '' })
+	);
+	assert.equal(await s.synthesize('测试'), null, '错误 JSON 不能产出音频');
+	assert.match(s.lastError, /InvalidParameter/);
+	assert.match(s.lastError, /Invalid voice specified/);
+}
+
+// ── 15. mediaTypeOfAudio：试听返回的 mediaType 不能永远写 audio/mpeg ───────
+assert.equal(mediaTypeOfAudio(MP3), 'audio/mpeg');
+assert.equal(mediaTypeOfAudio(Buffer.from('RIFF$\x00\x00\x00WAVE', 'latin1')), 'audio/wav');
 
 console.log('voice-minimax-dashscope: 全部通过');

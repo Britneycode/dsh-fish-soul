@@ -309,6 +309,7 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) .fs-tag[data-tone=dang
 
 /* 提醒条 */
 .fs-notice{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--status-error) 30%,transparent);border-radius:8px;background:color-mix(in srgb,var(--status-error) 4%,transparent);font-size:13px;line-height:20px;text-wrap:pretty}
+.fs-notice>span{white-space:pre-line}
 .fs-notice b{font-weight:600;color:var(--status-error)}
 .fs-notice[data-tone=warn]{border-color:color-mix(in srgb,var(--status-warn) 34%,transparent);background:color-mix(in srgb,var(--status-warn) 4%,transparent);color:var(--fg-secondary)}
 .fs-notice[data-tone=warn] b{color:var(--status-warn)}

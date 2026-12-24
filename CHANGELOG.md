@@ -1,4 +1,10 @@
 # dsh-fish-soul 变更记录
+- v0.20.5：新增 DashScope 原生语音合成，并修复流式 WAV 头占位导致的尾音截断（#487）。
+  - **DashScope 原生语音合成（#487）**：「说的服务商」新增 DashScope（阿里百炼 / 蚂蚁数科 DTMaaS），支持 `qwen3-tts-*` 与 `qwen-audio-*-tts-*` 原生模型，不再走 OpenAI 兼容路径；接口地址自动归一到 `{host}/api/v1`。
+  - **语音输入自动识别蚂蚁数科地址（#487）**：「听的服务商」自动识别 `antdigital` 地址，`https://maas-api.antdigital.com` 自动补全 `/v1`，面板标签统一为「阿里百炼 / 蚂蚁数科」。
+  - **语音试听返回真实音频格式（#487）**：试听接口按实际音频字节返回媒体类型，WAV 不再统一标成 MP3。
+  - **流式 WAV 头修复与尾音截断（#487）**：修正流式 WAV 的 `data` 长度占位并重写文件头；对标准 PCM WAV 在差额大于 30ms 时补静音到整秒，修复 QQ 播放尾音被截断的问题。该处理挂在全部 TTS 供应商的公共出口上，MiniMax / MiMo / 火山 / OpenAI 兼容等服务商返回的标准 PCM WAV 同样适用，属预期行为。
+  - **设置页折叠区悬浮提示（#487）**：折叠区展开后不再裁剪悬浮提示，最后一行「?」说明气泡完整可见。
 - v0.20.4：修复异步注册联网工具在 `memory` 档被过滤的问题，固定平台插件目录 commit 与 SHA-256 校验，并在默认 RRF 检索中加入词法锚点保护与低对比度向量降权（#485、#484、#486）。
   - **联网工具过滤修复（#485）**：`hostToolNameSet` 合并无作用域与 `agent` 作用域的工具集合，避免 `dsh-tool-web` 通过 `AgentToolRegistry` 异步挂载的 `web_search` / `web_fetch` 在 `setupAgent` 时刻被 `known` 过滤掉，同时继续拦截宿主未安装的联网工具。
   - **平台插件目录信任模型加固（#484）**：`lib/platform-catalog.js` 将 `registry.json` 与 `local` 类型源码链接固定到 `dsh-fish-soul-platforms` 的 40 位提交 `a024a4f1f2386b431f1bd15531a0ba34eeb9e018` 并校验响应体 SHA-256；安装确认提示补充完整 `detailsUrl`。

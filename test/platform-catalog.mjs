@@ -60,6 +60,41 @@ assert.match((await loadWithHash('{bad')).reason, /格式不符合预期/);
 assert.match((await loadPlatformCatalog(async () => reply(tampered), { expectedSha256: defaultHash })).reason, /校验值不一致/);
 assert.deepEqual(await loadWithHash(registry([])), { ok: true, plugins: [] });
 
+// #490：主源不可达时自动走 api.github.com contents API 备用源（同一 commit、同一 SHA-256 校验，不降级）。
+{
+ let calls = [];
+ const fallbackFetch = async (url, init) => { calls.push({ url, init }); if (calls.length === 1) throw new Error('reset'); return reply(defaultRaw); };
+ const r = await loadPlatformCatalog(fallbackFetch, { expectedSha256: defaultHash });
+ assert.equal(r.ok, true, '主源挂掉时备用源要能兜底');
+ assert.equal(r.via, 'api.github.com');
+ assert.equal(r.plugins[0].id, 'example');
+ assert.equal(calls.length, 2);
+ assert.equal(calls[0].url, `https://raw.githubusercontent.com/Britneycode/dsh-fish-soul-platforms/${REGISTRY_COMMIT}/registry.json`);
+ assert.equal(calls[1].url, `https://api.github.com/repos/Britneycode/dsh-fish-soul-platforms/contents/registry.json?ref=${REGISTRY_COMMIT}`);
+ assert.equal(calls[1].init.headers.accept, 'application/vnd.github.raw+json');
+ assert.equal(calls[1].init.redirect, 'error'); assert.equal(calls[1].init.credentials, 'omit'); assert.ok(calls[1].init.signal);
+}
+// 备用源同样要过 256KB 上限与固定 SHA-256 校验，不能降级放行。
+for (const body of [toRaw(registry([{ ...entry, id: 'other', install: { npm: 'evil-pkg', version: '1.0.0' } }])), 'x'.repeat(256 * 1024 + 1)]) {
+ let n = 0;
+ const r = await loadPlatformCatalog(async () => { n++; if (n === 1) return reply('no', 503); return reply(body); }, { expectedSha256: defaultHash });
+ assert.equal(r.ok, false, '备用源内容不符合 pin/上限时必须拒绝');
+ assert.match(r.reason, /^主源：/);assert.ok(r.reason.includes(String.fromCharCode(10) + '备用源：'));
+}
+// 主源成功时不带 via；两个源都失败时 reason 分两行分别报。
+{
+ const r = await loadPlatformCatalog(async () => reply(defaultRaw), { expectedSha256: defaultHash });
+ assert.equal(r.via, undefined, '主源成功不需要备用源标记');
+ let n = 0;
+ const both = await loadPlatformCatalog(async () => { n++; throw new Error('secret detail'); }, { expectedSha256: defaultHash });
+ assert.equal(both.ok, false); assert.equal(n, 2);
+ const lines = both.reason.split(String.fromCharCode(10));
+ assert.equal(lines.length, 2, '两个源的原因各占一行');
+ assert.match(lines[0], /^主源：无法连接 raw.githubusercontent.com/);
+ assert.match(lines[1], /^备用源：无法连接 api.github.com/);
+ assert.doesNotMatch(both.reason, /secret detail/);
+}
+
 // Unrelated paths are not claimed; forbidden requests never reach the fetch layer.
 assert.equal(await handlePlatformCatalogRoute({ method: 'POST', path: '/platform-catalog' }), false);
 let denied;
@@ -98,7 +133,7 @@ const react = {
 };
 const { PlatformCatalogPane } = factory(() => react);
 const h = react.createElement;
-const ui = { h, Group: (props, ...kids) => h('section', props, ...kids), Row: (props, ...kids) => h('row', props, ...kids), Tag: (text) => h('tag', {}, text), Button: (props, label) => h('button', props, label), Skeleton: () => h('loading', {}), Empty: (text) => h('empty', {}, text), Notice: (props) => h('notice', props) };
+const ui = { h, Group: (props, ...kids) => h('section', props, props.aside ?? null, ...kids), Row: (props, ...kids) => h('row', props, ...kids), Tag: (text) => h('tag', {}, text), Button: (props, label) => h('button', props, label), Skeleton: () => h('loading', {}), Empty: (text) => h('empty', {}, text), Notice: (props) => h('notice', props) };
 const find = (node, type) => node && typeof node === 'object' ? [ ...(node.type === type ? [node] : []), ...(node.children ?? []).flatMap((x) => find(x, type)) ] : [];
 const render = (api) => { cursor = 0; return PlatformCatalogPane({ api, ui }); };
 let apiCalls = 0;
@@ -107,8 +142,12 @@ let tree = render(okApi); assert.equal(find(tree, 'loading').length, 1);
 effect(); await new Promise((resolve) => setImmediate(resolve));
 tree = render(okApi); assert.equal(find(tree, 'a')[0].props.href, 'https://github.com/owner/repo'); assert.equal(find(tree, 'a')[0].props.rel, 'noopener noreferrer'); assert.equal(apiCalls, 1);
 slots[0] = { ok: true, plugins: [] }; tree = render(okApi); assert.equal(find(tree, 'empty').length, 1);
+slots[0] = { ok: true, plugins: [{ ...entry, detailsUrl: 'https://github.com/owner/repo' }], via: 'api.github.com' }; tree = render(okApi);
+assert.ok(find(tree, 'tag').some((t) => t.children.includes('备用源')), '备用源兜底成功时显示「备用源」灰标');
+slots[0] = { ok: true, plugins: [{ ...entry, detailsUrl: 'https://github.com/owner/repo' }] }; tree = render(okApi);
+assert.ok(!find(tree, 'tag').some((t) => t.children.includes('备用源')), '主源成功不显示备用源标签');
 slots[0] = { ok: false, error: 'offline' }; tree = render(okApi); assert.equal(find(tree, 'notice')[0].props.desc, 'offline');
-slots[0] = { ok: false, error: 'offline', reason: '目录服务器返回 HTTP 503' }; tree = render(okApi); assert.equal(find(tree, 'notice')[0].props.desc, 'offline（目录服务器返回 HTTP 503）');
+slots[0] = { ok: false, error: 'offline', reason: '主源：目录服务器返回 HTTP 503' }; tree = render(okApi); assert.equal(find(tree, 'notice')[0].props.desc, 'offline' + String.fromCharCode(10) + '主源：目录服务器返回 HTTP 503');
 find(tree, 'notice')[0].props.onRetry(); assert.equal(slots[1], 1);
 assert.match(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), /subtab === "platform-catalog"/);
 console.log('platform catalog: validation, bounded fetch, route and UI passed');

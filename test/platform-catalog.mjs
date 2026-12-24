@@ -51,6 +51,13 @@ for (const badHash of ['', null, 'abc', '0'.repeat(63), 'Z'.repeat(64)]) {
 }
 const bad = await loadPlatformCatalog(async () => { throw new Error('secret connection details'); }, { expectedSha256: defaultHash });
 assert.equal(bad.ok, false); assert.doesNotMatch(bad.error, /secret/);
+// #490：失败时带出可用于排查的原因，但不透传底层错误原文（可能含地址/凭据）。
+assert.match(bad.reason, /raw.githubusercontent.com/);
+assert.doesNotMatch(bad.reason, /secret/);
+assert.match((await loadWithHash('no', 500)).reason, /HTTP 500/);
+assert.match((await loadPlatformCatalog(async () => { const e = new Error('timeout'); e.name = 'TimeoutError'; throw e; }, { expectedSha256: defaultHash })).reason, /超时/);
+assert.match((await loadWithHash('{bad')).reason, /格式不符合预期/);
+assert.match((await loadPlatformCatalog(async () => reply(tampered), { expectedSha256: defaultHash })).reason, /校验值不一致/);
 assert.deepEqual(await loadWithHash(registry([])), { ok: true, plugins: [] });
 
 // Unrelated paths are not claimed; forbidden requests never reach the fetch layer.
@@ -101,6 +108,7 @@ effect(); await new Promise((resolve) => setImmediate(resolve));
 tree = render(okApi); assert.equal(find(tree, 'a')[0].props.href, 'https://github.com/owner/repo'); assert.equal(find(tree, 'a')[0].props.rel, 'noopener noreferrer'); assert.equal(apiCalls, 1);
 slots[0] = { ok: true, plugins: [] }; tree = render(okApi); assert.equal(find(tree, 'empty').length, 1);
 slots[0] = { ok: false, error: 'offline' }; tree = render(okApi); assert.equal(find(tree, 'notice')[0].props.desc, 'offline');
+slots[0] = { ok: false, error: 'offline', reason: '目录服务器返回 HTTP 503' }; tree = render(okApi); assert.equal(find(tree, 'notice')[0].props.desc, 'offline（目录服务器返回 HTTP 503）');
 find(tree, 'notice')[0].props.onRetry(); assert.equal(slots[1], 1);
 assert.match(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), /subtab === "platform-catalog"/);
 console.log('platform catalog: validation, bounded fetch, route and UI passed');

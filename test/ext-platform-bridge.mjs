@@ -279,6 +279,9 @@ try {
 	await handleExtPlatformsRoute({ method: 'POST', path: '/ext-platforms/demo/action', req: {}, send: actCap.send, readBody: async () => JSON.stringify({ action: 'set_master', id: 'U1' }), sameOrigin: () => true, deps: { extPlatforms: bridge } });
 	assert.deepEqual(actions, [{ act: 'set_master', id: 'U1' }]);
 
+	// 目录默认取数已是「代理感知」版本：这条用例靠打桩 globalThis.fetch 模拟离线，
+	// 开着系统代理的机器上必须钉住 NO_PROXY，否则请求会真走代理、桩收不到调用。
+	process.env.NO_PROXY = '*';
 	const oldFetch = globalThis.fetch;
 	globalThis.fetch = async () => { throw new Error('offline'); };
 	try {

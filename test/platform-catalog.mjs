@@ -101,6 +101,9 @@ let denied;
 assert.equal(await handlePlatformCatalogRoute({ method: 'GET', path: '/platform-catalog', req: {}, sameOrigin: () => false, send: (code) => { denied = code; } }), true);
 assert.equal(denied, 403);
 
+// 路由默认取数已是「代理感知」版本：这条接线测试打桩的是 globalThis.fetch，
+// 本机开着 Windows 系统代理时不钉住 NO_PROXY，请求会真走代理、桩收不到调用。
+process.env.NO_PROXY = '*';
 // Real registerRoutes dispatch: same-origin guard runs before network, query cannot select a URL.
 let handler;
 registerRoutes({ effect: (fn) => fn(), webServer: { register: ({ handler: fn }) => { handler = fn; } } }, { getConfig: () => ({}), log: () => {}, catalogSha256: defaultHash });

@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-fish-soul 鱼魂 · 新手完全使用指南</title>
+<style>
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    color: #1f2937;
+    font-size: 10.5pt;
+    line-height: 1.68;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .page { padding: 0; }
+
+  /* ---------- 封面 ---------- */
+  .cover {
+    height: 297mm;
+    background: linear-gradient(160deg, #0f766e 0%, #115e59 45%, #0f172a 100%);
+    color: #ffffff;
+    padding: 34mm 22mm 20mm 22mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    page-break-after: always;
+    position: relative;
+  }
+  .cover .kicker { font-size: 12pt; letter-spacing: 3px; color: #99f6e4; }
+  .cover h1 { font-size: 34pt; line-height: 1.3; margin: 10mm 0 4mm 0; font-weight: 700; color: #ffffff; border-bottom: none; }
+  .cover .sub { font-size: 15pt; line-height: 1.7; color: #ccfbf1; margin: 0; }
+  .cover .facts {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 10mm;
+    font-size: 10.5pt;
+    color: #e2e8f0;
+  }
+  .cover .facts td { padding: 7px 10px; border-bottom: 1px solid rgba(255,255,255,0.18); }
+  .cover .facts td:first-child { color: #99f6e4; width: 96px; white-space: nowrap; }
+  .cover .foot { font-size: 9.5pt; color: #94a3b8; }
+
+  /* ---------- 通用 ---------- */
+  .content { padding: 18mm 18mm 20mm 18mm; }
+  h1 {
+    font-size: 19pt;
+    color: #0f766e;
+    margin: 7mm 0 3mm 0;
+    padding-bottom: 4px;
+    border-bottom: 2px solid #0f766e;
+    page-break-after: avoid;
+  }
+  h2 {
+    font-size: 13.5pt;
+    color: #0f172a;
+    margin: 7mm 0 3mm 0;
+    padding-left: 9px;
+    border-left: 4px solid #14b8a6;
+    page-break-after: avoid;
+  }
+  h3 { font-size: 11.5pt; margin: 5mm 0 2mm 0; color: #0f172a; page-break-after: avoid; }
+  p { margin: 5px 0; }
+  ol, ul { margin: 4px 0 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  code {
+    font-family: Consolas, "Courier New", monospace;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-size: 9.5pt;
+    color: #0f172a;
+  }
+  pre {
+    font-family: Consolas, "Courier New", monospace;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 9.5pt;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-all;
+    margin: 6px 0;
+    page-break-inside: avoid;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 9.8pt; margin: 6px 0 8px 0; page-break-inside: auto; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 8px; text-align: left; vertical-align: top; }
+  th { background: #ccfbf1; color: #0f172a; font-weight: 700; }
+  tr { page-break-inside: avoid; }
+  .muted { color: #64748b; font-size: 9.5pt; }
+
+  /* ---------- 盒子 ---------- */
+  .card, .tip, .warn, .ok {
+    border-radius: 8px;
+    padding: 9px 13px;
+    margin: 8px 0;
+    page-break-inside: avoid;
+    font-size: 10pt;
+  }
+  .card { background: #f8fafc; border: 1px solid #e2e8f0; }
+  .tip  { background: #eff6ff; border-left: 4px solid #3b82f6; }
+  .warn { background: #fff7ed; border-left: 4px solid #f97316; }
+  .ok   { background: #f0fdf4; border-left: 4px solid #22c55e; }
+  .tip .t, .warn .t, .ok .t { display: block; margin-bottom: 2px; font-weight: 700; }
+  .tip .t { color: #1d4ed8; }
+  .warn .t { color: #c2410c; }
+  .ok .t { color: #15803d; }
+  .tip p:first-of-type, .warn p:first-of-type, .ok p:first-of-type { margin-top: 0; }
+  .tip ul, .warn ul, .ok ul, .tip ol, .warn ol, .ok ol { margin-bottom: 2px; }
+
+  /* ---------- 步骤卡 ---------- */
+  .step {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 0;
+    margin: 7mm 0;
+    page-break-inside: auto;
+    overflow: hidden;
+  }
+  .step-head {
+    background: #0f766e;
+    color: #fff;
+    padding: 7px 13px;
+    font-size: 12pt;
+    font-weight: 700;
+    page-break-after: avoid;
+  }
+  .step-head small { font-weight: 400; color: #ccfbf1; margin-left: 6px; font-size: 9.5pt; }
+  .step-body { padding: 4px 13px 9px 13px; }
+
+  /* ---------- 目录 ---------- */
+  .toc { margin: 2mm 0 4mm 0; }
+  .toc ol { list-style: none; padding-left: 0; counter-reset: toc; margin: 0; }
+  .toc > ol > li {
+    counter-increment: toc;
+    padding: 6px 4px;
+    border-bottom: 1px dashed #e2e8f0;
+    font-size: 11pt;
+  }
+  .toc > ol > li::before {
+    content: counter(toc) "、";
+    color: #0f766e;
+    font-weight: 700;
+  }
+  .toc .sub { color: #64748b; font-size: 9.5pt; margin-left: 14px; }
+
+  /* ---------- CSS 流程图 ---------- */
+  .flow { margin: 8px 0; page-break-inside: avoid; }
+  .flow .node {
+    border: 1.5px solid #0f766e;
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: #f0fdfa;
+    font-size: 9.8pt;
+  }
+  .flow .node b { color: #0f766e; }
+  .flow .arrow { text-align: center; color: #14b8a6; font-size: 12pt; line-height: 1.2; margin: 1px 0; }
+  .flow .split { border-style: dashed; border-color: #94a3b8; background: #f8fafc; }
+
+  .toc-grid { display: flex; gap: 10px; margin: 6px 0; page-break-inside: avoid; }
+  .toc-grid .mini {
+    flex: 1;
+    border: 1px solid #ccfbf1;
+    background: #f0fdfa;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 9.6pt;
+  }
+  .toc-grid .mini b { display: block; color: #0f766e; font-size: 11pt; }
+
+  .kv { width: 100%; }
+  .kv td:first-child { white-space: nowrap; font-weight: 700; width: 130px; }
+
+  .end-banner {
+    margin-top: 6mm;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #0f766e, #0f172a);
+    color: #fff;
+    padding: 14px 18px;
+    page-break-inside: avoid;
+  }
+  .end-banner b { font-size: 13pt; }
+  .end-banner p { margin: 4px 0 0 0; color: #ccfbf1; }
+  .page-break { page-break-before: always; }
+  .foliobig { font-size: 10.5pt; }
+</style>
+</head>
+<body>
+
+<!-- ================= 封面 ================= -->
+<div class="cover">
+  <div>
+    <div class="kicker">dsh-fish-soul · 鱼魂</div>
+    <h1>新手完全使用指南</h1>
+    <p class="sub">从零开始，让一个 QQ 小号变成<br>有记忆、有性格、会主动找你的 AI 伙伴</p>
+    <table class="facts">
+      <tr><td>适用版本</td><td>dsh-fish-soul v0.20.x（当前 0.20.7）</td></tr>
+      <tr><td>宿主</td><td>DSH 桌面端（DeepSeek Harness）</td></tr>
+      <tr><td>QQ 网关</td><td>SnowLuma（OneBot 11 正向 WebSocket）</td></tr>
+      <tr><td>运行环境</td><td>Node.js ≥ 22.5</td></tr>
+      <tr><td>适合谁</td><td>完全零基础、想照着一步步做的人</td></tr>
+      <tr><td>预计耗时</td><td>约 20 分钟（照步骤做即可）</td></tr>
+      <tr><td>交流群</td><td>QQ 群 1125962189</td></tr>
+    </table>
+  </div>
+  <div class="foot">2026 年 12 月 · 遇到问题先翻第 5 章「常见问题速查」</div>
+</div>
+
+<!-- ================= 正文 ================= -->
+<div class="content">
+
+<h1 style="margin-top:0">目录</h1>
+<div class="toc">
+  <ol>
+    <li>三分钟看懂：鱼魂是什么？<div class="sub">需要哪几个组件、各自干什么、和普通机器人有什么不一样</div></li>
+    <li>开始前：先备齐四样东西<div class="sub">Node.js、DSH 桌面端、大模型 API Key、一个 QQ 备用小号</div></li>
+    <li>五步装好：让她在 QQ 里回你第一句话<div class="sub">每一步都写了「怎么确认这一步成了」，以及卡住时看哪里</div></li>
+    <li>装好以后：她还能做哪些事<div class="sub">人格、记忆、作息、语音、B 站、抖音……在设置哪一页打开</div></li>
+    <li>日常维护：备份、搬家、隐私与自动更新<div class="sub">数据放在哪、怎么恢复、怎么整个搬到别的盘</div></li>
+    <li>常见问题速查<div class="sub">报错对照表、五步排查法、常用指令、高频问答、术语小词典</div></li>
+  </ol>
+</div>
+
+<!-- ================= 1 ================= -->
+<h1>一、三分钟看懂：鱼魂是什么？</h1>
+
+<p>鱼魂（dsh-fish-soul）是装在 <b>DSH 桌面端</b>里的一个插件。装好之后，它会借用你一个 QQ 小号的嘴和耳朵，背后接上一个 AI，让她像一个真人一样和你聊天、记事、有自己的作息。</p>
+
+<p>刚接触时你只需要认识三个名字。用人体打个比方就很好懂了：</p>
+
+<table>
+  <tr><th style="width:130px">名字</th><th style="width:120px">打比方</th><th>它是干什么的</th></tr>
+  <tr>
+    <td><b>DSH 桌面端</b></td>
+    <td>身体和机箱</td>
+    <td>装着鱼魂插件的「底座」。提供设置界面、调用大模型的能力，鱼魂就住在它里面。</td>
+  </tr>
+  <tr>
+    <td><b>SnowLuma</b></td>
+    <td>耳朵和嘴巴</td>
+    <td>登录你的 QQ 机器人小号，负责在 QQ 里收消息、发消息。只干「和腾讯服务器打交道」这一件事。</td>
+  </tr>
+  <tr>
+    <td><b>dsh-fish-soul</b></td>
+    <td>大脑和灵魂</td>
+    <td>真正的她：记得谁是谁、有性格有情绪、有自己的作息、说话没有「AI 味」。</td>
+  </tr>
+</table>
+
+<h2>一条消息是怎么变成回复的？</h2>
+<div class="flow">
+  <div class="node"><b>你</b> 在手机 QQ 发一句话</div>
+  <div class="arrow">▼</div>
+  <div class="node">腾讯 QQ 服务器</div>
+  <div class="arrow">▼</div>
+  <div class="node"><b>SnowLuma</b>（登录着机器人小号）收到消息</div>
+  <div class="arrow">▼　本机内部通道 ws://127.0.0.1:3001</div>
+  <div class="node"><b>dsh-fish-soul</b> 大脑开始运转：<br>
+    ① 认出说话的人是谁（主人 / 朋友 / 陌生人）　
+    ② 想起和这个人有关的事<br>
+    ③ 套上人格、当天的心情和作息　
+    ④ 请大模型想出一句口语化的回复<br>
+    ⑤ 去掉「AI 味」，该配表情就配表情
+  </div>
+  <div class="arrow">▼　把回复交回 SnowLuma</div>
+  <div class="node"><b>你</b> 在 QQ 里看到她的回复</div>
+</div>
+
+<h2>和普通 AI 聊天机器人有什么不一样？</h2>
+<ul>
+  <li><b>会记事</b>：跨天、跨会话记得你们聊过什么。重要的约定一直记得，无关的闲聊慢慢忘掉。</li>
+  <li><b>有性格</b>：自带人格卡，说话口语化，会自动去掉格式符号、“作为 AI 我……”之类的套话。</li>
+  <li><b>有自己的生活</b>：有虚拟作息（早起、摸鱼、犯困），每晚写日记，空闲时还会主动找主人说话。</li>
+  <li><b>能跨界</b>：同一个「她」可以同时出现在 QQ、B 站和抖音（后两个看她愿不愿意，默认很克制）。</li>
+</ul>
+
+<div class="tip"><span class="t">先记住一句话</span>整个安装就是：<b>装好 DSH → 装鱼魂插件 → 让 SnowLuma 登上 QQ 小号 → 把两边连起来</b>。下面照着做就行。</div>
+
+<!-- ================= 2 ================= -->
+<div class="page-break"></div>
+<h1>二、开始前：先备齐四样东西</h1>
+
+<p>花几分钟对照检查一下。四样里缺哪样，后面都会卡住。</p>
+
+<h2>① Node.js ≥ 22.5 —— 最关键的一条硬门槛</h2>
+<p>鱼魂用 Node.js 自带的数据库来存记忆。版本低于 22.5，插件根本起不来。</p>
+<p><b>怎么查：</b>按键盘 <code>Win + R</code>，输入 <code>cmd</code> 回车，在弹出的黑窗口里输入 <code>node -v</code> 回车。</p>
+<ul>
+  <li><b>合格：</b>显示 <code>v22.5.0</code> 或更高（比如 v22.12.0、v24.x）→ 直接过。</li>
+  <li><b>不合格：</b>提示找不到 node，或版本低于 22.5 → 去 Node.js 官网（nodejs.org）下载最新版安装，安装时勾选 <b>Add to PATH</b>。</li>
+</ul>
+<div class="warn"><span class="t">⚠️ 新手最常踩的坑</span>设置页一直转圈，或报「503 插件还在启动 / 挂在第 N 步」——十有八九是 Node 版本太老。先回到这一步，跑一次 <code>node -v</code> 确认。</div>
+
+<h2>② DSH 桌面端已经装好、能正常打开</h2>
+<p>鱼魂是装在 DSH 里的插件，所以先把 DSH 装好并能打开。建议用较新的版本（0.2.1-rc.5 及以上已适配）。</p>
+
+<h2>③ 一个能用的大模型 API Key</h2>
+<p>她说话、写日记、整理记忆，都要调用大模型。</p>
+<ul>
+  <li><b>推荐：</b>DeepSeek 官方 API。便宜、中文自然，充十块钱能聊很久。</li>
+  <li><b>也可以用：</b>硅基流动、通义千问、Kimi 等任何兼容 OpenAI 格式的服务。</li>
+</ul>
+<p><b>怎么确认能用：</b>在 DSH 的「设置 → 模型」里填好 Key 和默认模型，然后在 DSH 自己的聊天框里随便发一句话，能正常回复就算通。</p>
+
+<h2>④ 一个专门的 QQ 机器人小号</h2>
+<div class="warn"><span class="t">⚠️ 不要用你平时的主力 QQ</span>QQ 对自动化账号有风控。建议单独准备一个备用小号当机器人——它等于把整张脸交给机器人登录，主力号万一被临时冻结会很麻烦。</div>
+
+<div class="ok"><span class="t">✅ 四样齐了？</span>那就可以进入下一步，大约 15 分钟就能在 QQ 里收到她的第一句话。</div>
+
+<!-- ================= 3 ================= -->
+<div class="page-break"></div>
+<h1>三、五步装好：让她在 QQ 里回你第一句话</h1>
+
+<div class="toc-grid">
+  <div class="mini"><b>第 1 步</b>装插件</div>
+  <div class="mini"><b>第 2 步</b>配模型</div>
+  <div class="mini"><b>第 3 步</b>SnowLuma 登 QQ</div>
+  <div class="mini"><b>第 4 步</b>连上 QQ</div>
+  <div class="mini"><b>第 5 步</b>先私聊</div>
+</div>
+
+<div class="step">
+  <div class="step-head">第 1 步　安装鱼魂插件 <small>约 2 分钟</small></div>
+  <div class="step-body">
+    <p>打开终端（CMD 或 PowerShell），输入下面这一行，回车：</p>
+    <pre>dsh plugin --profile desktop add dsh-fish-soul</pre>
+    <p>等它执行完，<b>彻底退出 DSH 再重新打开</b>。</p>
+    <div class="ok"><span class="t">✅ 怎么确认成了</span>
+      <ul>
+        <li>DSH 左侧栏出现一个「鱼」图标，点开就是鱼魂工作台；</li>
+        <li>设置页里多了「鱼魂 / fish-soul」这一类，里面有六页：<b>记忆、角色、日常、平台、模型、系统</b>；</li>
+        <li>第一次打开会自动进入「使用引导」，上面有 7 个步骤的进度 —— 和下面几步对得上，可以照着看。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-head">第 2 步　配模型 <small>约 2 分钟</small></div>
+  <div class="step-body">
+    <p>打开「设置 → <b>模型 → 功能模型</b>」。</p>
+    <p>这一页每一项都可以<b>留空</b>。留空 = 跟着 DSH 的默认模型走。</p>
+    <p><b>想省钱的玩法：</b>给「聊完记一下」「排日程」「写日记」这些后台任务单独选一个便宜的小模型。它们不参与实时聊天，慢一点没关系。</p>
+    <div class="ok"><span class="t">✅ 怎么确认成了</span>这一页不再出现「DSH 里还没配模型」的黄色/红色警告条。还有警告 → 回到 DSH 自己的模型设置里配。</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-head">第 3 步　装 SnowLuma，让它登上 QQ 小号 <small>约 5 分钟</small></div>
+  <div class="step-body">
+    <h3>3.1 启动 SnowLuma</h3>
+    <p>按 SnowLuma 发行包里的方式启动（例如双击 <code>launcher.bat</code>）。弹出来的黑色窗口<b>不要关</b>，关了她就掉线。如果你装了配套的 DSH 控制台插件，也可以在设置页里点「启动」一键托管。</p>
+
+    <h3>3.2 打开它的管理网页</h3>
+    <p>浏览器打开 <code>http://127.0.0.1:5099</code>。第一次进会让你设一个管理密码，设好记住。</p>
+    <div class="tip"><span class="t">小提示</span>如果 5099 打不开，看看黑窗口里打印的 <code>[WebUI] listening on http://127.0.0.1:xxxx</code>。端口被占用时它会自动换到 5100、5101……</div>
+
+    <h3>3.3 扫码登录机器人 QQ 小号</h3>
+    <ol>
+      <li>左边菜单找到「账号管理 / QQ 登录」→ 点添加账号，屏幕会出现二维码；</li>
+      <li>用手机登录<b>机器人小号</b>，扫一扫；</li>
+      <li>手机点确认登录，网页上账号状态变成绿色「在线」。</li>
+    </ol>
+
+    <h3>3.4 开一条 OneBot 11 正向 WebSocket 管道</h3>
+    <p>这是 SnowLuma 和鱼魂之间的「电话线」。在 SnowLuma 的「网络配置 / OneBot 配置」里，新建（或找到）一条<b>正向 WebSocket 服务端</b>，按下表填：</p>
+    <table>
+      <tr><th>配置项</th><th>填什么</th><th>说明</th></tr>
+      <tr><td>名称</td><td><code>ws-default</code></td><td>随便起个名字</td></tr>
+      <tr><td>监听地址 host</td><td><code>127.0.0.1</code></td><td>只允许本机连，最安全</td></tr>
+      <tr><td>端口 port</td><td><code>3001</code></td><td>鱼魂默认就找 3001；两边要一致</td></tr>
+      <tr><td>角色 role</td><td><b>Universal</b></td><td>能收也能发，必须是它</td></tr>
+      <tr><td>消息格式</td><td><code>array</code></td><td>支持图文混排、表情</td></tr>
+      <tr><td>访问令牌</td><td>自己设一串，或留空</td><td>相当于暗号。设了的话，稍后鱼魂那边要填<b>一模一样</b>的</td></tr>
+    </table>
+    <div class="ok"><span class="t">✅ 怎么确认成了</span>① QQ 账号显示「在线」；② 这条 WebSocket 服务显示「运行中」，监听在 <code>ws://127.0.0.1:3001</code>。</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-head">第 4 步　把鱼魂连上 QQ <small>约 2 分钟</small></div>
+  <div class="step-body">
+    <p>回到 DSH，打开鱼魂设置「<b>平台 → QQ</b>」：</p>
+    <table>
+      <tr><th>设置项</th><th>填什么</th><th>注意</th></tr>
+      <tr><td>QQ 接入</td><td>打开开关</td><td>总开关</td></tr>
+      <tr><td>SnowLuma 地址</td><td><code>ws://127.0.0.1:3001</code></td><td>端口跟 SnowLuma 那条一模一样，开头是 <code>ws://</code> 不是 <code>http://</code></td></tr>
+      <tr><td>访问令牌</td><td>跟 SnowLuma 里的 accessToken 一样</td><td>那边设了就填，没设就两边都留空。<b>一边有一边没有 = 对不上</b></td></tr>
+      <tr><td>主人 QQ</td><td><b>你自己的 QQ 号</b></td><td>她靠这个认「你是谁」。绝对不要填成机器人小号！</td></tr>
+    </table>
+    <div class="warn"><span class="t">⚠️ 全场最容易翻车的一格：主人 QQ</span>
+      <ul>
+        <li>填的是<b>你本人平时用的 QQ</b>，不是刚刚扫码登录的那个机器人小号——两个号很像，最容易填反。</li>
+        <li>填错不会让她完全不说话，但（主人）标签、<code>/鱼</code> 指令、主动开口都会认错人。</li>
+        <li><b>第一次就填对。</b>配置好之后再频繁改主人 QQ，可能把整条 QQ 通道弄哑。</li>
+      </ul>
+    </div>
+    <div class="ok"><span class="t">✅ 怎么确认成了</span>保存后看这一页顶部的状态条，几秒内从灰色的「连接中…」变成绿色的「<b>你的机器人昵称 · N 位好友</b>」。</div>
+    <div class="card">
+      <b>如果是红字，意思直接写在字里：</b>
+      <table class="kv">
+        <tr><td>ECONNREFUSED</td><td>连不上 3001：SnowLuma 没启动，或端口写错。</td></tr>
+        <tr><td>401 Unauthorized</td><td>访问令牌两边不一致。</td></tr>
+        <tr><td>账号离线</td><td>SnowLuma 里 QQ 掉线了，回去重新扫码。</td></tr>
+      </table>
+      改完设置会自动重连，不用重启插件。
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-head">第 5 步　先用你自己的 QQ 私聊她 <small>约 1 分钟</small></div>
+  <div class="step-body">
+    <p>拿你填在「主人 QQ」里的那个号，给机器人发一条私聊，比如「今天天气真好，你在干嘛呀？」</p>
+    <ol>
+      <li>先发好友申请，机器人这边同意加为好友；</li>
+      <li>再在私聊窗口发一句话。</li>
+    </ol>
+    <div class="ok"><span class="t">✅ 怎么确认成了</span>几秒后她回你了，而且是口语自然、没有 markdown 符号的一段话。</div>
+    <div class="warn"><span class="t">⚠️ 私聊没理你？按顺序查这三条</span>
+      <ol>
+        <li><b>是不是好友</b>：非好友发的私聊<b>只记录、不回复</b>——这是故意的，防陌生人刷爆你的 API 额度。</li>
+        <li><b>主人 QQ 填对没有</b>：确认你发消息的号就是「主人 QQ」里那个。</li>
+        <li><b>模型通不通、有没有欠费</b>：回到第 2 步，在 DSH 里自己试一句。</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<h2>最后：再进群（这里最容易以为「插件坏了」）</h2>
+
+<p>很多新手配好之后，直接把机器人拉进一个大群，结果她一言不发，以为坏了。<b>不是坏了，是护栏。</b></p>
+
+<div class="card"><b>群默认是拒绝的</b>：「只在这些群」空着、「所有群」没开 → 她在任何群里都不说话。</div>
+
+<p><b>怎么开（二选一）：</b></p>
+<ul>
+  <li><b>推荐：</b>「平台 → QQ」里找到「只在这些群（白名单）」，填你允许她说话的群号，多个用逗号或空格隔开；</li>
+  <li>或者打开「所有群」—— 她在哪个群都会被回应。</li>
+</ul>
+
+<p><b>开了白名单还不够：她在群里只听点名。</b>两种方式触发：</p>
+<ul>
+  <li>在群里 <b>@她</b> 并发消息；</li>
+  <li>或者直接<b>叫她的名字</b>（人格卡里的名字，两个字以上）。</li>
+</ul>
+<p>打开「<b>点名后接着听</b>」后：被点到名之后，接下来几句大家就不用每句都 @ 她——她能顺着上下文接话，聊完自动恢复安静。</p>
+
+<div class="ok"><span class="t">✅ 怎么确认成了</span>在群里 @ 她一句，她回了。</div>
+
+<div class="tip"><span class="t">可选：群管理</span>「平台 → QQ → 群管理」里（默认关）还能打开两件事：<b>入群申请</b>（默认自动同意；也可改成私聊通知你，你回 <code>/鱼 同意</code> 或 <code>/鱼 拒绝</code>）和<b>新版本通知</b>（发新版时自动把更新日志发到指定群）。不想要就不用管。</div>
+
+<!-- ================= 4 ================= -->
+<h1>四、装好以后：她还能做哪些事</h1>
+
+<p>上面五步跑通，她就「活着」了。下面这些是加分项，按兴趣一个个打开就好，<b>都可以不配</b>。</p>
+
+<table>
+  <tr><th style="width:92px">类别</th><th style="width:148px">在哪设置</th><th>能做什么</th></tr>
+  <tr>
+    <td><b>人格</b></td>
+    <td>角色 → 人格</td>
+    <td>内置 7 个模板一键换：第一个「肥鱼 · 通用」是一张白纸（只定性格框架，生活细节靠聊出来）；后 6 个自带现成的生活细节。可以可视化编辑、可撤销、可导入酒馆（SillyTavern）角色卡（PNG / JSON）和世界书。</td>
+  </tr>
+  <tr>
+    <td><b>记忆</b></td>
+    <td>记忆</td>
+    <td>聊完自动记（事实、事件、感受），按人隔离；重要的记得牢、闲聊慢慢淡；私聊里说的秘密会标成「私密」，在群里不会被想起来。支持搜索、批量整理、导入以前的聊天记录、还有一个「记忆调试器」（输一句话，看她会想起哪几条）。</td>
+  </tr>
+  <tr>
+    <td><b>作息与日常</b></td>
+    <td>日常 → 作息</td>
+    <td>虚拟作息：几点起床、摸鱼、犯困；每晚写日记；空闲且好感够的时候，会主动在 QQ 私聊找主人说话（有次数配额，不会刷屏）。</td>
+  </tr>
+  <tr>
+    <td><b>语音</b></td>
+    <td>模型 → 语音</td>
+    <td>「听」：她能把 QQ 语音条转成文字（支持 OpenAI 兼容接口、阿里百炼、MiniMax）；「说」：回复里以 <code>[语音]</code> 开头的段落会合成真语音发出去（支持 OpenAI 兼容、小米 MiMo、火山引擎豆包语音、MiniMax）。两个开关默认都关。</td>
+  </tr>
+  <tr>
+    <td><b>B 站</b></td>
+    <td>平台 → B 站</td>
+    <td>扫码登录。可以读私信、跨平台认人、空闲时自己刷视频；点赞 / 收藏 / 发动态 / 回评论默认关闭，要自己在设置里开。</td>
+  </tr>
+  <tr>
+    <td><b>抖音</b></td>
+    <td>平台 → 抖音</td>
+    <td>专用浏览器窗口扫码登录。私信按<b>会话 ID</b> 认人（改昵称、同名都不会串）。刷视频、发图文 / 短视频 / 回评论这些默认关。需要一台常开的 Windows 桌面。设置「主人身份」时要填 <code>douyin:你的一串数字 uid</code>。</td>
+  </tr>
+  <tr>
+    <td><b>习惯与语气</b></td>
+    <td>日常 / 角色</td>
+    <td>去 AI 味（自动去掉 markdown、套话、AI 自称）；心情会影响说话长短快慢；每个群可以单独设气氛和忌讳；也可以按聊天的不同选不同模型。</td>
+  </tr>
+  <tr>
+    <td><b>模型与花费</b></td>
+    <td>模型</td>
+    <td>按功能（聊天、记忆、日记……）分别选模型；按天看各功能的用量和花费；可选的联网搜索。</td>
+  </tr>
+</table>
+
+<div class="warn"><span class="t">⚠️ 「某些功能没反应」多半是没开</span>语音（听 / 说）、联网查、B 站和抖音的点赞收藏 / 发动态 / 回评论，<b>默认全是关的</b>。先去对应设置页把开关打开，再看有没有报错。</div>
+
+<!-- ================= 5 ================= -->
+<h1>五、日常维护：数据、备份与隐私</h1>
+
+<h2>我的东西都存在哪里？</h2>
+<p>全部在你自己的电脑上，默认在 <code>~/.dsh/</code> 目录里（Windows 一般是 <code>C:\Users\你的用户名\.dsh\</code>）。</p>
+<table>
+  <tr><th>文件 / 文件夹</th><th>里面是什么</th></tr>
+  <tr><td><code>fish-soul-config.json</code></td><td>所有设置、开关、Key</td></tr>
+  <tr><td><code>fish-soul/soul.db</code></td><td><b>最宝贵的记忆库</b>：记忆、人物、好感、日程</td></tr>
+  <tr><td><code>fish-soul/persona.json</code></td><td>她当前的人格卡（换过的人格在 <code>persona-backups/</code> 留档，可撤销）</td></tr>
+  <tr><td><code>fish-soul/backups/</code></td><td>每天自动备份一份，设置页可以恢复到某一份（恢复后重启生效）</td></tr>
+  <tr><td><code>fish-soul/chat-archive.db</code></td><td>聊天文字存档（默认开、只存本机）</td></tr>
+  <tr><td><code>fish-soul/workspace/_stickers/</code></td><td>表情包图片</td></tr>
+</table>
+
+<h2>把数据搬到别的盘（可选）</h2>
+<p>设置页「<b>记忆存档 → 数据目录</b>」里填一个完整路径（比如 <code>D:\fish-soul-data</code>），保存后<b>重启插件</b>生效。</p>
+<ul>
+  <li>记忆、人格、备份、存档、浏览器登录态都会跟着搬过去，设置文件本身不动。</li>
+  <li>过程是先复制到新位置、逐个核对文件大小，成功后才切换；<b>任何一步失败都会继续用旧目录</b>，不会空库启动。</li>
+  <li>旧目录会被改名留一份（<code>原名.moved-时间</code>），确认没问题后可以自己删。</li>
+</ul>
+<div class="tip"><span class="t">注意</span>浏览器的登录态动辄几百 MB，搬家前确保目标盘空间够，而且别两个 DSH 同时开着。</div>
+
+<h2>其它好用的运维功能</h2>
+<ul>
+  <li><b>自动检查更新</b>：设置页顶部显示当前版本，每 12 小时悄悄查一次 npm / GitHub，有新版本只提示、不自动安装（可关）。</li>
+  <li><b>记忆导出 / 导入</b>：设置页可以把记忆整份导出，或原样导回。</li>
+  <li><b>自动备份恢复</b>：设置页「备份」里选一份恢复，重启生效。</li>
+  <li><b>设置被写坏时不会覆盖</b>：配置文件读不懂时会拒绝保存，保护你的设置。</li>
+</ul>
+
+<div class="warn"><span class="t">🔒 隐私说清楚</span>记忆、聊天存档、设置<b>全部存在本机，且未加密</b>。不经过你同意不会传去别的地方。但正因为没加密，借电脑给别人或清理磁盘前，记得先备份好再处理。</div>
+
+<!-- ================= 6 ================= -->
+<h1>六、常见问题速查</h1>
+
+<h2>6.1 报错 / 现象对照表</h2>
+<table>
+  <tr><th style="width:195px">现象</th><th>多半是什么原因</th><th>怎么办</th></tr>
+  <tr><td>设置页打不开，提示 <b>HTTP 404</b></td><td>插件后台没被加载</td><td>确认插件装进了当前 profile；彻底重启 DSH。宿主日志里搜 <code>[fish-soul] 启动闸门已挂</code></td></tr>
+  <tr><td><b>503</b>「插件还在启动 / 挂在第 N 步」</td><td>初始化没走完，或是真的启动失败</td><td>先跑 <code>node -v</code> 确认 ≥ 22.5；再看宿主日志里 <code>[fish-soul] 启动失败：挂在第 N/M 步「…」</code> 那句，它写的就是卡点</td></tr>
+  <tr><td>QQ 状态红字 <b>ECONNREFUSED</b></td><td>连不上端口</td><td>确认 SnowLuma 已启动，WS 监听在 3001</td></tr>
+  <tr><td>QQ 状态红字 <b>401 Unauthorized</b></td><td>访问令牌不一致</td><td>SnowLuma 和鱼魂里的 accessToken 改成完全一样（或两边都留空）</td></tr>
+  <tr><td>私聊发了，她<b>完全没反应</b></td><td>不是好友 / 主人 QQ 填错 / 模型欠费</td><td>① 双方加好友；② 核对「主人 QQ」；③ DSH 里试一句看模型通不通</td></tr>
+  <tr><td>群里 <b>@ 她也不说话</b></td><td>群没开白名单，或没点名</td><td>① 把群号填进「只在这些群」；② 在群里 @ 她或叫她的名字</td></tr>
+  <tr><td>某些能力「没反应」</td><td>那个能力默认是关的</td><td>去对应设置页打开（见第四章提醒）</td></tr>
+  <tr><td>她突然不回了</td><td>可能被暂停了</td><td>私聊发 <code>/鱼 恢复</code></td></tr>
+</table>
+
+<h2>6.2 她不理人？五步排查顺口溜</h2>
+<div class="card foliobig">
+  <b>① 查端口</b>：SnowLuma 黑窗口还在吗？3001 在监听吗？<br>
+  <b>② 查状态</b>：「平台 → QQ」顶部是绿色的「昵称 · N 位好友」吗？<br>
+  <b>③ 查好友</b>：私聊测试的号是她的好友吗？（非好友一律不回）<br>
+  <b>④ 查主人</b>：「主人 QQ」填的是你发消息的那个号吗？有没有填成机器人号？<br>
+  <b>⑤ 查点名</b>：群号进了白名单吗？在群里 @ 她或叫名字了吗？
+</div>
+
+<h2>6.3 常用指令</h2>
+<table>
+  <tr><th style="width:150px">指令</th><th>谁能用</th><th>效果</th></tr>
+  <tr><td><code>/鱼 暂停</code></td><td>主人（私聊 / 群聊）</td><td>她进入静默，不再回复</td></tr>
+  <tr><td><code>/鱼 恢复</code></td><td>主人（私聊 / 群聊）</td><td>恢复聊天</td></tr>
+  <tr><td><code>/鱼 同意</code> / <code>/鱼 拒绝</code></td><td>主人</td><td>开启「群管理 → 入群申请问我」后，用来拍板别人的入群申请</td></tr>
+  <tr><td>戳一戳（双击头像）</td><td>好友 / 群友</td><td>她会按当时的心情回戳或说句话</td></tr>
+</table>
+
+<h2>6.4 高频问答</h2>
+<div class="card"><b>问她会被封号吗？</b> Q：用备用小号、别频繁刷屏，正常聊天没事。QQ 对自动化账号有风控，所以别用主力号，也建议关掉不必要的群。</div>
+<div class="card"><b>能同时有多个角色吗？</b> Q：这一版是单角色（固定一个「她」），换人格就等于换人。旧人格会留档，随时能换回来。</div>
+<div class="card"><b>我要换电脑怎么办？</b> Q：把 <code>~/.dsh/</code> 整个目录拷过去（或者先在设置页里改好数据目录再整目录拷贝）。</div>
+<div class="card"><b>她想主动找我说话，怎么关？</b> Q：「日常 → 作息」里有主动开口相关开关和配额，可以调小或关掉。</div>
+<div class="card"><b>数据会传出去吗？</b> Q：记忆和设置只在本机（未加密）。会外发的只有你配置的大模型请求，以及你主动打开的 B 站 / 抖音等能力。</div>
+
+<h2>6.5 术语小词典</h2>
+<table>
+  <tr><th style="width:140px">词</th><th>大白话</th></tr>
+  <tr><td>OneBot 11</td><td>QQ 机器人圈子里的通用「接口规范」，SnowLuma 和鱼魂按这套规范对话</td></tr>
+  <tr><td>正向 WebSocket</td><td>SnowLuma 开的一个本机小通道，鱼魂连上去收发消息</td></tr>
+  <tr><td>accessToken / 访问令牌</td><td>这条通道的暗号，两边必须一致</td></tr>
+  <tr><td>WebUI / 管理后台</td><td>SnowLuma 自带的网页界面，在浏览器里打开它来登录 / 配置</td></tr>
+  <tr><td>API Key</td><td>大模型服务的「充值卡密码」，在 DSH 的模型设置里填</td></tr>
+  <tr><td>STT / TTS</td><td>语音转文字（听懂）/ 文字转语音（说话）</td></tr>
+  <tr><td>人格卡 / 世界书</td><td>她是谁、什么性格（人格卡）；世界观和设定 （世界书）</td></tr>
+  <tr><td>白名单</td><td>允许她说话的那串群号</td></tr>
+  <tr><td>Dream / 整理</td><td>她每天自己翻看今天聊了什么、补记印象、想想心事</td></tr>
+</table>
+
+<div class="end-banner">
+  <b>卡住了？</b>
+  <p>先对照 6.1 的表，再按 6.2 的五步顺口溜走一遍。还是解决不了，来官方 QQ 群 <b>1125962189</b> 问，报一下「哪一步卡住、屏幕上写的是什么」会更快有人帮到你。</p>
+</div>
+
+<p class="muted" style="margin-top:4mm">dsh-fish-soul 新手完全使用指南 · 依据 v0.20.7 与仓库 docs/QUICKSTART.md 编写 · 2026 年 12 月</p>
+
+</div>
+</body>
+</html>

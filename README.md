@@ -26,6 +26,8 @@ QQ 交流群：**1125962189**
 
 **第一次装、想照着一步步走**：[从零跑起来](https://github.com/Britneycode/dsh-fish-soul/blob/main/docs/QUICKSTART.md) —— 五步到她在 QQ 里回你第一句话，每步都写了怎么确认成功、卡住了是什么原因。
 
+**完全零基础、想拿着纸质步骤照着做**：[新手完全使用指南（PDF）](https://github.com/Britneycode/dsh-fish-soul/blob/main/docs/dsh-fish-soul新手小白完全使用指南.pdf) —— 同样的五步，每一步配「怎么确认成了」和「卡住时看什么」，附常见问题速查和术语小词典。
+
 需要 Node ≥ 22.5。抖音专用浏览器需要一台常开的 Windows 桌面。
 
 从 npm：

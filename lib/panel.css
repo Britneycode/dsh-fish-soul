@@ -1011,3 +1011,23 @@ html.fs-lg-url :is(.fs-qj-dialog,.fs-confirm-dialog){backdrop-filter:blur(8px) s
   .fs-btn:active:not(:disabled),.fs-native-btn:active:not(:disabled),.fs-toast-action:active:not(:disabled),.fs-icon-btn:active:not(:disabled),.fs-pill:active:not(:disabled),.fs-person-pill:active:not(:disabled),.fs-tab:active:not(:disabled),.fs-group-tab:active:not(:disabled),.fs-seg-btn:active:not(:disabled),.fs-switch:active:not(:disabled) .fs-switch-thumb,.fs-sticker:hover{transform:none}
   .fs-switch[aria-checked=true]:active:not(:disabled) .fs-switch-thumb{transform:translateX(12px)}
 }
+
+/* ── 「系统 → 问客服」：示例问题按钮 + 对话气泡（复用 .fs-group / .fs-row / .fs-tag / .fs-input）── */
+.fs-support-samples{display:flex;flex-wrap:wrap;gap:8px;padding:10px 18px 14px}
+.fs-support-sample{white-space:normal;text-align:left;line-height:18px}
+.fs-support-log{display:flex;flex-direction:column;gap:8px;padding:10px 18px 4px;max-height:420px;overflow-y:auto}
+.fs-support-row{display:flex;gap:8px}
+.fs-support-row-me{justify-content:flex-end}
+.fs-support-row-bot{justify-content:flex-start}
+.fs-support-bubble{max-width:min(78%,620px);padding:8px 12px;border:1px solid var(--fs-line);border-radius:12px;background:var(--bg-surface);color:var(--fg-primary);font-size:13px;line-height:20px;overflow-wrap:anywhere}
+.fs-support-bubble-me{background:var(--fs-bubble-me-bg);border-color:var(--fs-line-strong)}
+.fs-support-bubble[data-mode=offline],.fs-support-bubble[data-mode=blocked]{border-color:color-mix(in srgb,var(--status-warn) 34%,var(--fs-line))}
+.fs-support-bubble[data-mode=blocked]{border-color:color-mix(in srgb,var(--status-error) 36%,var(--fs-line))}
+.fs-support-text{white-space:pre-line}
+.fs-support-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;font-size:12px;line-height:18px}
+.fs-support-bar{display:flex;align-items:center;gap:8px;padding:10px 18px 14px}
+.fs-support-input{flex:1 1 auto;width:auto;min-width:0}
+@container (max-width:720px){
+.fs-support-bubble{max-width:88%}
+.fs-support-bar{flex-wrap:wrap}
+}

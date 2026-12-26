@@ -239,6 +239,7 @@ assert.match(routesSrc, /groupAdmin: normalizeConfig\(q\.groupAdmin\)/, '状态�
 assert.match(routesSrc, /groupAdmin\s*\n\s*\};/, '保存 QQ 配置时不能把 groupAdmin 冲掉');
 const clientSrc = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
 assert.match(clientSrc, /groupAdmin: \{ enabled:/, '设置页保存时要带上 groupAdmin');
-assert.match(clientSrc, /群管理/, '设置页要有群管理开关');
+assert.doesNotMatch(clientSrc, /Group\(\{ title: "群管理"/, '设置页不再设群管理一节（本地配置照常生效，不必有面板开关）');
+assert.match(clientSrc, /ga: \{ enabled: qq\.groupAdmin/, '设置页初始化要读回本地群管理配置（删面板不能冲掉本地设置）');
 
 console.log('qq-group-admin: 全部断言通过');

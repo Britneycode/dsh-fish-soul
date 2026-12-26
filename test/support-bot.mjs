@@ -227,6 +227,60 @@ const db = openDatabase();
 		assert.ok(prompts[0].includes('群里 @ 她也不说话'), '回归：第二问自身的问题仍要进 prompt');
 	}
 
+	// 回归②（PR #508 二轮验收）：上面那条只锁「被拦原文不入 turns」（①）——拆掉拼历史前的
+	// 纵深兜底（②：构造 prompt 前对每轮历史再 scanOutbound、命中 block 就换 '[已拦截]'）仍会绿，
+	// 说明没锁住 ②。以下两条都打真实 ask 入口、断言拼给模型的 prompt，拆掉 ② 必红。
+	{
+		// 场景 A「后添加凭据命中旧轮」：第一问里那串文本当时还不是凭据、已原样进历史；
+		// 之后用户把它配成 qq.accessToken，下一轮拼历史时必须被换成占位，不得进 prompt。
+		const promptsA = [];
+		const mutableCfg = { qq: { accessToken: 'initial-token-value-111' }, masterQqUin: '10001' };
+		const svcA = createSupportService({
+			deps: { ...deps, getConfig: () => mutableCfg },
+			llmRouter: {
+				hostDefault: () => ({ provider: 'ds', model: 'm' }),
+				providers: () => [{ id: 'ds' }],
+				call: async (prompt) => { promptsA.push(prompt); return '先看「平台 → QQ」顶部状态条是绿色还是红字。'; }
+			}
+		});
+		const firstA = await svcA.ask(undefined, '我早先填的那行 later-added-token-778899 是什么意思');
+		assert.equal(firstA.mode, 'model', '回归②A：第一问当时不含已配置凭据，应正常走模型');
+		assert.equal(promptsA.length, 1, '回归②A：第一问应调用一次模型');
+		assert.ok(promptsA[0].includes('later-added-token-778899'), '回归②A 前置：那串当时不是凭据，第一问 prompt 里确实有它（证明它已进历史）');
+		mutableCfg.qq.accessToken = 'later-added-token-778899';
+		const secondA = await svcA.ask(firstA.sessionId, '群里 @ 她也不说话');
+		assert.equal(secondA.mode, 'model', '回归②A：第二问正常问题应走模型');
+		assert.equal(promptsA.length, 2, '回归②A：第二问应再调用一次模型');
+		assert.ok(!promptsA[1].includes('later-added-token-778899'), '回归②A：后添加的凭据命中旧轮时，第二问 prompt 不得包含该值原文（拆掉纵深兜底②必红）');
+		assert.ok(promptsA[1].includes('[已拦截]'), '回归②A：命中的历史轮次应换成占位');
+		assert.ok(promptsA[1].includes('群里 @ 她也不说话'), '回归②A：第二问自身的问题仍要进 prompt');
+	}
+	{
+		// 场景 B「污染历史」：一轮本该被拦、却已落入会话 turns 的原文（任何新代码路径存进原文都算），
+		// 下一轮正常提问拼历史时必须被换成占位。注入点：turnsOf 返回会话 turns 的活引用，
+		// 直接往里加一轮，是 service 实际内部状态最真实的落点；断言仍打真实第二次 ask。
+		const promptsB = [];
+		const pollutedCfg = { qq: { accessToken: 'qq-token-abc123456' }, masterQqUin: '10001' };
+		const svcB = createSupportService({
+			deps: { ...deps, getConfig: () => pollutedCfg },
+			llmRouter: {
+				hostDefault: () => ({ provider: 'ds', model: 'm' }),
+				providers: () => [{ id: 'ds' }],
+				call: async (prompt) => { promptsB.push(prompt); return '先看「平台 → QQ」顶部状态条是绿色还是红字。'; }
+			}
+		});
+		const firstB = await svcB.ask(undefined, '端口 3001 连不上怎么办');
+		assert.equal(firstB.mode, 'model', '回归②B：第一问正常问题应走模型');
+		svcB.turnsOf(firstB.sessionId).push({ role: 'user', text: '污染历史 qq-token-abc123456 这一轮本该被拦却已落入历史' });
+		assert.ok(JSON.stringify(svcB.turnsOf(firstB.sessionId)).includes('qq-token-abc123456'), '回归②B 前置：污染轮次已在 turns 里（证明断言打的是历史、不是当前问）');
+		const secondB = await svcB.ask(firstB.sessionId, '群里 @ 她也不说话');
+		assert.equal(secondB.mode, 'model', '回归②B：第二问正常问题应走模型');
+		assert.equal(promptsB.length, 2, '回归②B：第二问应再调用一次模型');
+		assert.ok(!promptsB[1].includes('qq-token-abc123456'), '回归②B：已污染的历史轮次拼 prompt 前必须脱敏，第二问 prompt 不得包含该密钥原文（拆掉纵深兜底②必红）');
+		assert.ok(promptsB[1].includes('[已拦截]'), '回归②B：命中的历史轮次应换成占位');
+		assert.ok(promptsB[1].includes('群里 @ 她也不说话'), '回归②B：第二问自身的问题仍要进 prompt');
+	}
+
 	// 有模型 ⇒ mode=model；入站 terminate ⇒ 会话终止 + 不给用户模型原话
 	let seen = null;
 	const withModel = createSupportService({

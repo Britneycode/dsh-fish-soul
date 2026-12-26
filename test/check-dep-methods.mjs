@@ -41,7 +41,6 @@ const DEP_FIELDS = {
 	voice: ['lib/voice.js', 'VoiceService'],
 	stickers: ['lib/stickers.js', 'StickerBox'],
 	slang: ['lib/slang.js', 'SlangLearner'],
-	groupAdmin: ['lib/qq-group-admin.js', 'GroupAdmin'],
 	diag: ['lib/diag-log.js', 'DiagLog'],
 	outbox: ['lib/outbox.js', 'Outbox'],
 	postJobs: ['lib/douyin-post-jobs.js', 'DouyinPostJobs'],

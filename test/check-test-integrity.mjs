@@ -9,6 +9,7 @@
  *
  * 判据（**只看本次 diff 的新增/删除行**，不碰存量；存量里本来就有很多历史写法）：
  *   · assert-count-drop  同一文件「删的断言行」多于「新增的断言行」，并列出删掉且没有同文替换的行
+ *                        （整文件删除不看这条：文件都没了，谈不上「改成不会红」；但 CLI 会把它列出来让人复核）
  *   · skip-only          新增 `.skip(` / `.only(` / `skip: true`
  *   · if-false           新增 `if (false)`（这段代码永远不会执行）
  *   · threshold-loosened 断言行里的比较上限放宽（`< N` 变大、`> N` 变小）
@@ -51,7 +52,7 @@ function skeleton(text) {
  * 解析 `git diff --unified=0` 的文本，按文件归集删除/新增行。
  *
  * @param {string} diffText
- * @returns {Array<{ file: string, removed: Array<{line:number,text:string}>, added: Array<{line:number,text:string}> }>}
+ * @returns {Array<{ file: string, removed: Array<{line:number,text:string}>, added: Array<{line:number,text:string}>, deleted: boolean }>}
  */
 export function parseDiff(diffText) {
 	const files = new Map();
@@ -62,10 +63,11 @@ export function parseDiff(diffText) {
 		const head = raw.match(/^diff --git a\/(.+?) b\/(.+)$/);
 		if (head) {
 			file = head[2];
-			files.set(file, { file, removed: [], added: [] });
+			files.set(file, { file, removed: [], added: [], deleted: false });
 			continue;
 		}
 		if (file === null) continue;
+		if (raw.startsWith('deleted file mode')) { files.get(file).deleted = true; continue; }
 		if (raw.startsWith('@@')) {
 			const m = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
 			oldNo = m ? Number(m[1]) : 0;
@@ -113,13 +115,16 @@ export function loosenedThreshold(removedText, addedText) {
 /**
  * 判定单个 test 文件的增量。
  *
- * @param {{file: string, removed: Array<{line:number,text:string}>, added: Array<{line:number,text:string}>}} entry
+ * @param {{file: string, removed: Array<{line:number,text:string}>, added: Array<{line:number,text:string}>, deleted?: boolean}} entry
  * @returns {Array<{file:string,line:number|string,rule:string,message:string}>}
  */
 export function analyzeTestDiff(entry) {
 	const { file, removed, added } = entry;
 	const out = [];
 	if (!/^test\/.+\.mjs$/.test(file) || EXCLUDE_FILES.has(file)) return out;
+	// 整个文件被删：没有「同一文件里断言变弱」这回事（功能搬去别的仓/套件时属于正常迁移）。
+	// 但删除本身要留痕：analyzeDiff 会把它列进 deleted，CLI 打印出来让人复核，不静默放过。
+	if (entry.deleted === true) return out;
 
 	const live = (l) => !String(l.text).includes(IGNORE_MARK);
 	const stripComment = (s) => String(s).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '');
@@ -226,7 +231,8 @@ export function analyzeTestDiff(entry) {
 /** 对整段 diff 文本跑全部判据。 */
 export function analyzeDiff(diffText) {
 	const entries = parseDiff(diffText).filter((e) => /^test\/.+\.mjs$/.test(e.file));
-	return { scanned: entries.length, findings: entries.flatMap((e) => analyzeTestDiff(e)) };
+	const deleted = entries.filter((e) => e.deleted === true && !EXCLUDE_FILES.has(e.file)).map((e) => e.file);
+	return { scanned: entries.length, findings: entries.flatMap((e) => analyzeTestDiff(e)), deleted };
 }
 
 function runCli() {
@@ -260,7 +266,12 @@ function runCli() {
 		return 0;
 	}
 	const diff = git(['diff', '--unified=0', `${base}...${head}`, '--', 'test/*.mjs']);
-	const { scanned, findings } = analyzeDiff(diff);
+	const { scanned, findings, deleted } = analyzeDiff(diff);
+	// 整文件删除不进判据（文件没了，不存在「同文件内断言变弱」），但必须留痕：
+	// 删掉的套件要么随功能一起搬走，要么写清为什么不再需要，评审得看得见。
+	for (const f of deleted) {
+		console.log(`ℹ️ 整个测试文件被删：${f}（不进判据；请确认它的断言已随功能迁移到新位置，或确实不再需要）`);
+	}
 	if (findings.length === 0) {
 		console.log(`✓ 测试完整性：${scanned} 个 test/*.mjs 改动里没有削弱测试的迹象`);
 		return 0;

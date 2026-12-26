@@ -165,4 +165,32 @@ const rules = (findings) => findings.map((f) => f.rule).sort();
 	console.log('✓ ⑬ CI 测试完整性检查已启用 --strict 硬闸');
 }
 
+// ⑭ 整文件删除（deleted file mode）⇒ 不进 assert-count-drop，但要列进 analyzeDiff().deleted 留痕
+{
+	const diff = [
+		'diff --git a/test/gone.mjs b/test/gone.mjs',
+		'deleted file mode 100644',
+		'--- a/test/gone.mjs',
+		'+++ /dev/null',
+		'@@ -1,3 +0,0 @@',
+		'-assert.equal(a, 1);',
+		'-assert.equal(b, 2);',
+		'-assert.equal(c, 3);',
+		'diff --git a/test/edited.mjs b/test/edited.mjs',
+		'--- a/test/edited.mjs',
+		'+++ b/test/edited.mjs',
+		'@@ -5,1 +5,1 @@',
+		'-assert.equal(d, 4);',
+		'+'
+	].join('\n');
+	const parsed = parseDiff(diff);
+	assert.equal(parsed.find((p) => p.file === 'test/gone.mjs').deleted, true, '⑭整文件删除要打上 deleted 标记');
+	assert.equal(parsed.find((p) => p.file === 'test/edited.mjs').deleted, false, '⑭部分编辑不算删除');
+	const { findings, deleted } = analyzeDiff(diff);
+	assert.deepEqual(deleted, ['test/gone.mjs'], '⑭整文件删除要列出来让人复核');
+	assert.deepEqual(rules(findings), ['assert-count-drop'], '⑭同一文件内删断言仍要报（删除豁免不能顺手把编辑也放过）');
+	assert.equal(findings.every((f) => f.file === 'test/edited.mjs'), true, '⑭命中项只来自被编辑的那个文件');
+	console.log('✓ ⑭ 整文件删除留痕不误报，同文件删断言照报');
+}
+
 console.log('\ncheck-test-integrity ok');

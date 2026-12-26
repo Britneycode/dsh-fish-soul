@@ -151,7 +151,7 @@ lib/
   self-update.js      一键更新、update-check.js 更新检查
   session-health.js   抖音登录健康、snowluma-token.js SnowLuma token
   browsers.js         浏览器发现、imageconv.js 图片格式转换
-  video-frames.js     视频抽帧、qq-group-admin.js 群管理
+  video-frames.js     视频抽帧（群管理已拆为平台插件 qq-group-admin）
   time-util.js        sleep / pad2 等共用工具
   capability.js       能力陈述防误记
   attachments.js      附件处理、bili-emotes.js B站表情

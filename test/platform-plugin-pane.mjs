@@ -212,6 +212,37 @@ const pluginSource = readFileSync(pluginChunkUrl, 'utf8');
 await assertPluginPane(pluginSource, '①');
 console.log('  ✓ ① 插件页：boolean 走 ui.Switch、接入开关即时保存、secret 留空不进保存体、动作走 action 路由');
 
+// ── ①b 没声明 enabled 的插件：不造假开关、不写 enabled；语音工具链/连接提示有则显示 ──
+{
+	const react = createReact();
+	const ui = createUi(react);
+	const { PlatformPluginPane } = loadPluginChunk(react, pluginSource);
+	const calls = [];
+	const api = async (method, path, body) => { calls.push({ method, path, body }); return { ok: true }; };
+	const bare = {
+		id: 'no-enabled',
+		name: '没有开关的插件',
+		status: { connected: false, lastError: '连不上', voiceToolchain: 'silk_v3_encoder 可用' },
+		configView: { groupId: '1' },
+		configFields: [{ key: 'groupId', label: '群号', type: 'text' }],
+		recentPeers: []
+	};
+	let tree = await settle(react, PlatformPluginPane, { api, ui, plugin: bare, refresh: () => {} });
+	assert.equal(find(tree, (n) => n.type === 'Row' && textOf(n.props?.title) === '没有开关的插件 接入'), null,
+		'①b：插件没声明 enabled 时不应渲染接入行/接入开关');
+	const hintRows = findAll(tree, (n) => n.type === 'Row').map((n) => textOf(n.props?.title));
+	assert.ok(hintRows.includes('连接提示'), `①b：status.lastError 应显示「连接提示」行，实际行：${JSON.stringify(hintRows)}`);
+	assert.ok(hintRows.includes('语音工具链'), `①b：status.voiceToolchain 应显示「语音工具链」行（改版时曾被删掉），实际行：${JSON.stringify(hintRows)}`);
+	const voiceRow = find(tree, (n) => n.type === 'Row' && textOf(n.props?.title) === '语音工具链');
+	assert.equal(textOf(voiceRow.props?.hint), 'silk_v3_encoder 可用', '①b：语音工具链行应显示状态原文');
+	find(tree, (n) => n.type === 'Button' && textOf(n).includes('保存配置')).props.onClick();
+	await new Promise((r) => setImmediate(r));
+	const save = calls.find((c) => c.method === 'POST' && c.path === '/ext-platforms/no-enabled/config');
+	assert.ok(save, '①b：点「保存配置」应发 POST /ext-platforms/<id>/config');
+	assert.ok(!('enabled' in save.body), `①b：没声明 enabled 的插件，保存体里绝不能出现 enabled，实际：${JSON.stringify(save.body)}`);
+	assert.equal(save.body.groupId, '1', '①b：其余字段照常保存');
+	console.log('  ✓ ①b 没声明 enabled 的插件：不造接入开关、保存体不写 enabled；连接提示与语音工具链行有则显示');
+}
 // ── ② 主面板：「平台」组子页签动态拼接 ──
 {
 	const mainSource = readFileSync(mainUrl, 'utf8');

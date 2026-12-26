@@ -7,6 +7,7 @@
 //   ④ 快照里**一个凭据明文都没有**（包括 /support/state 返回的整份 JSON）；
 //   ⑤ 没模型 / 模型失败 ⇒ 离线分诊（mode=offline）且回复非空；有模型 ⇒ mode=model；
 //   ⑥ 路由真走 registerRoutes 的处理器：GET 不带 sameOrigin 也放行，POST 必须过 sameOrigin 与长度上限。
+//   ⑦ 模型调用硬超时：模型不理 abort signal（或迟到拒绝）时到点回落离线分诊，不无限等。
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { tmpHome } from './_tmp.mjs';
@@ -395,6 +396,55 @@ const db = openDatabase();
 	assert.equal(cross.error, 'forbidden', '跨站要回 forbidden');
 	assert.equal((await call('GET', '/support/ask')).ok, false, 'GET /support/ask 不认（落到别的路由 / 404，不产生会话）');
 	console.log('  ✓ ⑥ 路由：state 只读放行、ask 过同源校验与长度上限、离线与拦截都返回中文');
+
+// ── ⑦ 模型调用硬超时（真机：问客服等了几分钟才回——旧实现只靠 abort signal，模型不理就无限等）──
+{
+	const settle = (p, ms) => Promise.race([
+		p.then((v) => ({ settled: true, v }), (e) => ({ settled: true, err: String(e && e.message ? e.message : e) })),
+		new Promise((r) => setTimeout(() => r({ settled: false }), ms))
+	]);
+	const baseDeps = {
+		db, getConfig: () => ({}), saveConfig: () => {}, log: () => {},
+		channel: { status: () => ({ connected: false }) },
+		bili: null, douyin: null, douyinHost: null, gateway: null, life: null, persona: null, voice: null,
+		llmRouter: null
+	};
+	const mockModel = (call) => ({ hostDefault: () => ({ provider: 'ds', model: 'm' }), providers: () => [{ id: 'ds' }], call });
+	// (a) 模型永不返回、也不理 abort signal ⇒ 到点走离线分诊，而不是无限等（拆掉竞速必红）
+	const hanging = createSupportService({
+		deps: { ...baseDeps },
+		llmRouter: mockModel(() => new Promise(() => {})),
+		getConfig: () => ({}),
+		timeoutMs: 200
+	});
+	const r1 = await settle(hanging.ask(undefined, 'SnowLuma 那边怎么配？端口 3001 连不上'), 3000);
+	assert.equal(r1.settled, true, '回归⑦：模型不理 abort 时 ask 必须在硬超时后返回');
+	assert.equal(r1.v.mode, 'offline', '回归⑦：超时走离线分诊');
+	assert.ok(r1.v.reply.length > 20, '回归⑦：离线回复非空');
+	// (b) 模型理 abort（signal 一响就拒绝）⇒ 同样走离线分诊，不抛错冒泡
+	const honoring = createSupportService({
+		deps: { ...baseDeps },
+		llmRouter: mockModel((_prompt, opts) => new Promise((_res, rej) => { opts.signal.addEventListener('abort', () => rej(new Error('aborted'))); })),
+		getConfig: () => ({}),
+		timeoutMs: 200
+	});
+	const r2 = await settle(honoring.ask(undefined, '网关连不上'), 3000);
+	assert.equal(r2.settled, true, '回归⑦：理 abort 的模型超时也要落回离线分诊');
+	assert.equal(r2.v.mode, 'offline', '回归⑦：理 abort 时走离线分诊');
+	// (c) 输掉竞速的模型事后迟到拒绝 ⇒ 不能变成进程级未处理拒绝（能活着等过这段就算过）
+	const lateReject = createSupportService({
+		deps: { ...baseDeps },
+		llmRouter: mockModel(() => new Promise((_res, rej) => setTimeout(() => rej(new Error('late boom')), 400))),
+		getConfig: () => ({}),
+		timeoutMs: 150
+	});
+	const r3 = await settle(lateReject.ask(undefined, '更新怎么弄'), 3000);
+	assert.equal(r3.settled, true, '回归⑦：迟到拒绝的模型也要在到点返回');
+	assert.equal(r3.v.mode, 'offline', '回归⑦：迟到拒绝走离线分诊');
+	await new Promise((r) => setTimeout(r, 700));
+	console.log('  ✓ ⑦ 硬超时：不理 signal / 理 signal / 迟到拒绝三种模型都落回离线分诊');
+}
+
 }
 
 assert.ok(FEATURES.some(([id]) => id === 'support'), 'llm.FEATURES 要有 support（设置页才能按功能选模型）');

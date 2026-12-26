@@ -202,6 +202,31 @@ const db = openDatabase();
 	assert.equal(blocked.reply.includes('qq-token-abc123456'), false, '回复里不许回显那个凭据');
 	assert.ok(Array.isArray(blocked.flags) && blocked.flags.some((f) => f.startsWith('outbound:')), '带上拦截规则名');
 
+	// 回归（PR #508 验收阻断项）：出站拦下后，被拦原文不许借「对话历史」绕回模型。
+	// 打真实 ask 入口：第一问贴本机真凭据值被拦且模型未调用，第二问正常提问时
+	// 拼给模型的 prompt 里不得出现第一问的密钥原文，会话 turns 里也不得存原文。
+	{
+		const prompts = [];
+		const leakCfg = { qq: { accessToken: 'qq-token-abc123456' }, masterQqUin: '10001' };
+		const leakGuard = createSupportService({
+			deps: { ...deps, getConfig: () => leakCfg },
+			llmRouter: {
+				hostDefault: () => ({ provider: 'ds', model: 'm' }),
+				providers: () => [{ id: 'ds' }],
+				call: async (prompt) => { prompts.push(prompt); return '先看「平台 → QQ」顶部状态条是绿色还是红字。'; }
+			}
+		});
+		const firstLeak = await leakGuard.ask(undefined, '我的令牌是 qq-token-abc123456 怎么办');
+		assert.equal(firstLeak.mode, 'blocked', '回归：第一问贴真凭据应被拦');
+		assert.equal(prompts.length, 0, '回归：第一问被拦时模型未被调用');
+		assert.ok(!JSON.stringify(leakGuard.turnsOf(firstLeak.sessionId)).includes('qq-token-abc123456'), '回归：被拦原文不得存入会话 turns');
+		const secondLeak = await leakGuard.ask(firstLeak.sessionId, '群里 @ 她也不说话');
+		assert.equal(secondLeak.mode, 'model', '回归：第二问正常问题应走模型');
+		assert.equal(prompts.length, 1, '回归：第二问应调用一次模型');
+		assert.ok(!prompts[0].includes('qq-token-abc123456'), '回归：第二问 prompt 不得包含第一问被拦的密钥原文（历史泄漏）');
+		assert.ok(prompts[0].includes('群里 @ 她也不说话'), '回归：第二问自身的问题仍要进 prompt');
+	}
+
 	// 有模型 ⇒ mode=model；入站 terminate ⇒ 会话终止 + 不给用户模型原话
 	let seen = null;
 	const withModel = createSupportService({

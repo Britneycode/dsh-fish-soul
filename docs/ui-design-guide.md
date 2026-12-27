@@ -304,7 +304,8 @@ export function createExampleAdapter(store) {
 		},
 		async send(envelope) {
 			if (!this.status().connected) return { ok: false, error: '示例平台未连接' };
-			// 调用平台 API 发送 envelope.text / 媒体；失败返回 { ok: false, error }
+			// envelope: { channelId, chatType, targetId, items, replyContext, proactive }
+			// items 每项为 { text }、{ text: '', voiceBytes, voiceText } 或 { imageBytes, text: '' }
 			return { ok: true };
 		},
 		async runAction(action, payload) {

@@ -134,6 +134,8 @@ const SAMPLES = {
 	'qq.groupAllowList': ['123456789'],
 	'qq.privateAllowList': ['10001'],
 	'qq.callNames': ['小鱼'],
+	'qq.fileExportDir': 'my-exports',
+	'qq.sendFileMaxMb': 10,
 	'qq.interject.keywords': ['摸鱼'],
 	'qq.interject.watchUins': ['123456'],
 	'masterQqUin': '10001',

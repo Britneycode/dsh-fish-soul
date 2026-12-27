@@ -139,6 +139,15 @@ const CHAT_040_YAML = `- id: persona
         config: { allow: [] }
 `;
 	assert.equal(isRestrictedNativePresetDocument(promptListExampleYaml), false, '提示词中的 YAML 列表示例不作为插件条目');
+	const promptIdFirstExampleYaml = `- id: persona
+  name: other
+  config:
+    prefix: |-
+      - id: root
+        name: '@deepseek-ai/dsh-tool-registry-native'
+        config: { allow: [] }
+`;
+	assert.equal(isRestrictedNativePresetDocument(promptIdFirstExampleYaml), false, '提示词块标量中的 id-first YAML 不是插件条目');
 
 	const deeperAllowYaml = `- id: root
   name: '@deepseek-ai/dsh-tool-registry-native'
@@ -266,6 +275,16 @@ function makeGateway({ presets, agents, defaultModel, agentTools = null, visible
 	const gw3 = makeGateway({ presets: allThree });
 	assert.equal(await gw3.chatPresetId(), 'standard');
 	assert.ok(gw3.logs.some((l) => l.startsWith('info:') && l.includes('dsh-tool-registry-native') && l.includes('standard')));
+
+	const userEditedChat = makePresetService({
+		defaultId: 'chat',
+		rows: [{ id: 'chat', order: 1 }, { id: 'standard', order: 2 }],
+		docs: { chat: `- id: tool-registry-native
+  name: '@deepseek-ai/dsh-tool-registry-native'
+  config: { allow: [] }
+`, standard: realDoc('standard') }
+	});
+	assert.equal(await makeGateway({ presets: userEditedChat }).chatPresetId(), 'chat', '用户编辑的 chat 工具限制不自动替换');
 
 	const customRestricted = makePresetService({
 		defaultId: 'custom-safe-tools',

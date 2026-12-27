@@ -148,6 +148,15 @@ const CHAT_040_YAML = `- id: persona
         config: { allow: [] }
 `;
 	assert.equal(isRestrictedNativePresetDocument(promptIdFirstExampleYaml), false, '提示词块标量中的 id-first YAML 不是插件条目');
+	const explicitIndentPromptYaml = `- id: persona
+  name: other
+  config:
+    prefix: |2-
+      - id: root
+        name: '@deepseek-ai/dsh-tool-registry-native'
+        config: { allow: [web_search, web_fetch] }
+`;
+	assert.equal(isRestrictedNativePresetDocument(explicitIndentPromptYaml), false, '显式缩进指示符的块标量示例不是插件条目');
 
 	const deeperAllowYaml = `- id: root
   name: '@deepseek-ai/dsh-tool-registry-native'

@@ -184,7 +184,7 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: 13px; line-heigh
 | `Row` | `Row({ key?, title, desc?, tip?, hint?, meta?, stack? }, ...kids)` | 标题在左、控件在右。`desc`/`tip` 进 `?`/信息图标悬停/聚焦气泡；关键费用、安全、格式约束放 `hint` 常驻内联显示；实时状态数字放 `meta` |
 | `Button` | `Button({ variant?, onClick, disabled?, className?, ...props }, ...kids)` | `variant`: 省略（outline）/ `"primary"` / `"ghost"` / `"danger"`。危险实底加 `className: "fs-btn-danger-fill"`。严禁覆写宿主 primary 底色 |
 | `IconButton` | `IconButton(icon, label, onClick, extra?)` | 24×24 图标按钮，必须传可访问 `label`（同时作 `aria-label` 和 `title`） |
-| `Tag` | `Tag(text, tone?, extra?, ...kids)` | `tone`: `"neutral"` / `"ok"`（宿主）/ `"success"` / `"info"` / `"warn"` / `"warning"` / `"danger"` / `"outline"`。纯展示胶囊不要伪装成按钮 |
+| `Tag` | `Tag(text, tone?, extra?, ...kids)` | `tone`: 宿主与回退均支持 `"success"` / `"info"` / `"warning"` / `"danger"` / `"outline"`；`"ok"` 与 `"warn"` 仅宿主 `primitives.Tag` 有对应色阶，旧宿主回退时按默认中性样式渲染。纯展示胶囊不要伪装成按钮 |
 | `Muted` | `Muted(text, extra?)` | `.fs-unit` 弱化短文字或单位 |
 | `Input` | `Input({ value, onChange, onSubmit?, onEscape?, placeholder?, className?, ...rest })` | `onSubmit` 监听回车且跳过输入法组合态（`isComposing`） |
 | `Num` | `Num({ value, min?, max?, onChange, disabled?, ...props })` | 等高 `32px` 数字框，带上下微调按钮；长度 `>= 4` 字符时自动加宽并左对齐 |
@@ -216,9 +216,9 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: 13px; line-heigh
 - `undoable(notify, { label, undoLabel?, duration?, apply, undo, commit, onError? })`：先改 UI，5 秒内底部 Toast 可撤销，到期执行一次 `commit`；用于可逆删除，免去多余确认弹窗。
 - `useFlipList(keySig)`：给带 `[data-flip-key]` 的列表项提供 `240ms` WAAPI `transform` 重排动画。
 - `startVisibleInterval(fn, ms, opts?)`：页面切到后台（`document.hidden`）自动暂停轮询，切回后恢复。
-- `notify(text, { tone?, duration?, action?, onCommit? })`：底部居中最多堆叠 3 条液态玻璃 Toast；`tone` 为 `"success"` / `"warn"` / `"error"` / `"info"`，错误带 `role="alert"`。
 - `split(value, re?)`：按逗号或空白切分白名单字符串为数组。
 - `cx(...names)`：拼接非空类名。
+- `notify(text, { tone?, duration?, action?, onCommit? })`：**不在 `ui` 对象内**，而是由 `FishSoulSection` 作为独立 prop 传给需要的子页（`ChunkTab` 不会自动注入；`PlatformPluginPane` 不接收它）。底部居中最多堆叠 3 条液态玻璃 Toast；`tone` 为 `"success"` / `"warn"` / `"error"` / `"info"`，错误带 `role="alert"`。
 
 ## 6. 现有通道页结构对照
 
@@ -302,6 +302,11 @@ export function createExampleAdapter(store) {
 			store.write(next);
 			return { ok: true };
 		},
+		async send(envelope) {
+			if (!this.status().connected) return { ok: false, error: '示例平台未连接' };
+			// 调用平台 API 发送 envelope.text / 媒体；失败返回 { ok: false, error }
+			return { ok: true };
+		},
 		async runAction(action, payload) {
 			if (action === 'reconnect') return { ok: true, message: '已触发重连' };
 			if (action === 'set_master' && payload?.id) return { ok: true, message: '已设为主人' };
@@ -314,8 +319,11 @@ export function createExampleAdapter(store) {
 			const id = store.read().masterId;
 			return id ? `ext:example-platform:private:${id}` : '';
 		},
-		isMasterChannel(ch) { return ch === this.masterChannelId(); },
-		proactiveAllowed() { return store.read().enabled === true; }
+		isMasterChannel(channelId) { return channelId === this.masterChannelId(); },
+		proactiveAllowed(channelId) {
+			const cfg = store.read();
+			return cfg.allowProactive === true && this.isMasterChannel(channelId);
+		}
 	};
 }
 
@@ -327,7 +335,14 @@ export function registerExampleAdapter(adapter) {
 	const pending = (globalThis[PENDING_SYM] ??= []);
 	const entry = { adapter, dispose: null, onRegistered: (d) => { entry.dispose = d; } };
 	pending.push(entry);
-	return () => { entry.dispose?.(); };
+	return () => {
+		const idx = pending.indexOf(entry);
+		if (idx >= 0) {
+			pending.splice(idx, 1);
+			return;
+		}
+		entry.dispose?.();
+	};
 }
 ```
 
@@ -354,11 +369,13 @@ window.__ModuleLoader__.load({
 			const { h, Group, Row, Button, Switch, State, Input, Skeleton, Notice, useConfirm } = ui;
 			const [confirm, confirmNode] = useConfirm();
 			const [busy, setBusy] = react.useState(false);
+			const cfg = data?.example ?? {};
+			const [endpoint, setEndpoint] = react.useState(() => cfg.endpoint ?? "");
+			react.useEffect(() => { setEndpoint(cfg.endpoint ?? ""); }, [cfg.endpoint]);
 
 			if (!data) return Skeleton({ variant: "group", rows: 4 });
 			if (data.ok === false) return Notice({ title: "加载失败", desc: data.error, onRetry: refresh });
 
-			const cfg = data.example ?? {};
 			const patch = async (body) => {
 				setBusy(true);
 				try {
@@ -372,8 +389,14 @@ window.__ModuleLoader__.load({
 			const reset = async () => {
 				const ok = await confirm({ title: "确认重置连接", description: "将清除当前本地会话缓存。", confirmLabel: "重置", danger: true });
 				if (!ok) return;
-				await api("POST", "/example/reset", {});
-				refresh?.();
+				setBusy(true);
+				try {
+					const r = await api("POST", "/example/reset", {});
+					if (!r?.ok) notify(r?.error ?? "重置失败", { tone: "error" });
+					else { notify("已重置", { tone: "success" }); refresh?.(); }
+				} finally {
+					setBusy(false);
+				}
 			};
 
 			return h("div", { className: "fs-pane" },
@@ -382,7 +405,7 @@ window.__ModuleLoader__.load({
 						cfg.connected ? State("done", "已连接") : State("idle", "未连接"),
 						h(Switch, { label: "示例平台 接入", checked: cfg.enabled === true, disabled: busy, onChange: (v) => patch({ enabled: v === true }) })),
 					Row({ title: "服务地址", desc: "保留默认即可，仅自建转发时修改" },
-						Input({ value: cfg.endpoint ?? "", placeholder: "https://example.invalid", onBlur: (e) => patch({ endpoint: e.target.value.trim() }) })),
+						Input({ value: endpoint, placeholder: "https://example.invalid", onChange: (e) => setEndpoint(e.target.value), onBlur: () => patch({ endpoint: endpoint.trim() }) })),
 					Row({ title: "操作" },
 						Button({ variant: "danger", disabled: busy, onClick: reset }, "重置会话"))),
 				confirmNode);

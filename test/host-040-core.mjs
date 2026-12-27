@@ -26,13 +26,20 @@ const { protectAgentPersona, PERSONA_PREFIX_SECTION } = await import('../lib/per
 const {
 	restrictedNativeAllowLists,
 	isRestrictedNativePresetDocument,
-	isRestrictedNativeToolScope
+	isRestrictedNativeToolScope,
+	installHost040Compat
 } = await import('../lib/gateway/host-compat.js');
 
 const SCOPE_SYMBOL = Symbol('dsh.scope');
 const ok = (s) => console.log(`  ✓ ${s}`);
 const db = openDatabase();
 const realDoc = (name) => readFileSync(new URL(`./fixtures/preset-${name}.yml`, import.meta.url), 'utf8');
+
+{
+	const proto = { notePtcScope() {} };
+	installHost040Compat(proto);
+	assert.equal(typeof proto.chatPresetId, 'function', '0.4.0 兼容安装器会接入新版 chat 预设选择');
+}
 
 const CHAT_040_YAML = `- id: persona
   name: '@deepseek-ai/dsh-persona'

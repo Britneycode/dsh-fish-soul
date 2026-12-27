@@ -202,3 +202,83 @@ test('驱动没提供 backToList 时不炸（兼容老桩）', async () => {
 		assert.equal(r.ok, true, '没有 backToList 也必须照常发出去');
 	} finally { ch.stop?.(); db.close(); }
 });
+
+// ── ⑧ #518-C1：StackLayoutStackTitleBarbackBtn 新版返回按钮（真实页面脚本）──
+function makeBackDom({ backBtnRect = null, closeBtnRect = null, inChat = true } = {}) {
+	const makeNode = (className, rect) => ({
+		className,
+		getBoundingClientRect: () => rect,
+	});
+	const dialog = {
+		querySelectorAll(sel) {
+			if (sel.includes('StackLayoutStackTitleBarbackBtn')) {
+				return backBtnRect ? [makeNode('StackLayoutStackTitleBarbackBtn', backBtnRect)] : [];
+			}
+			if (sel.includes('closeImPage')) {
+				return closeBtnRect ? [makeNode('closeImPage', closeBtnRect)] : [];
+			}
+			return [];
+		},
+	};
+	const input = inChat ? [makeNode('input', { width: 200, height: 40 })] : [];
+	return {
+		querySelector(sel) {
+			if (sel === '[data-e2e="im-dialog"]') return dialog;
+			if (sel === 'textarea') return inChat ? { getBoundingClientRect: () => ({ width: 200, height: 40 }) } : null;
+			return null;
+		},
+		querySelectorAll(sel) {
+			if (sel === '[contenteditable="true"]') return input;
+			return [];
+		},
+	};
+}
+
+function realDomBackBrowser(opts) {
+	const clicks = [];
+	let exited = false;
+	return {
+		sessionId: 'sess',
+		clicks,
+		async eval(expr) {
+			const dom = makeBackDom({ ...opts, inChat: exited ? false : (opts.inChat ?? true) });
+			return new Function('document', `return (${expr})`)(dom);
+		},
+		async send(method, params) {
+			if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') {
+				clicks.push({ x: params.x, y: params.y });
+				exited = true;
+			}
+			return {};
+		},
+	};
+}
+
+test('新版 StackLayoutStackTitleBarbackBtn 能正常点中并退回列表（#518-C1）', async () => {
+	const b = realDomBackBrowser({
+		backBtnRect: { left: 1200, top: 60, width: 24, height: 24 },
+	});
+	const ok = await backToList(b);
+	assert.equal(ok, true);
+	assert.deepEqual(b.clicks, [{ x: 1212, y: 72 }]);
+});
+
+test('新版 backBtn 与 closeImPage 同时存在时优先点 backBtn（#518-C1/#402(4)）', async () => {
+	const b = realDomBackBrowser({
+		backBtnRect: { left: 1200, top: 60, width: 24, height: 24 },
+		closeBtnRect: { left: 1350, top: 60, width: 24, height: 24 },
+	});
+	const ok = await backToList(b);
+	assert.equal(ok, true);
+	assert.deepEqual(b.clicks, [{ x: 1212, y: 72 }], '应优先点 backBtn，避免 closeImPage 关掉整个面板');
+});
+
+test('backBtn 不可见（0×0）时回退到 closeImPage（#518-C1）', async () => {
+	const b = realDomBackBrowser({
+		backBtnRect: { left: 1200, top: 60, width: 0, height: 0 },
+		closeBtnRect: { left: 1350, top: 60, width: 24, height: 24 },
+	});
+	const ok = await backToList(b);
+	assert.equal(ok, true);
+	assert.deepEqual(b.clicks, [{ x: 1362, y: 72 }]);
+});

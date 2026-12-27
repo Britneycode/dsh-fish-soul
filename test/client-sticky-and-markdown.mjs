@@ -104,6 +104,12 @@ const css = readFileSync(new URL('../lib/panel.css', import.meta.url), 'utf8');
 	oldHost.flushEffects();
 	assert.equal(oldHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);
 
+	// require.async 同步抛错
+	const throwingHost = makeChunkTabRuntime(() => { throw Error('chunk unavailable'); });
+	assert.equal(throwingHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);
+	assert.doesNotThrow(() => throwingHost.flushEffects());
+	assert.equal(throwingHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);
+
 	// require.async 拒绝
 	const failingHost = makeChunkTabRuntime(() => Promise.reject(new Error('network error')));
 	assert.equal(failingHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);

@@ -395,4 +395,40 @@ const newGateway = (presets, cfg = {}) => {
 	ok('接线：真实人格段注册链走通，人格卡与规则段都保住');
 }
 
+// C7 接线：宿主 0.4.0-rc.1 的 chat 预设带 dsh-tool-registry-native allow: [web_search, web_fetch]
+//   ⇒ 会滤掉记忆工具，必须自动改用 standard（0.3 的 chat 预设无此行，保持原行为）
+{
+	const CHAT_040_DOC = `- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    prefix: 该助手为DeepSeek，由深度求索公司创造。
+    complete: true
+    includeRuntimeContext: false
+- id: tool-registry-native
+  name: '@deepseek-ai/dsh-tool-registry-native'
+  config:
+    allow: [web_search, web_fetch]
+`;
+	const mounted = [];
+	const presets = fakePresets({
+		defaultId: 'chat',
+		rows: [{ id: 'chat', name: 'Chat', order: 1 }, { id: 'standard', name: 'Standard', order: 2 }],
+		docs: { chat: CHAT_040_DOC, standard: realDoc('standard') },
+		onMount: (id) => mounted.push(id)
+	});
+	const gw = newGateway(presets);
+	assert.equal(await gw.isPtcPreset(presets, 'chat'), false, '0.4.0-rc.1 chat 不是 PTC');
+	assert.equal(await gw.chatPresetId(), 'standard', '0.4.0-rc.1 chat 限制了原生工具白名单，必须切到 standard');
+	await gw.setupAgent({ tools: { restrict: () => {} } }, 'private:10001');
+	assert.deepEqual(mounted, ['standard']);
+	// 旧版 0.3 chat 预设不含 dsh-tool-registry-native：继续允许使用 chat
+	const presets03 = fakePresets({
+		defaultId: 'chat',
+		rows: [{ id: 'chat', name: 'Chat', order: 1 }, { id: 'standard', name: 'Standard', order: 2 }],
+		docs: { chat: realDoc('chat'), standard: realDoc('standard') }
+	});
+	assert.equal(await newGateway(presets03).chatPresetId(), 'chat', '旧版 0.3 chat 预设仍兼容');
+	ok('接线：宿主 0.4.0-rc.1 受限原生白名单 chat 预设自动避开，旧版 0.3 chat 仍兼容');
+}
+
 console.log('preset-host-compat ok');

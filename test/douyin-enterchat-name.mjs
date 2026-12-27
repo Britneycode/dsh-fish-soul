@@ -312,3 +312,161 @@ test('pickChatRow：精确优先、规范化兜底、空归一化与撞名都失
   assert.equal(pickChatRow([{ name: '张三' }], '刚刚').err, 'not found', '空归一化不回退');
   assert.equal(pickChatRow(rows, '').row.name, '张三', '调用方原本传空名才取第一项');
 });
+
+// ── #518-C2/C3：stale hasInput 校验 + 视口内 CDP 点击 + 视口外合成点击回退 ──
+function makeHeaderDom(rows, { headerName = '', left = 0 } = {}) {
+  const dom = makeDom(rows);
+  const all = [];
+  const record = (e) => dom.log.push({ phase: dom.phase, ...e });
+  const items = rows.map((r, i) => {
+    const rect = { top: i * 70, left, width: 324, height: 67 };
+    return makeEl(r.className ?? 'conversationConversationItemwrapper', `${r.title}\n${r.time}\n${r.preview}`, rect, {
+      attrs: r.attrs || {}, record, label: r.title,
+      onClick: () => dom.clicked.push(r.title),
+      children: [
+        makeEl('conversationConversationItemtitle', r.title, { top: i * 70, left, width: 200, height: 20 }, { record, label: r.title + '/title' }),
+        makeEl('ConversationItemTagNextToTitlewrapper', r.time, { top: i * 70, left: left + 200, width: 60, height: 20 }, { record, label: r.title + '/time' }),
+        makeEl('ConversationItemDescwrapper', r.preview, { top: i * 70 + 30, left, width: 300, height: 20 }, { record, label: r.title + '/desc' }),
+      ],
+    });
+  });
+  for (const it of items) all.push(it, ...it.children);
+  const headerEl = headerName ? makeEl('StackLayoutStackChatHeaderuser', headerName, { top: 0, left: 0, width: 200, height: 30 }, { record, label: 'header' }) : null;
+  if (headerEl) all.push(headerEl);
+  dom.headerEl = headerEl;
+  dom.document = {
+    querySelector(sel) { return all.find((el) => matches(el, sel)) || null; },
+    querySelectorAll(sel) { return all.filter((el) => matches(el, sel)); },
+  };
+  return dom;
+}
+
+function makeRichBrowser(dom, { windowObj = {}, send = null, hasInputResults = null, onRetry = null } = {}) {
+  const counts = { firstScan: 0, retryScan: 0, cdpClicks: 0, backCalls: 0 };
+  const cdpCoords = [];
+  const b = {
+    sessionId: 'sess',
+    events: [],
+    counts,
+    cdpCoords,
+    goto: async () => {},
+    eval: async (script) => {
+      const s = String(script);
+      if (s.includes('location.href')) return 'https://www.douyin.com/jingxuan';
+      if (s.includes('StackLayoutStackTitleBarbackBtn')) {
+        counts.backCalls += 1;
+        return { already: true };
+      }
+      const runPage = (phase) => {
+        dom.phase = phase;
+        const fn = new Function('document', 'window', 'PointerEvent', 'MouseEvent', `return (${s})`);
+        return fn(dom.document, windowObj, FakePointerEvent, FakeMouseEvent);
+      };
+      if (s.includes('const want = ')) {
+        counts.firstScan += 1;
+        return runPage('first');
+      }
+      if (s.includes('picked.row.el')) {
+        counts.retryScan += 1;
+        const res = runPage('retry');
+        onRetry?.();
+        return res;
+      }
+      if (s.includes('StackLayoutStackChatHeaderuser')) {
+        return runPage('header');
+      }
+      if (s.includes('return Boolean((ta')) {
+        if (Array.isArray(hasInputResults) && hasInputResults.length) return hasInputResults.shift();
+        return true;
+      }
+      return { inChat: false, panelOpen: true, convCount: 1, hasMsgBtn: true, name: '' };
+    },
+  };
+  if (send) {
+    b.send = async (method, params) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') {
+        counts.cdpClicks += 1;
+        cdpCoords.push({ x: params.x, y: params.y });
+      }
+      return send(method, params);
+    };
+  }
+  return b;
+}
+
+test('stale hasInput：标题栏仍是别的会话时不得直接返回 true，必须重试；仍不符则返回 false（#518-C3）', async () => {
+  const dom = makeHeaderDom([{ title: '张三', time: '刚刚', preview: '你好' }], { headerName: '别人' });
+  const b = makeRichBrowser(dom);
+  const ok = await enterChat(b, '张三', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, false, '有输入框但标题栏是别人时必须返回 false');
+  assert.equal(b.counts.backCalls, 1, '切换命名会话前应调用 backToList');
+  assert.equal(b.counts.firstScan, 1);
+  assert.equal(b.counts.retryScan, 1, '第一遍标题不符必须走重试');
+});
+
+test('stale hasInput：第一遍停在别人，重试后标题栏切到目标会话则返回 true（#518-C3）', async () => {
+  const dom = makeHeaderDom([{ title: '张三', time: '刚刚', preview: '你好' }], { headerName: '别人' });
+  const b = makeRichBrowser(dom, {
+    onRetry: () => { dom.headerEl.innerText = '张三'; },
+  });
+  const ok = await enterChat(b, '张三', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, true);
+  assert.equal(b.counts.retryScan, 1);
+});
+
+test('视口内且有 send() 时优先走 CDP 鼠标点击，不在第一遍发合成点击（#518-C2）', async () => {
+  const dom = makeHeaderDom([{ title: '张三', time: '刚刚', preview: '你好' }], { headerName: '张三', left: 100 });
+  const b = makeRichBrowser(dom, {
+    windowObj: { innerWidth: 1280, innerHeight: 720 },
+    send: async () => ({}),
+  });
+  const ok = await enterChat(b, '张三', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, true);
+  assert.equal(b.counts.cdpClicks, 1, '视口内必须发一次 CDP 点击');
+  assert.deepEqual(b.cdpCoords, [{ x: 262, y: 34 }]);
+  assert.equal(dom.log.filter((e) => e.phase === 'first').length, 0, 'CDP 接管时第一遍不再发合成点击');
+});
+
+test('视口外（窄窗口滑出）时即使有 send() 也回退到合成点击（#518-C2）', async () => {
+  const dom = makeHeaderDom([{ title: '张三', time: '刚刚', preview: '你好' }], { headerName: '张三', left: 1400 });
+  const b = makeRichBrowser(dom, {
+    windowObj: { innerWidth: 1280, innerHeight: 720 },
+    send: async () => ({}),
+  });
+  const ok = await enterChat(b, '张三', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, true);
+  assert.equal(b.counts.cdpClicks, 0, '视口外不得发 CDP 鼠标点击');
+  assert.ok(dom.log.filter((e) => e.phase === 'first').length > 1, '必须回退到合成多层点击');
+});
+
+test('CDP 点击未打开目标会话时，重试回退到合成点击并成功打开（#518-C2）', async () => {
+  const dom = makeHeaderDom([{ title: '张三', time: '刚刚', preview: '你好' }], { headerName: '别人', left: 100 });
+  const b = makeRichBrowser(dom, {
+    windowObj: { innerWidth: 1280, innerHeight: 720 },
+    send: async () => ({}),
+    onRetry: () => { dom.headerEl.innerText = '张三'; },
+  });
+  const ok = await enterChat(b, '张三', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, true);
+  assert.equal(b.counts.cdpClicks, 1, '第一遍先试 CDP 点击');
+  assert.ok(dom.log.filter((e) => e.phase === 'retry').length > 1, 'CDP 未打开时重试必须回退到合成点击');
+});
+
+test('uname 为空时沿用 hasInput 语义，不受标题栏校验阻塞（#518-C3）', async () => {
+  const dom = makeHeaderDom([{ title: '张三', time: '刚刚', preview: '你好' }], { headerName: '别人' });
+  const b = makeRichBrowser(dom);
+  const ok = await enterChat(b, '', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, true);
+  assert.equal(b.counts.backCalls, 0, '空名不强制退回列表');
+});
+
+test('重试选择器保留 [data-e2e="conversation-item"]（只有 data-e2e 属性无 wrapper class 也能命中）', async () => {
+  const dom = makeHeaderDom([
+    { title: '张三', time: '刚刚', preview: '你好', className: 'plain-row', attrs: { 'data-e2e': 'conversation-item' } },
+  ], { headerName: '张三' });
+  const b = makeRichBrowser(dom, { hasInputResults: [false, true] });
+  const ok = await enterChat(b, '张三', { deadlineMs: Date.now() + 60_000 });
+  assert.equal(ok, true);
+  assert.equal(b.counts.retryScan, 1);
+  assert.deepEqual(dom.clicked, ['张三', '张三']);
+});

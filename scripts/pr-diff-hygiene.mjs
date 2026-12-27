@@ -52,6 +52,9 @@ export const SCHEMA_UI_ALLOWLIST = new Map([
 	// 设置页（习惯 → 聊天用哪个模型）按 `channelId + selection` 逐行 POST /chat-models/config，
 	// 没有可直接编辑这个数组的入口 —— 它是后端落盘形状，不是表单字段。
 	['fishSoul.chatModels.overrides', '设置页按单个聊天（channelId + selection）逐行写；overrides 只是后端存储数组，没有可编辑入口'],
+	// QQ 出站文件（#507）：默认值（工作区 exports/ + 50MB）即安全可用，设置页主壳受只降不升行数预算约束，面板入口留到独立 UI PR。
+	['fishSoul.qq.fileExportDir', '默认值（工作区 exports/）安全可用，面板入口留到独立 UI PR（client.js 行数预算锁死只降不升）'],
+	['fishSoul.qq.sendFileMaxMb', '默认单文件上限 50MB 安全可用，面板入口留到独立 UI PR（client.js 行数预算锁死只降不升）'],
 ]);
 
 /**

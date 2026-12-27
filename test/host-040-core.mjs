@@ -89,6 +89,27 @@ const CHAT_040_YAML = `- id: persona
 `;
 	assert.equal(isRestrictedNativePresetDocument(flowCfgYaml), true, '少了 forget / chat_search 仍判定受限');
 
+	const personaMentionYaml = `- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    prefix: |-
+      dsh-tool-registry-native
+      allow: [web_search]
+`;
+	assert.equal(isRestrictedNativePresetDocument(personaMentionYaml), false, '人格正文提及工具名不构成工具根配置');
+
+	const disabledParentYaml = `- id: group
+  name: cordis:group
+  group: true
+  disabled: true
+  config:
+    - id: root
+      name: '@deepseek-ai/dsh-tool-registry-native'
+      config:
+        allow: []
+`;
+	assert.equal(isRestrictedNativePresetDocument(disabledParentYaml), false, '禁用父分组中的工具根不生效');
+
 	// 空 allow: [] 会屏蔽所有工具
 	const emptyAllowYaml = `- id: root
   name: '@deepseek-ai/dsh-tool-registry-native'
@@ -196,6 +217,16 @@ function makeGateway({ presets, agents, defaultModel, agentTools = null, visible
 	const gw3 = makeGateway({ presets: allThree });
 	assert.equal(await gw3.chatPresetId(), 'standard');
 	assert.ok(gw3.logs.some((l) => l.startsWith('info:') && l.includes('dsh-tool-registry-native') && l.includes('standard')));
+
+	const customRestricted = makePresetService({
+		defaultId: 'custom-safe-tools',
+		rows: [{ id: 'custom-safe-tools', order: 1 }, { id: 'standard', order: 2 }],
+		docs: { 'custom-safe-tools': `- id: root
+  name: '@deepseek-ai/dsh-tool-registry-native'
+  config: { allow: [remember, recall] }
+`, standard: realDoc('standard') }
+	});
+	assert.equal(await makeGateway({ presets: customRestricted }).chatPresetId(), 'custom-safe-tools', '自定义工具白名单预设保留用户选择');
 
 	// 仿真 0.4.0-rc.1 dsh-tool-registry-native 运行时被强行挂载
 	const agentTools = new AgentVisibleTools();

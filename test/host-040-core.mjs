@@ -110,15 +110,18 @@ const CHAT_040_YAML = `- id: persona
 `;
 	assert.equal(isRestrictedNativePresetDocument(disabledParentYaml), false, '禁用父分组中的工具根不生效');
 	assert.equal(isRestrictedNativePresetDocument(disabledParentYaml.replace('- id: group', '- disabled: true\n  id: group').replace('  disabled: true\n', '')), false, '父分组的 disabled 可位于首字段');
-
-	const nameFirstYaml = `- name: '@deepseek-ai/dsh-tool-registry-native'
-  id: root
-  config: { allow: [] }
+	const disabledFlowParentYaml = `- { id: group, name: cordis:group, group: true, disabled: true }
+  config:
+    - id: root
+      name: '@deepseek-ai/dsh-tool-registry-native'
+      config: { allow: [] }
 `;
-	assert.equal(isRestrictedNativePresetDocument(nameFirstYaml), true, '工具根 name 可以是列表项首字段');
+	assert.equal(isRestrictedNativePresetDocument(disabledFlowParentYaml), false, '流式禁用父分组中的工具根不影响选择');
+
 	const flowEntryYaml = `- { id: root, name: '@deepseek-ai/dsh-tool-registry-native', config: { allow: [] } }
 `;
-	assert.equal(isRestrictedNativePresetDocument(flowEntryYaml), true, '流式完整插件条目识别白名单');
+	assert.equal(isRestrictedNativePresetDocument(flowEntryYaml), false, '不根据未解析的流式完整条目切换用户预设');
+	assert.equal(isRestrictedNativePresetDocument(flowEntryYaml.replace(' }', ' } # note')), false, '带尾注释的流式条目同样不参与判定');
 
 	const promptExampleYaml = `- id: persona
   name: other
@@ -128,6 +131,14 @@ const CHAT_040_YAML = `- id: persona
       config: { allow: [] }
 `;
 	assert.equal(isRestrictedNativePresetDocument(promptExampleYaml), false, '提示词中的 YAML 示例不作为插件条目');
+	const promptListExampleYaml = `- id: persona
+  name: other
+  config:
+    prefix: |-
+      - name: '@deepseek-ai/dsh-tool-registry-native'
+        config: { allow: [] }
+`;
+	assert.equal(isRestrictedNativePresetDocument(promptListExampleYaml), false, '提示词中的 YAML 列表示例不作为插件条目');
 
 	const deeperAllowYaml = `- id: root
   name: '@deepseek-ai/dsh-tool-registry-native'

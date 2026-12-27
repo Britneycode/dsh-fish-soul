@@ -109,6 +109,44 @@ const CHAT_040_YAML = `- id: persona
         allow: []
 `;
 	assert.equal(isRestrictedNativePresetDocument(disabledParentYaml), false, '禁用父分组中的工具根不生效');
+	assert.equal(isRestrictedNativePresetDocument(disabledParentYaml.replace('- id: group', '- disabled: true\n  id: group').replace('  disabled: true\n', '')), false, '父分组的 disabled 可位于首字段');
+
+	const nameFirstYaml = `- name: '@deepseek-ai/dsh-tool-registry-native'
+  id: root
+  config: { allow: [] }
+`;
+	assert.equal(isRestrictedNativePresetDocument(nameFirstYaml), true, '工具根 name 可以是列表项首字段');
+	const flowEntryYaml = `- { id: root, name: '@deepseek-ai/dsh-tool-registry-native', config: { allow: [] } }
+`;
+	assert.equal(isRestrictedNativePresetDocument(flowEntryYaml), true, '流式完整插件条目识别白名单');
+
+	const promptExampleYaml = `- id: persona
+  name: other
+  config:
+    prefix: |-
+      name: '@deepseek-ai/dsh-tool-registry-native'
+      config: { allow: [] }
+`;
+	assert.equal(isRestrictedNativePresetDocument(promptExampleYaml), false, '提示词中的 YAML 示例不作为插件条目');
+
+	const deeperAllowYaml = `- id: root
+  name: '@deepseek-ai/dsh-tool-registry-native'
+  # config may contain comments before its options
+  config:
+      allow: []
+`;
+	assert.equal(isRestrictedNativePresetDocument(deeperAllowYaml), true, '允许额外缩进和配置注释');
+
+	const allMemoryToolsYaml = `- id: root
+  name: '@deepseek-ai/dsh-tool-registry-native'
+  config:
+    allow:
+    - remember
+    - recall
+    - forget
+    - chat_search
+`;
+	assert.equal(isRestrictedNativePresetDocument(allMemoryToolsYaml), false, '完整放行记忆工具的块列表不受限');
 
 	// 空 allow: [] 会屏蔽所有工具
 	const emptyAllowYaml = `- id: root

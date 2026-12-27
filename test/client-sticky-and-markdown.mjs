@@ -1,11 +1,13 @@
 // 回归测试：
 // 1. 顶部两级导航滚动吸顶与 DSH 标题栏安全区（--dsh-frame-top-clearance）保留
-// 2. 版本更新说明安全 Markdown 渲染（DOM 结构、无 innerHTML、http(s) 链接安全属性与危险协议拦截）
+// 2. 版本更新说明按需加载 client.markdown.js 分块，旧宿主无 require.async / 加载失败时安全回退纯文本
+// 3. 安全 Markdown 渲染：DOM 结构、无 innerHTML、http(s) 链接安全属性与 4 项已知缺陷回归
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const clientSrc = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+const mdSrc = readFileSync(new URL('../lib/client.markdown.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../lib/panel.css', import.meta.url), 'utf8');
 
 // ── ① 吸顶导航与滚动容器 CSS / 结构回归 ──
@@ -53,23 +55,86 @@ const css = readFileSync(new URL('../lib/panel.css', import.meta.url), 'utf8');
 	console.log('✓ 吸顶导航布局、标题栏安全区与 Markdown 样式回归通过');
 }
 
-// ── ② 源码安全检查：禁止 innerHTML / dangerouslySetInnerHTML ──
+// ── ② 源码安全检查：禁止 innerHTML / dangerouslySetInnerHTML，校验分块接线 ──
 {
-	assert.doesNotMatch(clientSrc, /dangerouslySetInnerHTML/, 'lib/client.js 禁止使用 dangerouslySetInnerHTML');
-	assert.doesNotMatch(clientSrc, /\.innerHTML\s*=/, 'lib/client.js 禁止写入 innerHTML');
-	assert.match(clientSrc, /data\.notes \? h\(ReleaseNotes, \{ notes: data\.notes \}\)/, 'UpdateBar 必须使用 ReleaseNotes 渲染发布说明');
-	assert.doesNotMatch(clientSrc, /data\.notes \? h\("pre", \{ className: "fs-report" \}, data\.notes\)/, 'UpdateBar 不能再把 data.notes 原样塞进 <pre>');
+	for (const [label, src] of [['lib/client.js', clientSrc], ['lib/client.markdown.js', mdSrc]]) {
+		assert.doesNotMatch(src, /dangerouslySetInnerHTML/, `${label} 禁止使用 dangerouslySetInnerHTML`);
+		assert.doesNotMatch(src, /\.innerHTML\s*=/, `${label} 禁止写入 innerHTML`);
+	}
+	assert.match(
+		clientSrc,
+		/data\.notes \? h\(ChunkTab, \{ file: "client\.markdown\.js", pick: \(m\) => m\.ReleaseNotesPane, notes: data\.notes, fallback: h\("pre", \{ className: "fs-report" \}, data\.notes\) \}\)/,
+		'UpdateBar 必须通过 ChunkTab 按需加载 client.markdown.js 并提供纯文本回退'
+	);
 }
 
-// ── ③ 加载真实 lib/client.js 测试 ReleaseNotes / safeMdUrl 输出树 ──
-let factory;
+// ── ③ 旧宿主无 require.async / 分块加载失败时 ChunkTab 回退到纯文本；加载成功后渲染 Markdown ──
+{
+	function makeChunkTabRuntime(requireAsync) {
+		const states = [];
+		const effects = [];
+		let si = 0;
+		const react = {
+			createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+			Component: class {},
+			useState(init) {
+				const idx = si++;
+				if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+				return [states[idx], (v) => { states[idx] = typeof v === 'function' ? v(states[idx]) : v; }];
+			},
+			useCallback(fn) { return fn; },
+			useEffect(fn) { effects.push(fn); },
+		};
+		const req = (name) => { assert.equal(name, 'react'); return react; };
+		if (requireAsync !== undefined) req.async = requireAsync;
+		const instrumented = clientSrc.replace('exports.apply = apply;', 'exports.__chunkTest = { ChunkTab }; exports.apply = apply;');
+		let factory;
+		vm.runInNewContext(instrumented, { window: { __ModuleLoader__: { load: ({ factory: f }) => { factory = f; } } }, URL, console });
+		const { ChunkTab } = factory(req).__chunkTest;
+		const render = (props) => { si = 0; effects.length = 0; return ChunkTab(props); };
+		const flushEffects = () => { while (effects.length > 0) effects.shift()(); };
+		return { react, render, flushEffects };
+	}
+
+	const fallbackNode = { type: 'pre', props: { className: 'fs-report' }, children: ['plain notes'] };
+
+	// 旧宿主无 require.async
+	const oldHost = makeChunkTabRuntime(undefined);
+	assert.equal(oldHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);
+	oldHost.flushEffects();
+	assert.equal(oldHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);
+
+	// require.async 拒绝
+	const failingHost = makeChunkTabRuntime(() => Promise.reject(new Error('network error')));
+	assert.equal(failingHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);
+	failingHost.flushEffects();
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(failingHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: 'plain notes', fallback: fallbackNode }), fallbackNode);
+
+	// require.async 成功
+	const mdStub = { ReleaseNotesPane: function StubPane() {} };
+	const okHost = makeChunkTabRuntime(() => Promise.resolve(mdStub));
+	assert.equal(okHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: '# Hi', fallback: fallbackNode }), fallbackNode);
+	okHost.flushEffects();
+	await Promise.resolve();
+	const loaded = okHost.render({ file: 'client.markdown.js', pick: (m) => m.ReleaseNotesPane, notes: '# Hi', fallback: fallbackNode });
+	assert.equal(loaded.type, mdStub.ReleaseNotesPane);
+	assert.equal(loaded.props.notes, '# Hi');
+	console.log('✓ ChunkTab 按需加载与旧宿主无 require.async / 加载失败纯文本回退通过');
+}
+
+// ── ④ 加载真实 lib/client.markdown.js 测试 ReleaseNotes / safeMdUrl 输出树 ──
 const react = {
 	createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
 	Component: class {},
 };
-vm.runInNewContext(clientSrc, { window: { __ModuleLoader__: { load: ({ factory: f }) => { factory = f; } } }, URL, console });
-const mod = factory((name) => { assert.equal(name, 'react'); return react; });
-const { safeMdUrl, ReleaseNotes } = mod.__test;
+let mdSpec;
+vm.runInNewContext(mdSrc, { window: { __ModuleLoader__: { load: (spec) => { mdSpec = spec; } } }, URL, console });
+assert.equal(mdSpec.chunk, 'client.markdown.js');
+const mdMod = mdSpec.factory((name) => { assert.equal(name, 'react'); return react; });
+const { safeMdUrl, ReleaseNotes, ReleaseNotesPane } = mdMod;
+assert.equal(typeof ReleaseNotesPane, 'function');
 
 function flatten(node, out = []) {
 	if (node === null || node === undefined || typeof node === 'boolean') return out;
@@ -133,7 +198,7 @@ const sample = [
 	'```',
 ].join('\n');
 
-const tree = ReleaseNotes({ notes: sample });
+const tree = ReleaseNotesPane({ notes: sample });
 assert.equal(tree.type, 'div');
 assert.equal(tree.props.className, 'fs-report fs-md');
 
@@ -164,6 +229,7 @@ const ols = byType(tree, 'ol');
 assert.equal(uls.length, 1);
 assert.equal(byType(uls[0], 'li').length, 2);
 assert.equal(ols.length, 1);
+assert.equal(ols[0].props.start, undefined, '从 1 开始的有序列表不应显式设置 start');
 assert.equal(byType(ols[0], 'li').length, 2);
 assert.equal(byType(tree, 'blockquote').length, 1);
 assert.equal(byType(tree, 'hr').length, 1);
@@ -190,4 +256,66 @@ assert.equal(byType(tree, 'img').length, 0);
 assert(textOf(tree).includes('<script>alert(1)</script>'), '原始 script 标签应以纯文本保留');
 assert(textOf(tree).includes('[click](javascript:alert(1))'), 'javascript: 链接应退化为纯文本');
 
-console.log('✓ ReleaseNotes 安全 Markdown 渲染：块级/行内结构、链接安全属性与 XSS 防护通过');
+// ── ⑤ 四项审查复现缺陷回归 ──
+// 缺陷 1：[Doc](https://example.com/a_(b)) 不得截断 href 或多出 ')'
+{
+	const t = ReleaseNotes({ notes: 'See [Doc](https://example.com/a_(b)) and [Wiki](https://en.wikipedia.org/wiki/Foo_(bar_(baz))) and (https://example.com/x_(y)).' });
+	const as = byType(t, 'a');
+	assert.equal(as.length, 3);
+	assert.equal(textOf(as[0]), 'Doc');
+	assert.equal(as[0].props.href, 'https://example.com/a_(b)');
+	assert.equal(textOf(as[1]), 'Wiki');
+	assert.equal(as[1].props.href, 'https://en.wikipedia.org/wiki/Foo_(bar_(baz))');
+	assert.equal(textOf(as[2]), 'https://example.com/x_(y)');
+	assert.equal(as[2].props.href, 'https://example.com/x_(y)');
+	assert.equal(textOf(t), 'See Doc and Wiki and (https://example.com/x_(y)).', '不应残留多余的右括号');
+}
+
+// 缺陷 2：[https://example.com](https://example.org) 不得生成嵌套 <a>
+{
+	const t = ReleaseNotes({ notes: '[https://example.com](https://example.org) and [**https://a.example**](https://b.example) and [https://c.example/a*b*c](https://d.example)' });
+	const as = byType(t, 'a');
+	assert.equal(as.length, 3, `不应生成嵌套 <a>，实际 ${as.length}`);
+	for (const a of as) {
+		assert.equal(byType(a.children, 'a').length, 0, '<a> 子树内禁止再出现 <a>');
+	}
+	assert.equal(as[0].props.href, 'https://example.org/');
+	assert.equal(textOf(as[0]), 'https://example.com');
+	assert.equal(as[1].props.href, 'https://b.example/');
+	assert.equal(byType(as[1], 'strong').map(textOf)[0], 'https://a.example');
+	assert.equal(as[2].props.href, 'https://d.example/');
+	assert.equal(textOf(as[2]), 'https://c.example/a*b*c');
+	assert.equal(byType(as[2], 'em').length, 0, '链接标签内裸 URL 不应被拆成斜体');
+}
+
+// 缺陷 3：段落后缩进两空格的 ~~~js 围栏必须作为块边界，代码内 **x** 不得解析为粗体
+{
+	const t = ReleaseNotes({ notes: 'intro paragraph\n  ~~~js\nconst s = "**x**";\n  ~~~\nafter paragraph\n  ```js\nconst y = "**y**";\n  ```' });
+	const ps = byType(t, 'p');
+	const pres2 = byType(t, 'pre');
+	assert.equal(ps.length, 2);
+	assert.equal(textOf(ps[0]), 'intro paragraph');
+	assert.equal(textOf(ps[1]), 'after paragraph');
+	assert.equal(pres2.length, 2);
+	assert.equal(textOf(pres2[0]), 'const s = "**x**";');
+	assert.equal(textOf(pres2[1]), 'const y = "**y**";');
+	assert.equal(byType(t, 'strong').length, 0, '围栏代码内的 **x** / **y** 不得解析为 <strong>');
+
+	// 反引号行内代码 ```code``` 不得被误判为未闭合围栏
+	const inlineFence = ReleaseNotes({ notes: 'before\n```inline``` and **real**' });
+	assert.equal(byType(inlineFence, 'pre').length, 0);
+	assert.deepEqual(byType(inlineFence, 'strong').map(textOf), ['real']);
+}
+
+// 缺陷 4：3. restart / 4. run 的 <ol> 必须带 start=3
+{
+	const t = ReleaseNotes({ notes: '3. restart\n4. run\n\n0. zero\n1. one' });
+	const lists = byType(t, 'ol');
+	assert.equal(lists.length, 2);
+	assert.equal(lists[0].props.start, 3, '3. restart 起始的 <ol> 必须有 start=3');
+	assert.deepEqual(byType(lists[0], 'li').map(textOf), ['restart', 'run']);
+	assert.equal(lists[1].props.start, 0, '0. zero 起始的 <ol> 必须有 start=0');
+	assert.deepEqual(byType(lists[1], 'li').map(textOf), ['zero', 'one']);
+}
+
+console.log('✓ ReleaseNotes 安全 Markdown 渲染：块级/行内结构、链接安全属性、XSS 防护与 4 项回归全部通过');

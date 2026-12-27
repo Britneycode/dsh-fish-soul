@@ -109,6 +109,8 @@ QQ 附件、入站图片和语音里的 URL 都是不可信输入：只下载解
 
 修改代码或审查 PR 前，请阅读 [工程经验与 PR 准入](docs/engineering-lessons.md)。
 
+为其他平台插件编写一致的前端界面时，请阅读 [平台插件前端 UI 设计与接入指南](docs/ui-design-guide.md)（英文视觉令牌摘要见 [DESIGN.md](DESIGN.md)）。
+
 ## 目录
 
 ```

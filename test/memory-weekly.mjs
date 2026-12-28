@@ -17,6 +17,7 @@ try {
  const add=(content,extra={})=>insertMemory(db,null,{ownerId:'user:a',channel:'private',channelId:'private:a',kind:'episode',content,...extra},start-1000);
  const a=add('私密源一',{private:true}), b=add('私密源二',{private:true}), c=add('公开源',{private:false});
  add('本周记录',{private:true}); db.prepare('UPDATE memory SET created_at=? WHERE id=(SELECT max(id) FROM memory)').run(start+1);
+ add('临时约定不进入长期周记',{private:true,kind:'fact',expiresAt:now+1000});
  let calls=0, prompts=[], config={};
  const worker={enqueueRealtime(){}};
  const svc=new WeeklyCompressor({db,clock,worker,getConfig:()=>config,callLlm:async p=>{calls++;prompts.push(p);return '本周发生了一些事情';}});

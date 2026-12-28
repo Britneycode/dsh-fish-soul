@@ -106,5 +106,28 @@ const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
 	assert.match(lifeSrc, /transcriptLines:\s*transcriptLines === ''/, 'dream.log 里要记下带了几行原文');
 }
 
+// ── ⑥ 已到期但尚未归档的记忆不得进入 Dream recent/core 输入集 ──
+{
+	const now = Date.now();
+	const life = new LifeEngine({
+		db, clock: { now: () => now }, getConfig: () => ({ memory: {} }),
+		callLlm: async () => '{}', deliver: async () => true, log: () => {}, persona: () => ({}),
+		transcripts: null,
+	});
+	const ins = db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, importance, created_at, updated_at, status, evidence, expires_at)
+		VALUES ('feiyu', 'user:dream_exp', 'qq-private', 'private:20001', ?, ?, ?, ?, ?, 'active', 'test', ?)`);
+	ins.run('event', '已到期近期记忆', 2, now - 1000, now - 1000, now);
+	ins.run('fact', '已到期核心记忆', 4, now - 5000, now - 5000, now - 1);
+	ins.run('fact', '未到期有效记忆', 3, now - 2000, now - 2000, now + 60_000);
+	ins.run('fact', '无期限有效记忆', 4, now - 6000, now - 6000, null);
+	let dreamPrompt = '';
+	life.callLlm = async (p) => { dreamPrompt = p; return '{}'; };
+	await life.runDream('user:dream_exp');
+	assert.doesNotMatch(dreamPrompt, /已到期近期记忆/, 'Dream recent 输入不得包含已到期未归档记忆');
+	assert.doesNotMatch(dreamPrompt, /已到期核心记忆/, 'Dream core 输入不得包含已到期未归档记忆');
+	assert.match(dreamPrompt, /未到期有效记忆/, 'Dream 输入应保留未到期记忆');
+	assert.match(dreamPrompt, /无期限有效记忆/, 'Dream 输入应保留无期限核心记忆');
+}
+
 db.close();
-console.log('✓ Dream 原文接线：真接上了、延迟取值成立、手动入口走同一条路');
+console.log('✓ Dream 原文接线：真接上了、延迟取值成立、手动入口走同一条路、已到期记忆被排除');

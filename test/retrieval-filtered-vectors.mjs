@@ -24,5 +24,9 @@ try {
   const common={clock:{now:()=>100},config:{topK:10},characterId:'feiyu',ownerId:'user:x',query:'苹果',vec:result,excludePrivate,explain};
   assert.deepEqual(recallSync({db,...common}),recallSync({db:proxy,...common}));
  }
+ const expiring = old[0].id;
+ db.prepare('UPDATE memory SET expires_at = 100 WHERE id = ?').run(expiring);
+ assert.ok((await vectorRanks({...args,now:99})).ranks.has(expiring));
+ assert.ok(!(await vectorRanks({...args,now:100})).ranks.has(expiring));
  console.log('✓ 向量候选过滤：排序、世代、私密与补偿等价');
 } finally { db.close(); rmSync(home,{recursive:true,force:true}); }

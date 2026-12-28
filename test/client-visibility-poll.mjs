@@ -397,6 +397,66 @@ const flushMicrotasks = async (rounds = 8) => {
 	assert.equal(h.doc.listenerCount(), 0, '1c-2: ActivityPane 卸载不应泄漏监听');
 	console.log('✓ Test 1c-2: ChunkTab → ui.startVisibleInterval 透传至 client.diag.js 与 client.soul.js');
 
+	// 1c-2b：MemoryItem 到期日期按 UTC+8 展示且重要度 >= 3 不显示「不会淡忘」；ActivityPane 整理记录展示 corrected 与 transcriptLines
+	{
+		const soulMod = h.loadChunk('client.soul.js', (src) => src.replace('return { InspectorPane, ActivityPane };', 'return { InspectorPane, ActivityPane, MemoryItem };'));
+		const textOfNode = (node) => {
+			if (node === null || node === undefined || typeof node === 'boolean') return '';
+			if (typeof node === 'string' || typeof node === 'number') return String(node);
+			if (Array.isArray(node)) return node.map(textOfNode).join('');
+			return textOfNode(node.children);
+		};
+		// 2026-01-02T17:00:00Z - 1ms = 2026-01-02T16:59:59.999Z (UTC 为 01-02，UTC+8 为 01-03)
+		const expiringAt = Date.UTC(2026, 0, 2, 17, 0, 0);
+		const expRunner = h.hookRunner(soulMod.MemoryItem, [], {
+			m: { id: 1, kind: 'fact', content: '这两天别催', importance: 3, expiresAt: expiringAt, source: '自动', vecGenerationId: 1 },
+			ui: controls.ui, api: chunkApi, notify: () => {}, refresh: () => {}, curGen: 1,
+		});
+		const expTree = expRunner.flush();
+		assert.ok(textOfNode(expTree).includes('到期 2026-01-03'), '到期日期必须按 UTC+8 格式化');
+		const expStar = findVNode(expTree, (n) => n.type === 'span' && n.props?.role === 'img' && String(n.props?.['aria-label'] ?? '').includes('重要度 3/5'));
+		assert.ok(expStar, '应渲染重要度星标');
+		assert.equal(expStar.props.title, '重要度 3/5', '有到期时间的 3 星记忆不得提示「不会淡忘」');
+		expRunner.unmount();
+
+		const permRunner = h.hookRunner(soulMod.MemoryItem, [], {
+			m: { id: 2, kind: 'fact', content: '永久偏好', importance: 3, expiresAt: null, source: '自动', vecGenerationId: 1 },
+			ui: controls.ui, api: chunkApi, notify: () => {}, refresh: () => {}, curGen: 1,
+		});
+		const permTree = permRunner.flush();
+		const permStar = findVNode(permTree, (n) => n.type === 'span' && n.props?.role === 'img' && String(n.props?.['aria-label'] ?? '').includes('重要度 3/5'));
+		assert.equal(permStar?.props?.title, '重要度 3/5 · 不会淡忘', '无到期时间的 3 星记忆保留「不会淡忘」提示');
+		permRunner.unmount();
+
+		const dreamNow = h.getNow();
+		const dreamApi = async (method, path) => {
+			if (path === '/activity') return {
+				ok: true, decisions: [], paused: [],
+				dreamLog: [
+					{ at: dreamNow, ownerId: 'user:master', name: '主人', profile: false, outdated: [], corrected: [{ id: 42, content: '住在成都', reason: '原文说已搬去杭州' }], merged: [], transcriptLines: 12 },
+					{ at: dreamNow - 1000, ownerId: 'user:a', name: '甲', profile: true, outdated: [], corrected: [], merged: [], transcriptLines: 0 },
+					{ at: dreamNow - 2000, ownerId: 'user:b', name: '乙', profile: true, outdated: [], corrected: [], merged: [] },
+				],
+			};
+			return { ok: true };
+		};
+		const dreamRunner = h.hookRunner(soulMod.ActivityPane, [], { section: 'activity', ui: controls.ui, api: dreamApi, notify: () => {}, relTime: () => '刚刚' });
+		dreamRunner.flush();
+		await flushMicrotasks();
+		const dreamTree = dreamRunner.flush();
+		const detailsNode = findVNode(dreamTree, (n) => n.type === 'details' && n.props?.className === 'fs-step');
+		assert.ok(detailsNode, '有 corrected 条目的整理记录应渲染为可展开 details');
+		const detailsText = textOfNode(detailsNode);
+		assert.ok(detailsText.includes('1 条记忆判为记错'), '整理记录摘要应显示记错数量');
+		assert.ok(detailsText.includes('核对了 12 行原文'), '整理记录摘要应显示核对原文行数');
+		assert.ok(detailsText.includes('#42「住在成都」记错：原文说已搬去杭州'), '整理记录详情应显示记错内容与原因');
+		const allDreamText = textOfNode(dreamTree);
+		assert.ok(allDreamText.includes('甲：更新了印象，未核对原文'), 'transcriptLines 为 0 时应显示未核对原文');
+		assert.ok(allDreamText.includes('乙：更新了印象') && !allDreamText.includes('乙：更新了印象，'), '历史记录无 transcriptLines 字段时不强行拼原文提示');
+		dreamRunner.unmount();
+		console.log('✓ Test 1c-2b: MemoryItem UTC+8 到期与星标提示、ActivityPane 整理记录记错详情与原文行数');
+	}
+
 	// 1c-3：client.douyin.js 的 CliQrView 可见性门控（暂停 setTimeout、恢复即轮询、隐藏挂载延后、卸载无泄漏）
 	const douyinMod = h.loadChunk('client.douyin.js', (src) => src.replace('return { DouyinPane };', 'return { DouyinPane, CliQrView };'));
 	let qrPolls = 0;

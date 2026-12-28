@@ -26,7 +26,7 @@ function makeHarness(personaOverride) {
 			kind TEXT, content TEXT, keywords TEXT,
 			importance INTEGER DEFAULT 1, emotion INTEGER DEFAULT 0,
 			source_session TEXT, created_at INTEGER, updated_at INTEGER,
-			status TEXT DEFAULT 'active', valid_to INTEGER,
+			status TEXT DEFAULT 'active', valid_to INTEGER, expires_at INTEGER,
 			evidence TEXT, visibility TEXT, about TEXT
 		);
 	`);

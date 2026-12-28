@@ -16,7 +16,12 @@ const { isGroupSessionChannel, SESSION_CHANNELS, CHANNEL_ID_RE, capMap, capSet }
 const { DouyinAdapter } = await import('../lib/douyin-adapter.js');
 const { setKv } = await import('../lib/db.js');
 const { resolveChatModel, chatModelsConfig } = await import('../lib/behavior.js');
-const { ChatDigester } = await import('../lib/soul-memory.js');
+const { ChatDigester, insertMemory, memoryExpirationAt, archiveExpiredMemories, nearDuplicateSync } = await import('../lib/soul-memory.js');
+const { importMemories } = await import('../lib/importer.js');
+const { registerExtraTools } = await import('../lib/index-tools.js');
+const { tokenizeForBm25 } = await import('../lib/segment.js');
+const { recallSync } = await import('../lib/retrieval.js');
+const { bulkMemory } = await import('../lib/memory-bulk.js');
 const { SnowLumaChannel } = await import('../lib/channels/snowluma.js');
 const { applyAttachments } = await import('../lib/attachments.js');
 const { handleExtPlatformsRoute } = await import('../lib/routes-ext-platforms.js');
@@ -157,14 +162,140 @@ const ok = (msg) => console.log('✓', msg);
 		related: async () => [],
 		callLlm: async (prompt) => {
 			capturedPrompt = prompt;
-			return JSON.stringify({ memories: [{ who: '路人乙', kind: 'fact', content: '喜欢乌龙茶', importance: 2, private: true }] });
+			return JSON.stringify({ memories: [
+				{ who: '路人乙', kind: 'fact', content: '喜欢乌龙茶', importance: 2, private: true },
+				{ who: '路人丙', kind: 'fact', content: '喜欢乌龙茶', importance: 2, private: true }
+			] });
 		}
 	});
-	await dig.run('ext:qqbot:group:G9', [{ who: '路人乙', ownerId: 'user:p_ext2', text: '我喜欢乌龙茶', self: false }]);
+	await dig.run('ext:qqbot:group:G9', [
+		{ who: '路人乙', ownerId: 'user:p_ext2', text: '我喜欢乌龙茶', self: false },
+		{ who: '路人丙', ownerId: 'user:p_ext3', text: '我喜欢乌龙茶', self: false }
+	]);
 	assert.ok(capturedPrompt.includes('群「测试群」'), `外置群整理应按群聊提示：${capturedPrompt.slice(0, 120)}`);
-	const memRow = db.prepare("SELECT channel, visibility FROM memory WHERE content = '喜欢乌龙茶' ORDER BY id DESC LIMIT 1").get();
-	assert.equal(memRow?.channel, 'ext-group', '外置群提取记忆不得标成 qq-private');
-	assert.equal(memRow?.visibility, 'normal', '外置群提取记忆不得标成 private');
+	const memRows = db.prepare("SELECT owner_id, channel, visibility FROM memory WHERE content = '喜欢乌龙茶' ORDER BY owner_id").all();
+	assert.deepEqual(memRows.map((row) => row.owner_id), ['user:p_ext2', 'user:p_ext3'], '内容相同也要分别保存到各自说话人的记忆');
+	assert.ok(memRows.every((row) => row.channel === 'ext-group'), '外置群提取记忆不得标成 qq-private');
+	assert.ok(memRows.every((row) => row.visibility === 'normal'), '外置群提取记忆不得标成 private');
+	const expiryBase = Date.UTC(2026, 0, 1);
+	const expiresAt = memoryExpirationAt('2026-01-02', expiryBase);
+	assert.equal(expiresAt, Date.UTC(2026, 0, 3) - 8 * 60 * 60_000, '到期日按 UTC+8 的日期边界换算');
+	assert.equal(memoryExpirationAt('2026-02-30', expiryBase), null, '非法日历日期不设置到期');
+	assert.equal(memoryExpirationAt('2025-12-31', expiryBase), null, '已经过去的到期日不设置到期');
+	const expiryDigester = new ChatDigester({
+		db,
+		clock: { now: () => expiryBase },
+		personaName: () => '鱼',
+		titleOf: () => '测试群',
+		related: async () => [],
+		callLlm: async () => JSON.stringify({ memories: [{ who: '路人丙', kind: 'fact', content: '这两天晚上十点前别催我', importance: 2, expiresAt: '2026-01-02' }] })
+	});
+	await expiryDigester.run('ext:qqbot:group:G11', [{ who: '路人丙', ownerId: 'user:p_ext3', text: '这两天晚上十点前别催我', self: false }]);
+	const expiryRow = db.prepare("SELECT id, expires_at FROM memory WHERE content = '这两天晚上十点前别催我'").get();
+	const expiryId = Number(expiryRow.id);
+	assert.equal(expiryRow.expires_at, expiresAt, '自动提取保存模型给出的明确到期日');
+	// 重复匹配：省略 expiresAt / 模糊的 null / 非法日期都不得清掉已有到期时间；仅明确新有效日期才更新
+	for (const payload of [
+		{ who: '路人丙', kind: 'fact', content: '这两天晚上十点前别催我', importance: 2 },
+		{ who: '路人丙', kind: 'fact', content: '这两天晚上十点前别催我', importance: 2, expiresAt: null },
+		{ who: '路人丙', kind: 'fact', content: '这两天晚上十点前别催我', importance: 2, expiresAt: '2026-02-30' }
+	]) {
+		const repeatDigester = new ChatDigester({
+			db,
+			clock: { now: () => expiryBase },
+			personaName: () => '鱼',
+			titleOf: () => '测试群',
+			related: async () => [],
+			callLlm: async () => JSON.stringify({ memories: [payload] })
+		});
+		await repeatDigester.run('ext:qqbot:group:G11', [{ who: '路人丙', ownerId: 'user:p_ext3', text: '这两天晚上十点前别催我', self: false }]);
+		assert.equal(db.prepare('SELECT expires_at FROM memory WHERE id = ?').get(expiryId).expires_at, expiresAt, '重复匹配不得静默清除已有到期日');
+	}
+	const extendedExpiry = memoryExpirationAt('2026-01-05', expiryBase);
+	const extendDigester = new ChatDigester({
+		db,
+		clock: { now: () => expiryBase },
+		personaName: () => '鱼',
+		titleOf: () => '测试群',
+		related: async () => [],
+		callLlm: async () => JSON.stringify({ memories: [{ who: '路人丙', kind: 'fact', content: '这两天晚上十点前别催我', importance: 2, expiresAt: '2026-01-05' }] })
+	});
+	await extendDigester.run('ext:qqbot:group:G11', [{ who: '路人丙', ownerId: 'user:p_ext3', text: '延长到五号', self: false }]);
+	assert.equal(db.prepare('SELECT expires_at FROM memory WHERE id = ?').get(expiryId).expires_at, extendedExpiry, '重复匹配给出新有效日期时更新到期日');
+	// 还原为原到期日以继续测试到期归档与恢复
+	db.prepare('UPDATE memory SET expires_at = ? WHERE id = ?').run(expiresAt, expiryId);
+	db.prepare("INSERT INTO vec (memory_id, model_id, dim, generation_id, blob) VALUES (?, 'test', 2, 1, ?)").run(expiryId, Buffer.alloc(8));
+	assert.equal(archiveExpiredMemories(db, expiresAt - 1).archived, 0, '到期前不归档');
+	const recallAtExpiry = (now) => recallSync({ db, clock: { now: () => now }, config: { topK: 5 }, characterId: 'feiyu', ownerId: 'user:p_ext3', query: '晚上十点前别催我', vec: null });
+	assert.equal(recallAtExpiry(expiresAt).some((m) => m.id === expiryId), false, '到期时间起不再召回');
+	assert.equal(archiveExpiredMemories(db, expiresAt).archived, 1, '到期条目被归档');
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(expiryId).status, 'archived');
+	assert.equal(db.prepare('SELECT count(*) AS n FROM vec WHERE memory_id = ?').get(expiryId).n, 0, '归档时清除旧向量');
+	assert.equal(bulkMemory({ db, clock: { now: () => expiresAt }, worker: { enqueueRealtime() {} }, ids: [expiryId], action: 'restore' }).ok, true, '到期记忆可从归档恢复');
+	assert.equal(db.prepare('SELECT expires_at FROM memory WHERE id = ?').get(expiryId).expires_at, null, '恢复后清除已到期时间');
+	assert.equal(recallAtExpiry(expiresAt).some((m) => m.id === expiryId), true, '恢复后记忆重新参与召回');
+
+	// 导入 expiry 规范化：YYYY-MM-DD 走 memoryExpirationAt（UTC+8 日期边界），非法日期不进位，秒/毫秒数字保持不变
+	const impNow = Date.UTC(2026, 0, 10);
+	const impCreated = Date.UTC(2026, 0, 1);
+	const queuedImports = [];
+	importMemories({
+		db,
+		clock: { now: () => impNow },
+		worker: { enqueueRealtime(id) { queuedImports.push(id); } },
+		items: [
+			{ ownerId: 'user:imp_exp', content: '导入日历到期', expiresAt: '2026-01-02' },
+			{ ownerId: 'user:imp_exp', content: '导入非法到期', createdAt: impCreated, expiresAt: '2026-02-30' },
+			{ ownerId: 'user:imp_exp', content: '导入秒级到期', createdAt: impCreated, expiresAt: 1767369600 },
+			{ ownerId: 'user:imp_exp', content: '导入毫秒到期', createdAt: impCreated, expiresAt: 1767456000000 }
+		]
+	});
+	assert.equal(db.prepare("SELECT status FROM memory WHERE content = '导入日历到期'").get().status, 'archived');
+	assert.equal(queuedImports.length, 1, '过期导入直接归档，只有无期限记录入向量队列');
+	const impExp = (content) => db.prepare('SELECT expires_at FROM memory WHERE owner_id = ? AND content = ?').get('user:imp_exp', content)?.expires_at;
+	assert.equal(impExp('导入日历到期'), memoryExpirationAt('2026-01-02', impCreated), '导入 YYYY-MM-DD 应按 UTC+8 日期边界换算，且历史到期不被清成永久');
+	assert.equal(impExp('导入非法到期'), null, '导入非法日历日期不得被 Date.parse 进位');
+	assert.equal(impExp('导入秒级到期'), 1767369600 * 1000, '导入秒级时间戳应转为毫秒');
+	assert.equal(impExp('导入毫秒到期'), 1767456000000, '导入毫秒时间戳应保持原值');
+
+	// index-tools: remember 去重 SQL 必须绑定参数而不是拼接 nowVirtual，且跳过已到期未归档条目
+	assert.doesNotMatch(readFileSync(new URL('../lib/index-tools.js', import.meta.url), 'utf8'), /expires_at\s*>\s*\$\{nowVirtual\}/, 'index-tools.js 不得拼接 nowVirtual 到 SQL');
+	const toolMap = new Map();
+	registerExtraTools(
+		{ effect: (fn) => fn(), tools: { register: (def) => { toolMap.set(def.name, def); return () => {}; } } },
+		{
+			defineTool: (d) => d, objectSchema: (s) => s, clock: { now: () => expiresAt }, db, life: {}, worker: { enqueueRealtime() {} },
+			embedder: null, embeddingCfg: () => ({}), retrievalCfg: () => ({}), memoryLabel: (m) => m.content,
+			nearDuplicateSync, tokenizeForBm25, parseRoleIso: () => null,
+			sessionForTool: () => ({ ownerId: 'user:tool_exp', channel: 'qq-private', channelId: 'private:1', displayName: '甲', query: '' }),
+			UNKNOWN_OWNER: 'unknown', recall: async () => [], reinforce() {}, gateway: null, douyinSocial: null,
+			getConfig: () => ({}), webConfig: () => ({}), ownSearchReady: () => false, runWebSearch: async () => [], formatSearch: () => '',
+			relaySenderId: () => '', parseRelayTarget: () => ({ ok: false }), log() {},
+			RELAY_TOOL: 'send_elsewhere', RELAY_FRIEND_TOOL: 'relay_to_friend', SAY_IN_GROUP_TOOL: '', QQ_FILE_TOOL: '',
+			DOUYIN_VIDEO_TOOL: 'make_douyin_video', DOUYIN_NOTE_TOOL: 'make_douyin_note', OWN_WEB_TOOL: 'fish_search'
+		}
+	);
+	const staleToolId = insertMemory(db, null, { ownerId: 'user:tool_exp', channel: 'qq-private', channelId: 'private:1', kind: 'fact', content: '临时提醒我拿快递', importance: 2, expiresAt: expiresAt }, expiresAt - 1);
+	const rememberRes = await toolMap.get('remember').execute({ content: '临时提醒我拿快递', kind: 'fact', importance: 2 }, { sessionId: 's1' });
+	assert.match(rememberRes, /已记住 #\d+/, '已到期未归档记忆不应阻止 remember 写入新记忆');
+	assert.notEqual(Number(/#(\d+)/.exec(rememberRes)?.[1]), staleToolId, '新记忆应使用新 id 而非复用已到期行');
+
+	const now = Date.now();
+	const oldId = insertMemory(db, null, { ownerId: 'user:p_ext2', channel: 'ext-group', channelId: 'ext:qqbot:group:G10', kind: 'fact', content: '旧的偏好记忆', importance: 2 }, now);
+	db.prepare("INSERT INTO vec (memory_id, model_id, dim, generation_id, blob) VALUES (?, 'test', 2, 1, ?)").run(oldId, Buffer.alloc(8));
+	db.exec("CREATE TRIGGER fail_memory_vec_delete BEFORE DELETE ON vec BEGIN SELECT RAISE(ABORT, 'test replacement rollback'); END");
+	const replacement = new ChatDigester({
+		db,
+		clock: { now: () => now + 1 },
+		personaName: () => '鱼',
+		titleOf: () => '测试群',
+		related: async () => [{ id: oldId, owner_id: 'user:p_ext2', content: '旧的偏好记忆', importance: 2, created_at: now }],
+		callLlm: async () => JSON.stringify({ memories: [{ who: '路人乙', kind: 'fact', content: '新的偏好记忆', importance: 2, replaces: oldId }] })
+	});
+	await assert.rejects(replacement.run('ext:qqbot:group:G10', [{ who: '路人乙', ownerId: 'user:p_ext2', text: '我改了偏好', self: false }]), /test replacement rollback/);
+	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(oldId)?.status, 'active', '替换失败时旧记忆仍保持有效');
+	assert.equal(db.prepare("SELECT count(*) AS n FROM memory WHERE content = '新的偏好记忆'").get().n, 0, '替换失败时新记忆回滚');
+	assert.equal(db.prepare('SELECT count(*) AS n FROM vec WHERE memory_id = ?').get(oldId).n, 1, '替换失败时旧记忆向量保留');
 
 	const gw = new ChatGateway({ db, clock: { now: () => Date.now() }, getConfig: () => ({ qq: { enabled: true } }), soul: { noteInteraction() {}, memorizeUnanswered() {} }, log() {} });
 	const all = gw.allSessions();

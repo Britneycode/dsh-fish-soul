@@ -84,4 +84,65 @@ assert.equal(isBreezeBlueTts('https://api.siliconflow.cn/v1', 'FunAudioLLM/CosyV
 	console.log('ok 535-4 老配置不漂移');
 }
 
+// ── 6. 负向断言：显式 ttsProvider=breezeblue 不得落 openaiSpeech() 路径 ──────
+{
+	let seenUrl = '';
+	const s = svc(
+		{ ttsBaseURL: 'https://tts.example.com/v1', ttsApiKey: 'brz_k', ttsVoice: 'voc_explicit', ttsModel: '', ttsProvider: 'breezeblue' },
+		async (url) => {
+			seenUrl = url;
+			return { ok: true, status: 200, arrayBuffer: async () => MP3, text: async () => '' };
+		}
+	);
+	await s.synthesize('负向校验');
+	assert.ok(seenUrl.includes('/text-to-speech/'), `显式 breezeblue 必须走 /text-to-speech/，实际 ${seenUrl}`);
+	assert.ok(!seenUrl.includes('/audio/speech'), `显式 breezeblue 不得落 /audio/speech，实际 ${seenUrl}`);
+	console.log('ok 535-5 显式 breezeblue 不落 openaiSpeech()');
+}
+
+// ── 7. 保存路由白名单：/voice/config 接受 breezeblue 并可通过 /voice/state 回读 ─
+{
+	const { tmpHome } = await import('./_tmp.mjs');
+	process.env.DSH_HOME = tmpHome('issue-535-');
+	const { handleV07Route } = await import('../lib/routes-v07.js');
+	const cfg = { voice: {} };
+	const voice = new VoiceService({
+		db,
+		getConfig: () => ({ ...voiceConfig(cfg.voice), enabled: true }),
+		fetchImpl: async () => { throw new Error('不该发请求'); },
+	});
+	const deps = {
+		db,
+		voice,
+		getConfig: () => cfg,
+		saveConfig: (patch) => {
+			if (patch?.voice) cfg.voice = { ...(cfg.voice ?? {}), ...patch.voice };
+			else Object.assign(cfg, patch);
+		},
+	};
+	const callRoute = async (method, path, body) => {
+		let sent = null;
+		await handleV07Route({
+			method,
+			path,
+			url: new URL(`http://localhost${path}`),
+			req: {},
+			res: {},
+			send: (status, obj) => { sent = { status, ...obj }; },
+			readBody: async () => JSON.stringify(body),
+			sameOrigin: () => true,
+			deps,
+		});
+		return sent;
+	};
+	const saved = await callRoute('POST', '/voice/config', { ttsProvider: 'breezeblue' });
+	assert.equal(saved?.ok, true, '保存接口应返回 ok: true');
+	assert.equal(cfg.voice?.ttsProvider, 'breezeblue', '保存白名单应接受 breezeblue 并写入配置');
+	assert.equal(saved?.ttsProvider, 'breezeblue', '保存响应应回传 breezeblue');
+	const state = await callRoute('GET', '/voice/state');
+	assert.equal(state?.ok, true, '回读接口应返回 ok: true');
+	assert.equal(state?.ttsProvider, 'breezeblue', '/voice/state 应回读出 breezeblue');
+	console.log('ok 535-6 保存路由白名单接受 breezeblue 并回读成功');
+}
+
 console.log('✓ #535 全部通过');

@@ -63,7 +63,7 @@ const callRoute = async (method, path, body) => {
 	await callRoute('POST', '/models/config', { models: { extract: { provider: 'p1', model: 'm1', maxTokens: 999999 } } });
 	assert.equal(cfg.models.extract.maxTokens, 32000, '超过上限要钳到 32000');
 	await callRoute('POST', '/models/config', { models: { extract: { provider: 'p1', model: 'm1', maxTokens: -5 } } });
-	assert.equal(cfg.models.extract.maxTokens, undefined, '负数当作没配（不写脏值）');
+	assert.equal(cfg.models.extract.maxTokens, null, '负数当作没配（有旧值时写 null 让 deepMerge 清除，不留脏值）');
 	await callRoute('POST', '/models/config', { models: { extract: { provider: 'p1', model: 'm1', maxTokens: 'abc' } } });
 	assert.equal(cfg.models.extract.maxTokens, undefined, '非数字当作没配');
 	await callRoute('POST', '/models/config', { models: { 不存在的功能: { provider: 'p1', model: 'm1', maxTokens: 5000 } } });

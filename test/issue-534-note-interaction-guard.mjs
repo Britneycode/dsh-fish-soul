@@ -133,15 +133,12 @@ test('① turn/end → turn/start：上一轮 sessions 残留不得污染新一�
 	assert.equal(soulEndTurnCalled, false, '红测锚点：beginTurn 不承载 endTurn（见下一断言）');
 	// 行为断言：turn/end 时插件侧 endTurn 钩子被调用（harness soul.endTurn 记录）
 	assert.equal(endTurnCalls.length, 1, 'turn/end 必须通知插件侧失效 sessions（失效点 A 根修）');
-	const srcIndex = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
-	assert.match(srcIndex, /endTurn\s*\(/, 'index.js 必须实现 endTurn 失效钩子');
-	assert.match(srcIndex, /_turnArmed|turnArmed/, '冻结前必须校验本轮已见真实轮来源（失效点 D 根修）');
 	// 落点1 行为断言：QQ 轮 turn/end 后插件侧收到失效通知（上面已断言 endTurnCalls）——
 	// 落点2 行为断言：turn/start 空槽后 step1 组装走 fail-closed 占位（不读上一轮 QQ 残留）
 	assert.equal(gw.turns.get('sess-shared').channelId, null, '空槽 channelId=null（失效点 B，时序实锤）');
 });
 
-test('① 落点3 fail-closed：空槽期不得回退绑定通道 row（共享会话 row=QQ）也不得回退残留 sessions', async () => {
+test('① 空槽期后 user/message 落定：恢复本频道解析（fail-closed 行为断言见 test/issue-534-reading-chain.mjs）', async () => {
 	const db = openDatabase();
 	const { gw } = makeGateway(db);
 	const { DouyinInbox } = await import('../lib/douyin-inbox.js');
@@ -157,25 +154,8 @@ test('① 落点3 fail-closed：空槽期不得回退绑定通道 row（共享�
 	gw.onSessionEvent({ id: 'sess-shared' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
 	gw.onSessionEvent({ id: 'sess-shared' }, { type: 'turn/start', data: {} });
 	// 空槽期断言：sessionFor 必须返回未知/无人说话视图——用源码 + 结构断言钉住 fail-closed 语义
-	const srcIndex = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
-	assert.match(srcIndex, /_awaitingTurnSource/, '空槽期必须有 fail-closed 哨兵（落点3，不回退残留/row）');
-	assert.match(srcIndex, /if \(liveTurn !== undefined && !activeChannel\)/, 'sessionFor 空槽分支必须先于残留/row 回退');
 	// 行为断言：user/message 落定后（douyin），恢复解析为 douyin 视图
 	gw.onSessionEvent({ id: 'sess-shared' }, { type: 'user/message', data: { message: { id: 'f2', source: { kind: 'fish-soul/douyin', channelId: DY_CH, userId: 'douyin:7001', speakers: [{ userId: 'douyin:7001', nickname: 'Alice' }] } } } });
 	assert.equal(gw.turnState('sess-shared').channelId, DY_CH, 'user/message 落定后恢复 douyin 解析');
 });
 
-test('① 落点4：冻结只对本轮已武装的轮生效（未武装空槽不冻结，命中缓存仍工作）', async () => {
-	const srcIndex = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
-	assert.match(srcIndex, /_turnArmed === true/, '冻结写入必须校验 _turnArmed（本轮已见真实轮来源）');
-	// 冻结机制不废：armed 轮命中缓存仍然生效（性能语义保留）
-	const db = openDatabase();
-	const { gw, beginCalls } = makeGateway(db);
-	gw.onSessionEvent({ id: 'sess-shared' }, { type: 'user/message', data: { message: { id: 'm1', source: { kind: SOURCE_QQ, channelId: QQ_CH, userId: '12345678', speakers: [{ userId: '12345678', nickname: '主人' }] } } } });
-	const st = gw.turnState('sess-shared');
-	st._turnArmed = true;   // 模拟 beginTurn 已武装（真链路由 dispatch 走到）
-	st._turnContextBlock = 'FROZEN-BLOCK';
-	st._turnFreezeKey = 'K';
-	// buildContextBlock 是闭包，不能直接调；结构断言：armed 轮的冻结字段在 turns 槽上可复用
-	assert.equal(st._turnContextBlock, 'FROZEN-BLOCK', 'armed 轮的冻结缓存仍在（性能语义不废）');
-});

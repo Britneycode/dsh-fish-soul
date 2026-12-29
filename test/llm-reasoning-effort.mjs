@@ -217,6 +217,9 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 	};
 	let hostSelection = { provider: 'glm', model: 'glm-5.3-flash' };
 	let rejectNextPost = false;
+	let failNextGet = null;
+	let deferNextPost = null;
+	const throwInfoFor = new Set();
 	const llmRouter = new LlmRouter({
 		db,
 		ctx: {
@@ -233,6 +236,7 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 					resolveModelInfo: async (p, m) => {
 						const k = `${p}/${m}`;
 						infoQueries.push(k);
+						if (throwInfoFor.has(k)) throw new Error('resolveModelInfo failed');
 						return infoByKey[k] ?? null;
 					},
 					async *stream() {
@@ -248,6 +252,17 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 	const routeCalls = [];
 	async function api(method, path, body) {
 		routeCalls.push({ method, path, body });
+		if (method === 'GET' && path === '/models/state' && failNextGet) {
+			const mode = failNextGet;
+			failNextGet = null;
+			if (mode === 'throw') throw new Error('network error');
+			return { status: 500, ok: false, error: 'HTTP 500' };
+		}
+		if (method === 'POST' && path === '/models/config' && deferNextPost) {
+			const wait = deferNextPost;
+			deferNextPost = null;
+			await wait;
+		}
 		if (method === 'POST' && path === '/models/config' && rejectNextPost) {
 			rejectNextPost = false;
 			return { status: 200, ok: false, error: '模拟保存失败' };
@@ -288,9 +303,74 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 	const bad = await api('POST', '/models/config', { models: { dream: { reasoningEffort: 'bogus' }, diary: featOf(st, 'diary').selection } });
 	assert.equal(bad.ok, false);
 	const okDefault = await api('POST', '/models/config', { models: { dream: { reasoningEffort: 'high' }, extract: { reasoningEffort: 'high' }, diary: featOf(st, 'diary').selection } });
-	assert.equal(readCfg().models.extract.provider, null, '切回默认并同时选档时按新模型校验');
 	assert.equal(okDefault.ok, true);
+	assert.equal(readCfg().models.extract.provider, null, '切回默认并同时选档时按新模型校验');
+	assert.equal(readCfg().models.extract.model, null, '切回默认时清除 model');
+	assert.equal(readCfg().models.extract.maxTokens, null, '切回默认时清除 maxTokens');
 	assert.deepEqual(readCfg().models.dream, { reasoningEffort: 'high' }, '跟随 DSH 默认时仅存档位、不锁模型');
+
+	// 清除 reasoningEffort：显式模型写 null 并回落到首档；跟随 DSH 默认写 null
+	const clearEffortExplicit = await api('POST', '/models/config', {
+		models: {
+			dream: null,
+			diary: { provider: 'glm', model: 'glm-5.3-flash' },
+		},
+	});
+	assert.equal(clearEffortExplicit.ok, true);
+	assert.equal(readCfg().models.dream, null, '跟随 DSH 默认清除档位写 null');
+	assert.equal(readCfg().models.diary.reasoningEffort, null, '显式模型切回自动写 reasoningEffort: null');
+	assert.equal(
+		await llmRouter.reasoningEffortFor(readCfg().models.diary, readCfg().models.diary.reasoningEffort),
+		'low',
+		'清除档位后回退到模型声明首档'
+	);
+
+	// 清除 maxTokens（保留 reasoningEffort）：deepMerge 置 null 且 /models/state 不回显 maxTokens
+	saveConfigFile({ models: { diary: { provider: 'glm', model: 'glm-5.3-flash', maxTokens: 7000, reasoningEffort: 'high' } } });
+	const clearMt = await api('POST', '/models/config', {
+		models: { diary: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' } },
+	});
+	assert.equal(clearMt.ok, true);
+	assert.equal(readCfg().models.diary.maxTokens, null, '显式模型清空 maxTokens 必须写 null');
+	assert.equal(readCfg().models.diary.reasoningEffort, 'high', '清空 maxTokens 不得丢掉 reasoningEffort');
+	const stAfterClearMt = await api('GET', '/models/state');
+	assert.equal('maxTokens' in featOf(stAfterClearMt, 'diary').selection, false, '/models/state 应省略已清除的 maxTokens');
+
+	// validateModelEfforts：切回默认时拒绝不支持的档位（含 hostDefault 有值与 hostDefault === null 回落到 from: 'first'）
+	hostSelection = { provider: 'openai', model: 'gpt-4o' };
+	const badDefaultHost = await api('POST', '/models/config', { models: { diary: { reasoningEffort: 'high' } } });
+	assert.equal(badDefaultHost.ok, false, 'hostDefault 不支持该档位时应拒绝');
+	hostSelection = null;
+	const badDefaultFirst = await api('POST', '/models/config', { models: { diary: { reasoningEffort: 'bogus' } } });
+	assert.equal(badDefaultFirst.ok, false, 'hostDefault 为 null 时应按 from: first 校验并拒绝非法档位');
+	const okDefaultFirst = await api('POST', '/models/config', { models: { diary: { reasoningEffort: 'max' } } });
+	assert.equal(okDefaultFirst.ok, true, 'hostDefault 为 null 且 first 模型支持 max 时允许保存');
+	// reasoningEffortsFor 返回 null（不可用）时允许保存
+	throwInfoFor.add('glm/glm-5.3-flash');
+	const allowWhenUnavailable = await api('POST', '/models/config', { models: { dream: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'any-effort' } } });
+	assert.equal(allowWhenUnavailable.ok, true, '档位声明不可用时不得阻塞保存');
+	// /models/state：模型缺失 / resolveModelInfo 返回 null / 抛错均返回 unavailable；手改 vision 仍 disabled
+	saveConfigFile({
+		models: {
+			dream: { provider: 'glm', model: 'glm-5.3-flash' },
+			extract: { provider: 'gone', model: 'missing-model' },
+			diary: { provider: 'p', model: 'vl' },
+			vision: { reasoningEffort: 'high' },
+		},
+	});
+	const origVlInfo = infoByKey['p/vl'];
+	delete infoByKey['p/vl'];
+	const stUnavail = await api('GET', '/models/state');
+	infoByKey['p/vl'] = origVlInfo;
+	throwInfoFor.delete('glm/glm-5.3-flash');
+	assert.equal(featOf(stUnavail, 'dream').reasoningStatus, 'unavailable', 'resolveModelInfo 抛错应返回 unavailable');
+	assert.equal(featOf(stUnavail, 'extract').reasoningStatus, 'unavailable', '配置的模型不存在应返回 unavailable');
+	assert.equal(featOf(stUnavail, 'diary').reasoningStatus, 'unavailable', 'resolveModelInfo 返回 null 应返回 unavailable');
+	assert.equal(featOf(stUnavail, 'vision').selection, null, '手改 vision 仅设档位时 selection 仍为 null');
+	assert.equal(featOf(stUnavail, 'vision').resolved, null, '手改 vision 仅设档位时 resolved 仍为 null');
+	assert.equal(featOf(stUnavail, 'vision').reasoningStatus, 'disabled', '手改 vision 仅设档位时 reasoningStatus 仍为 disabled');
+	hostSelection = { provider: 'glm', model: 'glm-5.3-flash' };
+	saveConfigFile({ models: { diary: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'stale-old' } } });
 
 	// 切换模型清除旧档并保留额度 / 拒绝 vision 未设模型存档位
 	await api('POST', '/models/config', {
@@ -354,9 +434,9 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 	};
 	let factory;
 	vm.runInNewContext(source, { window: { __ModuleLoader__: { load: (m) => { factory = m.factory; } } }, console });
-	const r = createReact();
+	let r = createReact();
 	const ui = createUi();
-	const ModelsPane = factory((name) => { assert.equal(name, 'react'); return r; }).ModelsPane;
+	let ModelsPane = factory((name) => { assert.equal(name, 'react'); return r; }).ModelsPane;
 	const notes = [];
 	const props = { api, notify: (m) => notes.push(m), ui, section: 'models' };
 	const expand = (node) => {
@@ -374,6 +454,11 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 			if (!r.dirty) return tree;
 		}
 		throw new Error('ModelsPane 渲染未稳定');
+	};
+	const reopen = async () => {
+		r = createReact();
+		ModelsPane = factory((name) => { assert.equal(name, 'react'); return r; }).ModelsPane;
+		return settle();
 	};
 	const find = (node, pred) => {
 		if (node === null || typeof node !== 'object') return null;
@@ -425,6 +510,60 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 	assert.equal(readCfg().models.vision.passImage, false);
 	assert.equal(readCfg().models.vision.reasoningEffort, 'medium');
 	assert.equal(readCfg().models.vision.maxTokens, 900);
+
+	// 刷新失败（fail-open { ok: false } 与 rejected Promise）：提示并从「查询档位…」切到「不可选」
+	for (const mode of ['error', 'throw']) {
+		failNextGet = mode;
+		notes.length = 0;
+		findModel(tree, '整理记忆 / 写印象').props.onChange({ target: { value: 'glm\u0001glm-5.3-flash' } });
+		tree = await settle();
+		assert.equal(notes.at(-1), '已保存，刷新模型信息失败，请重新打开模型页', `刷新失败 (${mode}) 应提示用户`);
+		const eff = findEffort(tree, '整理记忆 / 写印象');
+		assert.equal(eff.children[0].children[0], '不可选', `刷新失败 (${mode}) 不得卡在查询档位…`);
+		assert.equal(eff.props.disabled, true, `刷新失败 (${mode}) 应禁用档位选择`);
+		// 重新拉取一次干净状态，为下一轮重置
+		findModel(tree, '整理记忆 / 写印象').props.onChange({ target: { value: '' } });
+		tree = await settle();
+	}
+
+	// hostDefault 为 null 时切回默认：乐观渲染保留 f.resolved，不闪烁「没有可用的模型」
+	hostSelection = null;
+	saveConfigFile({ models: { diary: { provider: 'glm', model: 'glm-5.3-flash', maxTokens: 7000, reasoningEffort: 'high' } } });
+	tree = await reopen();
+	let releasePost;
+	deferNextPost = new Promise((res) => { releasePost = res; });
+	findModel(tree, '写日记').props.onChange({ target: { value: '' } });
+	r.begin();
+	const optimisticTree = expand(ModelsPane(props));
+	r.takeEffects();
+	assert.equal(findRow(optimisticTree, '写日记').props.meta, '现在用 glm-5.3-flash', 'hostDefault 为 null 切回默认时乐观保留原 resolved');
+	releasePost();
+	tree = await settle();
+
+	// saveMaxTokens 修改与清空（""）都保留 reasoningEffort，并经真实 cleanModels + deepMerge 持久化
+	const findMt = (t, label) => find(t, (n) => n.type === 'Num' && n.props?.['aria-label'] === `${label} 输出额度`);
+	saveConfigFile({ models: { diary: { provider: 'glm', model: 'glm-5.3-flash', maxTokens: 7000, reasoningEffort: 'high' } } });
+	tree = await reopen();
+	findMt(tree, '写日记').props.onBlur({ target: { value: '8000' } });
+	tree = await settle();
+	assert.equal(readCfg().models.diary.maxTokens, 8000);
+	assert.equal(readCfg().models.diary.reasoningEffort, 'high');
+	findMt(tree, '写日记').props.onBlur({ target: { value: '' } });
+	tree = await settle();
+	assert.equal(readCfg().models.diary.maxTokens, null, '清空输出额度必须落盘为 null');
+	assert.equal(readCfg().models.diary.reasoningEffort, 'high', '清空输出额度不得丢失 reasoningEffort');
+
+	// unsupported 模型带有旧 reasoningEffort：通过 UI 清除会下发 null 并清理干净
+	saveConfigFile({ models: { extract: { provider: 'openai', model: 'gpt-4o', maxTokens: 6000, reasoningEffort: 'stale-old' } } });
+	tree = await reopen();
+	const staleEff = findEffort(tree, '聊完记一下');
+	assert.equal(staleEff.props.disabled, false, 'unsupported 模型有失效档位时应允许清除');
+	assert.equal(staleEff.children[0].children[0], '不支持（清除）');
+	staleEff.props.onChange({ target: { value: '' } });
+	tree = await settle();
+	assert.equal(readCfg().models.extract.reasoningEffort, null, 'UI 清除失效档位必须写入 reasoningEffort: null');
+	assert.equal(findEffort(tree, '聊完记一下').props.disabled, true);
+	assert.equal(findEffort(tree, '聊完记一下').children[0].children[0], '不支持');
 
 	db.close();
 }

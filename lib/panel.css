@@ -886,7 +886,8 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) .fs-usage-group{
 .fs-row.stack .fs-inline-ctl>.fs-input:not(.num),.fs-row.stack .fs-inline-ctl>.fs-native-input-wrap{flex:1 1 180px;width:auto}
 .fs-inline-ctl .fs-affix.select,.fs-inline-ctl .fs-select-anchor,.fs-row.stack .fs-inline-ctl .fs-affix.select,.fs-row.stack .fs-inline-ctl .fs-select-anchor{flex:0 1 160px;width:160px}
 .fs-model-routes .fs-ctl>.fs-select-anchor,.fs-model-routes .fs-ctl>.fs-affix.select{flex:0 1 240px;width:240px;min-width:140px}
-.fs-model-effort-slot{display:inline-flex;flex:0 0 132px;width:132px;min-width:0}
+.fs-model-effort-slot{display:inline-flex;align-items:center;gap:6px;flex:0 0 164px;width:164px;min-width:0}
+.fs-model-effort-slot>.fs-unit{flex:none}
 .fs-model-effort-slot>.fs-select-anchor,.fs-model-effort-slot>.fs-affix.select{flex:1 1 auto;width:100%;min-width:0}
 .fs-model-mt-slot{display:inline-flex;flex:none;width:72px;justify-content:flex-end}
 .fs-filter-bar{padding:8px 0 2px}

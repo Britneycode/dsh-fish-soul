@@ -132,10 +132,10 @@ assert.deepEqual(
 		assert.equal(calls[0].reasoningEffort, 'high');
 	}
 	// 跟随 DSH 默认 + 仅存档位（不锁模型）
-	{
+	for (const host of [{ provider: 'glm', model: 'glm-5.3-flash' }, null]) {
 		const { router, calls } = mkFullRouter({
 			config: { models: { dream: { reasoningEffort: 'max' } } },
-			host: { provider: 'glm', model: 'glm-5.3-flash' },
+			host,
 			modelInfo: () => ({ reasoning: { efforts: ['low', 'high', 'max'] } }),
 		});
 		assert.equal(await router.call('hi', { feature: 'dream' }), 'ok');
@@ -287,7 +287,8 @@ console.log('✓ llm-reasoning-effort: 手动档位 / DSH默认 / 失效回退 /
 	// 非法新档位被拒；未改动的 stale-old 不阻塞保存其他功能
 	const bad = await api('POST', '/models/config', { models: { dream: { reasoningEffort: 'bogus' }, diary: featOf(st, 'diary').selection } });
 	assert.equal(bad.ok, false);
-	const okDefault = await api('POST', '/models/config', { models: { dream: { reasoningEffort: 'high' }, diary: featOf(st, 'diary').selection } });
+	const okDefault = await api('POST', '/models/config', { models: { dream: { reasoningEffort: 'high' }, extract: { reasoningEffort: 'high' }, diary: featOf(st, 'diary').selection } });
+	assert.equal(readCfg().models.extract.provider, null, '切回默认并同时选档时按新模型校验');
 	assert.equal(okDefault.ok, true);
 	assert.deepEqual(readCfg().models.dream, { reasoningEffort: 'high' }, '跟随 DSH 默认时仅存档位、不锁模型');
 

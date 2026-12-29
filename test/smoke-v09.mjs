@@ -67,11 +67,12 @@ export async function run(t) {
 		assert.equal(sc('第一行。\n第二行。', 0.9).text, '第一行。\n第二行。', '多行的段不拆');
 		assert.equal(sc('a。b。c\n\nd。e。f\n\ng。h\n\ni', 0.9).text.split('\n\n').length, 5, '整条最多 5 条');
 
+		// #540：forwardLines 返回 { lines, images }；这里只有无 url 的占位图段，images 为空
 		const fl = bh.forwardLines({ messages: [
 			{ sender: { nickname: '阿二' }, message: [{ type: 'text', data: { text: '今晚吃啥' } }] },
 			{ type: 'node', data: { nickname: '阿三', content: [{ type: 'image', data: {} }, { type: 'forward', data: { id: 'x' } }] } },
 			{ sender: { card: '小四' }, content: '火锅！' }
-		] }, { maxLines: 2 });
+		] }, { maxLines: 2 }).lines;
 		assert.deepEqual(fl, ['阿二：今晚吃啥', '阿三：【图片】【合并转发】', '……（后面还有 1 条）']);
 
 		const heat = new bh.GroupHeat();

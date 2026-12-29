@@ -885,6 +885,9 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) .fs-usage-group{
 .fs-bulk-row .fs-affix.select,.fs-bulk-row .fs-select-anchor{flex:0 1 180px;width:180px}
 .fs-row.stack .fs-inline-ctl>.fs-input:not(.num),.fs-row.stack .fs-inline-ctl>.fs-native-input-wrap{flex:1 1 180px;width:auto}
 .fs-inline-ctl .fs-affix.select,.fs-inline-ctl .fs-select-anchor,.fs-row.stack .fs-inline-ctl .fs-affix.select,.fs-row.stack .fs-inline-ctl .fs-select-anchor{flex:0 1 160px;width:160px}
+.fs-model-routes .fs-ctl>.fs-select-anchor,.fs-model-routes .fs-ctl>.fs-affix.select{flex:0 1 240px;width:240px;min-width:140px}
+.fs-model-effort-slot{display:inline-flex;flex:0 0 132px;width:132px;min-width:0}
+.fs-model-effort-slot>.fs-select-anchor,.fs-model-effort-slot>.fs-affix.select{flex:1 1 auto;width:100%;min-width:0}
 .fs-model-mt-slot{display:inline-flex;flex:none;width:72px;justify-content:flex-end}
 .fs-filter-bar{padding:8px 0 2px}
 .fs-sticker-tags{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;max-width:100%}
@@ -977,6 +980,8 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) .fs-usage-group{
   .fs-mem-actions,.fs-read-actions,.fs-persona-hero-actions{margin-left:auto}
   .fs-person-affinity{flex-wrap:wrap}
   .fs-slot:last-child:nth-child(odd){grid-column:1 / -1}
+  .fs-model-routes .fs-ctl>.fs-select-anchor,.fs-model-routes .fs-ctl>.fs-affix.select{flex:1 1 100%;width:100%;min-width:0}
+  .fs-model-effort-slot{flex:1 1 120px;width:auto;max-width:100%}
   .fs-model-mt-slot{width:auto}
   .fs-people-aside{width:100%;justify-content:flex-start}
   .fs-people-aside .fs-select-anchor,.fs-people-aside .fs-affix.select{flex:1 1 100%;width:100%}

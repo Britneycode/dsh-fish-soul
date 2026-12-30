@@ -218,4 +218,76 @@ function writeCookieFile(savedAt, body) {
 	console.log('✓ ⑨ TTL 刷新节流：未知保存时间也只抓一次');
 }
 
+// ── ⑩ 并发 refreshCookies 期间不能清空 jar（调用方仍可读到旧登录态）──
+{
+	writeCookieFile(Date.now());
+	const http = new DouyinHttp({ cdpPort: 0 });
+	assert.equal(http.isLoggedIn(), true);
+	let releaseCapture;
+	let captures = 0;
+	http.captureFromBrowser = async () => {
+		captures++;
+		await new Promise((r) => { releaseCapture = r; });
+		http.jar = new Map([['sessionid', 'ATOMIC_NEW']]);
+		http.loaded = true;
+		http.savedAt = Date.now();
+		return true;
+	};
+	const p1 = http.refreshCookies({ force: true });
+	const p2 = http.refreshCookies({ force: true });
+	assert.equal(http.isLoggedIn(), true, '⑩ 抓取 pending 期间不能清空现有 jar');
+	assert.equal(http.cookieHeader().includes('sessionid=OLD'), true, '⑩ 抓取 pending 期间仍能读到旧 cookie');
+	releaseCapture();
+	const [r1, r2] = await Promise.all([p1, p2]);
+	assert.deepEqual([r1, r2, captures], [true, true, 1], '⑩ 并发刷新必须共享同一次抓取');
+	assert.equal(http.cookieHeader(), 'sessionid=ATOMIC_NEW');
+	console.log('✓ ⑩ 并发 refreshCookies 不清空 jar 且共享 single-flight');
+}
+
+// ── ⑪ captureFromBrowser 抛错时保留旧 jar 并进入冷却期 ──
+{
+	writeCookieFile(Date.now());
+	const http = new DouyinHttp({ cdpPort: 0 });
+	const before = http.cookieHeader();
+	let captures = 0;
+	http.captureFromBrowser = async () => {
+		captures++;
+		throw new Error('CDP 连接炸了');
+	};
+	const r1 = await http.refreshCookies({ force: true });
+	assert.equal(r1, false, '⑪ 抛错必须返回 false');
+	assert.equal(http.isLoggedIn(), true, '⑪ 抛错后旧登录态必须保留');
+	assert.equal(http.cookieHeader(), before, '⑪ 抛错后旧 cookie 必须原样保留');
+	assert.match(http.lastError, /CDP 连接炸了/, '⑪ lastError 要记录抛错原因');
+	const r2 = await http.refreshCookies();
+	assert.equal(r2, false, '⑪ 冷却期内应直接返回 false');
+	assert.equal(captures, 1, '⑪ 冷却期内不能再探 CDP');
+	console.log('✓ ⑪ captureFromBrowser 抛错保留旧 jar 并触发冷却期');
+}
+
+// ── ⑫ 并发 ensureCookies + refreshCookies 共享同一次 CDP 抓取 ──
+{
+	const http = new DouyinHttp({ cdpPort: 0 });
+	http.jar = new Map();
+	http.loaded = false;
+	http.loadCookies = () => false;
+	let releaseCapture;
+	let captures = 0;
+	http.captureFromBrowser = async () => {
+		captures++;
+		await new Promise((r) => { releaseCapture = r; });
+		http.jar = new Map([['sessionid', 'SHARED']]);
+		http.loaded = true;
+		http.savedAt = Date.now();
+		return true;
+	};
+	const pEnsure = http.ensureCookies();
+	const pRefresh = http.refreshCookies({ force: true });
+	releaseCapture();
+	const [rEnsure, rRefresh] = await Promise.all([pEnsure, pRefresh]);
+	assert.deepEqual([rEnsure, rRefresh, captures], [true, true, 1], '⑫ ensureCookies 与 refreshCookies 必须共享 single-flight');
+	assert.equal(http.cookieHeader(), 'sessionid=SHARED');
+	console.log('✓ ⑫ ensureCookies 与 refreshCookies 共享 single-flight');
+}
+
 console.log('\ndouyin-cookie-refresh ok');

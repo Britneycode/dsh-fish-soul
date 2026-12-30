@@ -210,4 +210,28 @@ ok('启动预读：手填了不白读，自愈撞上同值也不改优先级');
 }
 ok('启动预读：服务没起也先把钥匙备好');
 
+// ⑯ 幂等 start()：连续调用两次不会打开第二条 WebSocket
+{
+	const Impl = fakeWs('open');
+	const ch = newChannel(Impl);
+	ch.start();
+	ch.start();
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(Impl.made.length, 1, '连续 start() 只能建一条 WebSocket');
+	ch.stop();
+}
+ok('start() 幂等：不泄露多余 WebSocket');
+
+// ⑰ groupNames 缓存有界（<= 500 条，FIFO 淘汰）
+{
+	const ch = newChannel(fakeWs('open'));
+	ch.call = async (_action, params) => ({ group_name: `群-${params.group_id}` });
+	for (let i = 1; i <= 550; i++) await ch.groupName(i);
+	assert.equal(ch.groupNames.size, 500, 'groupNames 必须限制在 500 条以内');
+	assert.equal(ch.groupNames.has('1'), false, '最早插入的项应被淘汰');
+	assert.equal(ch.groupNames.has('550'), true, '最新插入的项应保留');
+	ch.stop();
+}
+ok('groupNames 缓存有界：上限 500 条（FIFO）');
+
 console.log('qq-connect-error ok');

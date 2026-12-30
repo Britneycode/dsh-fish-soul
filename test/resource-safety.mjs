@@ -209,5 +209,120 @@ test('会话链用完会清掉（会话多时不泄漏 Map）', async () => {
   assert.equal(gw.sessionChains.size, 0, '跑完要清掉，否则 Map 随会话数无限长');
 });
 
+async function waitUntil(pred, ms = 2000) {
+  const started = Date.now();
+  while (!pred()) {
+    if (Date.now() - started > ms) throw new Error('waitUntil timeout');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+test('MemoryDigester.stop() mid-check() 会停掉同一轮后续通道', async () => {
+  const { ChatJournal, ChatDigester } = await import('../lib/soul-memory.js');
+  const journal = new ChatJournal();
+  const t0 = Date.now() - 20 * 60_000;
+  journal.add('ch-a', { who: '甲', ownerId: 'user:a', self: false, text: '今天去公园散步了很开心', at: t0 });
+  journal.add('ch-b', { who: '乙', ownerId: 'user:b', self: false, text: '晚上想吃火锅一起去吗', at: t0 });
+  const seen = [];
+  const dg = new ChatDigester({
+    db, clock: { now: () => Date.now() }, journal, worker: null,
+    callLlm: async () => '{}', related: async () => [], findOwnerByName: () => null,
+    getConfig: () => ({ enabled: true, idleMinutes: 10, maxLines: 40 }), log: () => {},
+  });
+  dg.digest = async (ch) => { seen.push(ch); dg.stop(); };
+  await dg.check();
+  assert.equal(seen.length, 1, `stop 之后不应继续整理后续通道（实际 ${seen.join(',')}）`);
+});
+
+test('DiaryWriter.stop() mid-callLlm() 阻止随后写库', async () => {
+  const { DiaryWriter } = await import('../lib/behavior.js');
+  let finish;
+  const dw = new DiaryWriter({
+    db, clock: { now: () => Date.parse('2026-11-24T23:30:00+08:00') }, worker: null,
+    callLlm: () => new Promise((resolve) => { finish = resolve; }),
+    getConfig: () => ({ behavior: { diary: { enabled: true, hour: 18 } } }),
+    personaName: () => '她', log: () => {},
+  });
+  const before = db.prepare("SELECT COUNT(*) n FROM memory WHERE kind = 'diary'").get().n;
+  const pending = dw.tick({ force: true });
+  await waitUntil(() => typeof finish === 'function');
+  dw.stop();
+  finish(JSON.stringify({ diary: '今天写了一篇不该落库的日记。', topics: [] }));
+  assert.equal(await pending, null);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM memory WHERE kind = 'diary'").get().n, before, 'stop 之后不能再插入日记');
+});
+
+test('VectorWorker.stop() mid-embedDetailed() 跳过写库事务；enqueueRealtime 上限 2000', async () => {
+  const { VectorWorker } = await import('../lib/retrieval.js');
+  const { insertMemory } = await import('../lib/soul-memory.js');
+  const id = insertMemory(db, null, { ownerId: 'user:vec', channel: 'private', channelId: 'private:vec', kind: 'fact', content: '向量停机测试' }, Date.now());
+  let finishEmbed;
+  const worker = new VectorWorker({
+    db, clock: { now: () => Date.now() },
+    embedder: {
+      getConfig: () => ({ enabled: true, model: 'm', writeTimeoutMs: 1000 }),
+      embedDetailed: () => new Promise((resolve) => { finishEmbed = resolve; }),
+    },
+    getEmbeddingConfig: () => ({ enabled: true, model: 'm', writeTimeoutMs: 1000 }),
+  });
+  worker.enqueueRealtime(id, '向量停机测试');
+  const pending = worker.tick();
+  await waitUntil(() => typeof finishEmbed === 'function');
+  worker.stop();
+  finishEmbed({ ok: true, vectors: [[1, 0]], latencyMs: 1 });
+  await pending;
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM vec WHERE memory_id = ?').get(id).n, 0, 'stop 之后不能写入 vec');
+  for (let i = 1; i <= 2005; i++) worker.enqueueRealtime(10_000 + i, `q${i}`);
+  assert.ok(worker.realtimeQueue.length <= 2000, `realtimeQueue 必须有界（实际 ${worker.realtimeQueue.length}）`);
+});
+
+test('LifeEngine.stop() mid-generateDayPlan() 跳过 INSERT INTO day 与后续阶段', async () => {
+  const { LifeEngine } = await import('../lib/life.js');
+  const now = Date.parse('2026-12-01T04:00:00Z');
+  let finishPlan;
+  let browseCalls = 0;
+  const life = new LifeEngine({
+    db,
+    clock: { now: () => now, getRoleDateParts: () => ({ dateStr: '2026-12-01', hour: 12, minute: 0 }) },
+    getConfig: () => ({ proactive: { scheduleEnabled: true, enabled: false, activeHours: [0, 24] } }),
+    callLlm: () => new Promise((resolve) => { finishPlan = resolve; }),
+    deliver: async () => true,
+    browse: async () => { browseCalls++; return { ok: true }; },
+    log: () => {},
+  });
+  const pending = life.tick();
+  await waitUntil(() => typeof finishPlan === 'function');
+  life.stop();
+  finishPlan('{"dailyMoodTone":"平静","schedule":[]}');
+  await pending;
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM day WHERE date = '2026-12-01'").get().n, 0, 'stop 之后不能 INSERT day');
+  assert.equal(browseCalls, 0, 'stop 之后不能进入 maybeBrowse');
+});
+
+test('setBounded 限制容量并刷新 key 顺序；ChatGateway.stop() 清空 turns', async () => {
+  const { setBounded } = await import('../lib/gateway-util.js');
+  const { ChatGateway } = await import('../lib/gateway.js');
+  const map = new Map();
+  setBounded(map, 'a', 1, 2);
+  setBounded(map, 'b', 2, 2);
+  setBounded(map, 'c', 3, 2);
+  assert.equal(map.size, 2);
+  assert.equal(map.has('a'), false, '超出上限应淘汰最旧 key');
+  setBounded(map, 'b', 9, 2);
+  setBounded(map, 'd', 4, 2);
+  assert.equal(map.get('b'), 9, '重写已有 key 应刷新近因并保留');
+  assert.equal(map.has('c'), false);
+  assert.equal(map.has('d'), true);
+  const gw = Object.create(ChatGateway.prototype);
+  gw.stopped = false;
+  gw.batches = new Map();
+  gw.waiters = new Map();
+  gw.turns = new Map([['sess', { text: 'x' }]]);
+  gw.retryableTurns = new Map();
+  gw.pendingTurnMeta = new Map();
+  gw.stop();
+  assert.equal(gw.turns.size, 0, 'stop 必须清空 turns');
+});
+
 test.after(() => { clearInterval(keepAlive); db.close(); });
 console.log('resource-safety ok');

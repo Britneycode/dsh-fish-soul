@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpHome } from './_tmp.mjs';
 import { cleanLocks, cleanProfileCache } from '../lib/channels/vendor/douyin-bridge/browser.mjs';
+import { openDatabase } from '../lib/db.js';
+import { DouyinHost } from '../lib/channels/douyin-host.js';
 
 const ok = (name) => console.log('✓', name);
 
@@ -86,4 +88,55 @@ for (const f of loginFiles) {
 }
 ok('cleanProfileCache 只删可丢弃缓存，保留 Cookies / Local Storage / IndexedDB / Preferences / Local State');
 
-console.log('douyin-crash-restore: 4 组全部通过');
+// ── ⑤ DouyinHost dispose() 竞态、排队 waiter 拒绝与生命周期定时器清理（纯 JS，不依赖 openssl/Chromium）──
+{
+	const prevDshHome = process.env.DSH_HOME;
+	process.env.DSH_HOME = join(home, 'host-race-home');
+	const hostDb = openDatabase();
+	try {
+		const pref = { browser: { kind: 'edge', customPath: '' }, window: 'background' };
+		let releaseDetect;
+		let launched = 0;
+		const hRace = new DouyinHost({
+			db: hostDb,
+			port: 48991,
+			getConfig: () => pref,
+			detect: () => new Promise((r) => { releaseDetect = r; }),
+			launch: async () => { launched++; throw new Error('不该被调用'); },
+		});
+		const startP = hRace.start({ resume: true });
+		await new Promise((r) => setTimeout(r, 10));
+		hRace.dispose();
+		releaseDetect([{ kind: 'edge', name: 'Edge', path: 'C:\\fake\\msedge.exe' }]);
+		assert.equal(await startP, false, 'dispose 后 start() 必须返回 false');
+		assert.equal(launched, 0, 'detect() 期间 dispose() 后不能再调用 launch()');
+
+		const hQueue = new DouyinHost({ db: hostDb, port: 48992, getConfig: () => pref });
+		hQueue.tidyWindow = async () => false;
+		let releaseFirst;
+		const first = hQueue.exclusive('占位', () => new Promise((r) => { releaseFirst = r; }), { maxMs: 5000 });
+		const waiter = hQueue.exclusive('排队', async () => 'ok', { maxMs: 5000 });
+		const fakeBrowser = { sessionId: 's1', targetId: 't1', ready: true, isAlive: () => true, detach: () => {} };
+		hQueue.browser = fakeBrowser;
+		hQueue.state = 'running';
+		hQueue.onEvent(fakeBrowser, { method: 'Target.targetDestroyed', params: { targetId: 't1' } });
+		hQueue.onDead(fakeBrowser, 1);
+		assert.ok(hQueue._eventTimer !== null && hQueue._deadTimer !== null, 'onEvent 与 onDead 应记录定时器');
+		hQueue.dispose();
+		assert.equal(hQueue.retryTimer, null);
+		assert.equal(hQueue._eventTimer, null);
+		assert.equal(hQueue._probeTimer, null);
+		assert.equal(hQueue._deadTimer, null);
+		await assert.rejects(waiter, /已停止/, 'dispose() 必须拒绝排队中的 exclusive() waiter');
+		await assert.rejects(hQueue.exclusive('新任务', async () => 1), /已停止/, 'dispose() 后的 exclusive() 必须立即拒绝');
+		releaseFirst();
+		await first.catch(() => {});
+	} finally {
+		hostDb.close();
+		if (prevDshHome === undefined) delete process.env.DSH_HOME;
+		else process.env.DSH_HOME = prevDshHome;
+	}
+	ok('DouyinHost dispose() 竞态：中断 launch、拒绝排队 waiter、清理全部生命周期定时器');
+}
+
+console.log('douyin-crash-restore: 5 组全部通过');

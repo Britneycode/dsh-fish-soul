@@ -227,8 +227,8 @@ CI 侧同款闸在 `test.yml`（`fork PR 必须带测试` 步骤）—— 批准
 仅靠局部单测绿灯不足以守住安全与可维护性。本轮双仓审计确认零恶意/后门代码，同时修复并固化以下 5 条教训：
 
 1. **新增渠道或外置平台必须复用单一判据，并补真实接线测试（PR #478）**
-   - 禁止在各模块散落手写 `qq-group` / `douyin-group` 枚举或忽略新增 `SOURCE_*`：漏掉 `SOURCE_EXT` 导致陌生人消息身份被覆盖为 `user:master`，漏掉 `ext-group` 导致外置群聊隐私与模型路由失真。
-   - 统一走 `lib/gateway-util.js` 的 `SESSION_CHANNELS` / `CHANNEL_ID_RE` / `isGroupSessionChannel` / `groupOwnerOf`。
+   - 禁止在各模块散落手写 `qq-group` / `douyin-group` 枚举或忽略新增 `SOURCE_*`：漏掉 `SOURCE_EXT` 导致陌生人消息身份被覆盖为 `user:master`，漏掉 `ext-group` 导致外置群聊隐私与模型路由失真。已由 `test/check-channel-enum.mjs` 机械拦截。
+   - 统一走 `lib/gateway-util.js` 的 `SESSION_CHANNELS` / `CHANNEL_ID_RE` / `isGroupChannelId` / `isGroupSessionChannel` / `sessionChannelOf` / `groupOwnerOf`。
    - 外置平台测试不得只 mock `gw`：至少一条测试必须打穿真实 `index.js` 与 `ChatGateway`。
 
 2. **跨平台 `masterQqUin` 判定必须先限定平台**
@@ -239,9 +239,8 @@ CI 侧同款闸在 `test.yml`（`fork PR 必须带测试` 步骤）—— 批准
    - 发版 PR 只允许改版本号、`CHANGELOG.md`、`README` 与自动生成的统计文档，防止未独立审查的逻辑借发版直入 `main`。已由 `scripts/pr-diff-hygiene.mjs`（Rule C）机械拦截。
 
 4. **新增门禁与静态检查必须自证「在 CI 中真会红」（PR #444）**
-   - 把文件放进 `tsconfig.check.json` 却不加 `// @ts-check` 等于白加（已由 `test/check-tsconfig-ts-check.mjs` 拦截）。
-   - 正则门禁必须剥除注释与字符串字面量，并同步覆盖 `wechat/` 等新增源码目录（`check-silent-catch` / `check-unhandled-void` / `check-import-cycles` / `check-fork-pr-gate` / `check-secrets` 已补齐）。
-   - 已知待修小瑕疵：`scripts/new-export-gate.mjs` 的 `stripComments` 先删块注释再删行注释，行注释里出现 `/*`（例如 `@deepseek-ai/*`）会吞掉后续代码直到下一个 `*/`，后续应改为单遍正则处理。
+   - `tsconfig.check.json` 与 `// @ts-check` 双向一致（由 `test/check-tsconfig-ts-check.mjs` 拦截正向漏标与反向漏登记）。
+   - 静态门禁统一复用 `test/_js-scan.mjs` 的单遍词法剥离器（消除两遍正则在行注释含 `/*` 时吞代码的问题），并同步覆盖 `lib/`（含子目录）与 `wechat/`（`check-syntax` / `check-silent-catch` / `check-unhandled-void` 含 async 定时器 / `check-import-cycles` / `check-channel-enum` / `check-dep-methods` 已聚合进 `npm run check:fast` 与 CI 快速闸）。
 
 5. **无人工 review 条件下，外部边界入口必须自带负向测试**
    - 任何涉及网络下载、本地路径、子进程、安装器或上游重定向的改动，必须自带 SSRF、symlink/junction 逃逸、TOCTOU、超时结果未知与无权调用（`sameOrigin`）的负向测试。

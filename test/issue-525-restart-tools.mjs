@@ -5,9 +5,11 @@
  * 覆盖：
  * 1) 单元语义：无 fallback 向后兼容、fallback 过滤未注册名、显式 set(agent, []) 优先、不负缓存且配置实时生效
  * 2) 回退顺序与隔离：活跃鱼会话恢复、普通 DSH 会话返回空（#455）、retired/archived 行返回空、
- *    #534 活跃空槽 turn（channelId: ''）fail-closed 不回退、已过期 sessions 条目跳过、启动期 gateway 未就绪不负缓存
+ *    #534 活跃空槽 turn（channelId: ''）fail-closed 不回退、已过期 sessions 条目跳过、启动期 gateway 未就绪不负缓存、
+ *    桌面打字轮（dshTyped、channelId: null）回退 sessions / active 行
  * 3) 真实插件装配（apply）：宿主直接用从未经过 setupAgent/ensureSession 的恢复 Agent 调 tools.get / getAll，
- *    校验条件工具恢复、isRestrictedNativeToolScope 一致性、普通 DSH / retired / archived / #534 空槽隔离
+ *    校验条件工具恢复、isRestrictedNativeToolScope 一致性、普通 DSH / retired / archived / #534 空槽隔离；
+ *    重启后真实 onSessionEvent 桌面打字仍拿回主人条件工具，turn/start 空槽仍 fail-closed，共享会话抖音轮不泄漏 QQ 主人工具
  */
 import assert from 'node:assert/strict';
 import { tmpHome } from './_tmp.mjs';
@@ -124,9 +126,18 @@ const MASTER_CONDITIONAL = [
 		gw.turns.set('s-empty-slot', { channelId: '' });
 		assert.deepEqual(reg.namesFor({ id: 's-empty-slot' }), [], '#534 空槽不得泄漏主人通道工具');
 
+		// turn/start 空槽 channelId 为 null 且未桌面打字：同样 fail-closed
+		gw.turns.set('s-empty-slot', { channelId: null });
+		assert.deepEqual(reg.namesFor({ id: 's-empty-slot' }), [], '#534 turn/start 空槽（channelId: null）不得回退');
+
 		// 共享会话活跃轮为抖音时按活跃轮通道走，不拿 DB 的 QQ 主人通道
 		gw.turns.set('s-empty-slot', { channelId: 'douyin:peer' });
 		assert.deepEqual(reg.namesFor({ id: 's-empty-slot' }), ['remember']);
+
+		// 重启后桌面打字：liveTurn.channelId 仍为 null，但 dshTyped 必须回退 active 行
+		gw.turns.set('s-active', { channelId: null, dshTyped: true });
+		assert.deepEqual(reg.namesFor(active).sort(), ['remember', 'send_elsewhere'], '#525 桌面打字轮应回退主人通道工具');
+		gw.turns.delete('s-active');
 
 		// 已过期 sessions 条目跳过，改看 DB（s-expired 已 retired -> []）
 		sessions.set('s-expired', { channelId: 'private:10001', expiredAtTurnEnd: now });
@@ -184,8 +195,15 @@ const MASTER_CONDITIONAL = [
 		insertChatSession(gw.db, { channel: 'qq', channelId: 'group:777', sessionId: 'fish-soul-restart-group', workspacePath: '', title: '群聊', nowMs: now });
 		gw.db.prepare(`INSERT INTO chat_session (channel, channel_id, session_id, workspace_path, title, created_at, status)
 			VALUES ('qq', 'private:10001', 'fish-soul-restart-empty-slot', '', '空槽', ?, 'active')`).run(now);
+		gw.db.prepare(`INSERT INTO chat_session (channel, channel_id, session_id, workspace_path, title, created_at, status)
+			VALUES ('qq', 'private:10001', 'fish-soul-restart-shared', '', '共享主人', ?, 'active')`).run(now);
 		assert.equal(findChatSessionBySessionId(gw.db, 'fish-soul-restart-master')?.status, 'active');
 		assert.equal(findChatSessionBySessionId(gw.db, 'fish-soul-restart-empty-slot')?.status, 'active');
+		assert.equal(findChatSessionBySessionId(gw.db, 'fish-soul-restart-shared')?.status, 'active');
+		// 重启恢复：bound 从 active chat_session 填回，但不走 setupAgent / ensureSession
+		for (const sid of ['fish-soul-restart-master', 'fish-soul-restart-empty-slot', 'fish-soul-restart-shared']) {
+			gw.bound.set(sid, findChatSessionBySessionId(gw.db, sid));
+		}
 		gw.turns.set('fish-soul-restart-empty-slot', { channelId: '' });
 
 		const restoredMaster = { id: 'fish-soul-restart-master' };
@@ -193,6 +211,7 @@ const MASTER_CONDITIONAL = [
 		const restoredRetired = { id: 'fish-soul-restart-retired' };
 		const restoredArchived = { id: 'fish-soul-restart-archived' };
 		const restoredEmptySlot = { id: 'fish-soul-restart-empty-slot' };
+		const restoredShared = { id: 'fish-soul-restart-shared' };
 		const ordinaryDesktop = { id: 'ordinary-desktop-session' };
 
 		// 主人私聊恢复：未调 setupAgent / ensureSession，全部预期条件工具均可见
@@ -232,6 +251,43 @@ const MASTER_CONDITIONAL = [
 		};
 		assert.equal(isRestrictedNativeToolScope(restrictedTools, restoredMaster, { agentTools: gw.agentTools }), true, '恢复的鱼会话应被识别出原生白名单过滤了记忆工具');
 		assert.equal(isRestrictedNativeToolScope(restrictedTools, ordinaryDesktop, { agentTools: gw.agentTools }), false, '普通 DSH 会话不得误报');
+
+		// #525：重启后桌面端在恢复会话里打字。真实 onSessionEvent 会 turnState 出 channelId: null 且 dshTyped: true
+		gw.onSessionEvent({ id: 'fish-soul-restart-master' }, { type: 'user/message', data: { message: { id: 'desktop-1', source: { kind: 'user' } } } });
+		const desktopTurn = gw.turns.get('fish-soul-restart-master');
+		assert.equal(desktopTurn?.dshTyped, true, '桌面打字必须把活跃轮标成 dshTyped');
+		assert.equal(desktopTurn?.channelId, null, '桌面打字不得凭空写入通道');
+		assert.deepEqual(gw.agentTools.namesFor(restoredMaster).sort(), [...MASTER_CONDITIONAL].sort(), '重启后桌面打字仍应拿回主人条件工具');
+		for (const name of MASTER_CONDITIONAL) {
+			assert.ok(hostTools.get(name, restoredMaster), `重启后桌面打字的主人会话看得到 ${name}`);
+		}
+		assert.deepEqual(
+			hostTools.getAll(restoredMaster).map((d) => d.name).filter((n) => MASTER_CONDITIONAL.includes(n)).sort(),
+			[...MASTER_CONDITIONAL].sort()
+		);
+
+		// #534：真实 turn/start 空槽（channelId: null、未桌面打字）仍 fail-closed
+		gw.turns.delete('fish-soul-restart-empty-slot');
+		gw.onSessionEvent({ id: 'fish-soul-restart-empty-slot' }, { type: 'turn/start', data: {} });
+		const emptyStart = gw.turns.get('fish-soul-restart-empty-slot');
+		assert.equal(emptyStart?.channelId, null, 'turn/start 空槽 channelId 应为 null');
+		assert.notEqual(emptyStart?.dshTyped, true, 'turn/start 空槽不得标成桌面打字');
+		assert.deepEqual(gw.agentTools.namesFor(restoredEmptySlot), [], '#534 turn/start 空槽必须返回 []');
+		for (const name of MASTER_CONDITIONAL) {
+			assert.equal(hostTools.get(name, restoredEmptySlot), undefined, `#534 turn/start 空槽看不到 ${name}`);
+		}
+
+		// 共享主人会话上的活跃抖音轮：只给抖音通道工具，不泄漏 QQ 主人私聊工具
+		gw.onSessionEvent({ id: 'fish-soul-restart-shared' }, { type: 'user/message', data: { message: { id: 'dy-1', source: { kind: 'fish-soul/douyin', channelId: 'douyin:Alice' } } } });
+		const douyinTurn = gw.turns.get('fish-soul-restart-shared');
+		assert.equal(douyinTurn?.channelId, 'douyin:Alice');
+		assert.notEqual(douyinTurn?.dshTyped, true);
+		const sharedNames = gw.agentTools.namesFor(restoredShared);
+		assert.ok(MEMORY_TOOLS.every((name) => sharedNames.includes(name)), '抖音轮应保留记忆工具');
+		for (const name of ['send_elsewhere', 'say_in_group', 'send_file_to_qq']) {
+			assert.equal(sharedNames.includes(name), false, `抖音轮不得泄漏 QQ 主人工具 ${name}`);
+			assert.equal(hostTools.get(name, restoredShared), undefined, `抖音轮宿主看不到 ${name}`);
+		}
 
 		// 显式 set(agent, []) 仍压过真实插件回退
 		gw.agentTools.set(restoredMaster, []);

@@ -22,7 +22,7 @@ const { tmpHome } = await import('./_tmp.mjs');
 process.env.DSH_HOME = tmpHome('fish-soul-diary217-');
 
 const { openDatabase } = await import('../lib/db.js');
-const { DiaryWriter } = await import('../lib/behavior.js');
+const { DiaryWriter, behaviorLines } = await import('../lib/behavior.js');
 
 const NOW = Date.parse('2026-11-24T23:30:00+08:00');
 
@@ -267,4 +267,27 @@ test('S1：全角弯引号 / 【】包着的「主人」也认得出', async () 
 	}).tick({ force: true });
 	assert.equal(r.topics.length, 3);
 	assert.ok(r.topics.every((t) => t.ownerId === 'user:master'));
+});
+
+test('跨平台群聊隔离：douyin-group / ext-group 不得注入私聊日记话题，且 ext-group 小结按群聊归类', () => {
+	const db = freshDb();
+	const known = [{ ownerId: 'user:master', displayName: '主人' }];
+	const baseArgs = { db, getConfig: () => ({}), known, tone: 'neutral', now: NOW, diary: null, moods: {}, includeStatic: false, diaryTopics: ['想问他昨晚睡得怎么样'] };
+
+	const privLines = behaviorLines({ ...baseArgs, session: { channel: 'qq-private', channelId: 'private:10001' } });
+	assert.ok(privLines.some((l) => l.includes('昨晚日记里想跟 主人 聊的')), '私聊应注入日记话题');
+
+	for (const [channel, channelId] of [
+		['qq-group', 'group:123456'],
+		['douyin-group', 'douyin-group:群甲'],
+		['ext-group', 'ext:wechat:group:room1']
+	]) {
+		const lines = behaviorLines({ ...baseArgs, session: { channel, channelId } });
+		assert.ok(!lines.some((l) => l.includes('昨晚日记里想跟')), `${channel} 不得泄漏私聊日记话题`);
+	}
+
+	db.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, source_session, created_at, updated_at, status)
+	 VALUES ('feiyu','user:master','ext-group','ext:wechat:group:room1','episode','外置群聊了新片','',2,0,'',?,?,'active')`).run(NOW, NOW);
+	const mat = makeDiary(db).material('2026-11-24');
+	assert.ok(mat.episodes.some((e) => e.startsWith('[群聊]') && e.includes('外置群聊了新片')), 'ext-group 小结应归类为 [群聊]');
 });

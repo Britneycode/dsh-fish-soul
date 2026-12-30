@@ -11,18 +11,19 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 157 |
-| `test/` 磁盘 `.mjs` | 421 |
-| 真套件数 | **405**（全部登记在 test 链：405 条） |
+| `test/` 磁盘 `.mjs` | 422 |
+| 真套件数 | **406**（全部登记在 test 链：406 条） |
 | 非套件辅助脚本 | 16（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
-| 日常命令跑的套件数 | 400（= 真套件 − skip 正则命中的套件） |
-| HEAD | `ea410c2` |
+| 日常命令跑的套件数 | 401（= 真套件 − skip 正则命中的套件） |
+| HEAD | `4eaa50f` |
 
 ## 机械约束闸
 
 这些是**已经由工具保证**的规则，文字文档只需引用、不必重复描述：
 
 - `node test/check-bridge-versions.mjs` —— 静态检查：注入页面的桥源码变了，版本号必须 +1，基线必须同步
+- `node test/check-channel-enum.mjs` —— 静态检查：禁止在业务模块散落手写多平台群聊枚举或通道推导，统一复用 lib/gateway-util.js 单一判据（PR #478 教训）
 - `node test/check-chromium-suites.mjs` —— Chromium 套件名单三处一致 —— test/chromium-suites.json 是唯一来源
 - `node test/check-ci-workflow-invariants.mjs` —— CI 工作流三条不变量 —— 都是「改的时候觉得对、跑起来才发现错」的地方
 - `node test/check-client-imports.mjs` —— 静态检查：client 半边（client.js）不能 import 宿主侧模块

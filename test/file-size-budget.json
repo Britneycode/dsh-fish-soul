@@ -9,11 +9,6 @@
   ],
   "_exclude为什么": "vendor 是第三方原样搬进来的（不该由我们重构）；client*.js 已纳入只降不升基线预算。",
   "overrides": {
-    "lib/channels/vendor/douyin-bridge/douyin-dm.mjs": {
-      "limit": 1800,
-      "reason": "vendor 桥，第三方协议实现",
-      "debt": "不属于本仓库重构范围"
-    },
     "lib/client.js": {
       "limit": 3037,
       "reason": "前端设置页主壳存量体量，纳入只降不升基线预算",

@@ -20,6 +20,7 @@ process.env.DSH_HOST_MODULES = '';
 
 const { AgentVisibleTools, createAgentToolFallback } = await import('../lib/agent-tools.js');
 const { buildChatToolWhen } = await import('../lib/index-tools.js');
+const { createTurnSessionStore, createWebSearchFacade, scheduleStickerBackfill } = await import('../lib/index-turns.js');
 const { isAwaitingTurnSource, resolveTurnChannel, isForeignActiveTurn } = await import('../lib/gateway-util.js');
 const { isRestrictedNativeToolScope } = await import('../lib/gateway/host-compat.js');
 const { openDatabase, insertChatSession, setChatSessionStatus, findChatSessionBySessionId } = await import('../lib/db.js');
@@ -362,6 +363,59 @@ const MASTER_CONDITIONAL = [
 	turns.set('s1', { channelId: null, dshTyped: true });
 	assert.equal(toolWhen.remember({ agent: { id: 's1' } }), true, 'agentChannelFor 在桌面打字轮下应放行');
 	ok('统一 turns/dshTyped 判据：isAwaitingTurnSource / resolveTurnChannel / isForeignActiveTurn / buildChatToolWhen 一致');
+}
+
+// ── 4. lib/index-turns.js 拆出模块接线与隔离契约 ───────────────────────────
+{
+	const db = openDatabase();
+	const turns = new Map();
+	const store = createTurnSessionStore({
+		db,
+		clock: { now: () => Date.now() },
+		getGateway: () => ({ turns, chatForSession: () => ({ channel_id: 'private:10001', workspace_path: home }), workspacePath: () => home }),
+		embedder: null,
+		embeddingCfg: () => ({ enabled: false }),
+		retrievalCfg: () => ({ channelScope: 'session' }),
+		journal: { recent: () => [], lastSpokeAt: () => 0, add: () => {} },
+		life: { surfacePendingFor: () => [] },
+		getDiary: () => null,
+		memoryScopeChannelId: () => '',
+		ownerOf: () => 'unknown',
+		UNKNOWN_OWNER: 'unknown',
+		hasMountedSection: () => true
+	});
+	turns.set('s-turn', { channelId: null, dshTyped: false });
+	assert.equal(store.sessionFor('s-turn')?._awaitingTurnSource, true, 'index-turns sessionFor 在空槽期必须 fail-closed');
+	turns.set('s-turn', { channelId: null, dshTyped: true });
+	assert.equal(store.sessionFor('s-turn')?.channelId, 'private:10001', 'index-turns sessionFor 在桌面打字轮回退到绑定通道');
+	assert.equal(store.recallInfo('s-turn').miss, 'noSession');
+
+	const web = createWebSearchFacade({
+		ctx: { tools: { get: () => undefined } },
+		db,
+		getConfig: () => ({ tools: { web: { enabled: false, provider: 'host', perDay: 5 } } }),
+		getGateway: () => null,
+		getWebFetch: () => null,
+		OWN_WEB_TOOL: 'fish_search'
+	});
+	assert.equal(web.hostWebState(), 'unknown');
+	assert.equal(web.webToolsReady(), false);
+
+	let effectRegistered = false;
+	scheduleStickerBackfill({
+		ctx: { effect: (fn) => { effectRegistered = true; const stop = fn(); stop(); } },
+		db,
+		stickersBox: { backfillTags: async () => ({ tagged: 0, skipped: 0, total: 0 }) },
+		getGateway: () => null,
+		embeddingCfg: () => ({ enabled: false }),
+		visionTag: () => {},
+		embedder: null,
+		log: () => {},
+		delayMs: 60_000
+	});
+	assert.equal(effectRegistered, true, 'scheduleStickerBackfill 应向 ctx.effect 注册可释放定时器');
+	db.close();
+	ok('lib/index-turns.js 拆出工厂单测与接线契约通过');
 }
 
 console.log('\n#525 重启恢复条件工具可见性：全部通过');

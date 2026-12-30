@@ -95,7 +95,9 @@ const root = join(import.meta.dirname, '..');
 // ④ 预算表自洽：override 必须有正的 limit + reason
 {
 	const budget = JSON.parse(readFileSync(join(root, 'test', 'file-size-budget.json'), 'utf8'));
+	const excluded = budget.exclude ?? [];
 	for (const [file, cfg] of Object.entries(budget.overrides ?? {})) {
+		assert.ok(!excluded.some((p) => matches(file, p)), `④ ${file} 已在 exclude 中，不应同时出现在 overrides（冗余死配置）`);
 		assert.ok(Number(cfg.limit) > 0, `④ ${file} 的 limit 必须是正数`);
 		assert.ok(Number(cfg.limit) >= Number(budget.limit), `④ ${file} 的 override 上限不能低于通用上限（那没有意义）`);
 		const reason = String(cfg.reason ?? '').trim();

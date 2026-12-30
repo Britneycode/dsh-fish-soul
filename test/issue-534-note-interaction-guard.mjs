@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 process.env.DSH_HOME = tmpHome('issue-534-');
 const { openDatabase } = await import('../lib/db.js');
 const { ChatGateway } = await import('../lib/gateway.js');
+const { isForeignActiveTurn } = await import('../lib/gateway-util.js');
 const { SOURCE_QQ } = await import('../lib/gateway-dispatch.js');
 
 const QQ_CH = 'private:12345678';
@@ -83,16 +84,19 @@ test('① douyin 活跃轮中插入非 OUR_SOURCES 的 inbox 事件：sessions �
 	const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
 	const noteBlock = src.slice(src.indexOf('function noteInteraction'), src.indexOf('/** 已经补挂过人格段的 agent id'));
 	assert.match(noteBlock, /foreignTurn534/, '守卫（#534）必须在 noteInteraction 的 beginTurn 之前');
-	assert.match(noteBlock, /st534\.dshTyped !== true/, '桌面端活跃轮（dshTyped）不放行拦截——#78 路径要走 beginTurn');
+	assert.match(noteBlock, /isForeignActiveTurn\(st534,\s*regChannel534,\s*\{\s*blockDshTyped:\s*false\s*\}\)/, '守卫必须复用 isForeignActiveTurn（桌面活跃轮 blockDshTyped:false 放行 #78）');
 	assert.match(noteBlock, /source\.kind !== 'user'/, '桌面端打字（kind=user）必须放行登记');
+	assert.equal(isForeignActiveTurn({ channelId: DY_CH, dshTyped: false }, QQ_CH, { blockDshTyped: false }), true, '抖音活跃轮期间 QQ 事件必须被判为 foreign');
+	assert.equal(isForeignActiveTurn({ channelId: null, dshTyped: true }, QQ_CH, { blockDshTyped: false }), false, '桌面活跃轮（dshTyped）不得被拦');
 });
 
 test('② 反向：QQ 活跃轮（会话绑定 QQ）中 douyin 活跃态不残留——守卫判据对通道不对称不敏感', () => {
-	// 判据用的是 regChannel534 !== st534.channelId，两个方向（douyin 活跃轮/QQ 事件、QQ 活跃轮/douyin 归属事件）
-	// 都落在同一比较上。这里钉静态判据：比较两边的通道都来自变量（不硬编码 douyin/QQ 顺序）。
+	// 判据复用 isForeignActiveTurn(st534, regChannel534, { blockDshTyped: false })，两个方向对称。
 	const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
 	const noteBlock = src.slice(src.indexOf('function noteInteraction'), src.indexOf('/** 已经补挂过人格段的 agent id'));
-	assert.match(noteBlock, /regChannel534 !== st534\.channelId/, '守卫判据必须是比较登记通道与活跃轮通道（方向无关）');
+	assert.match(noteBlock, /isForeignActiveTurn\(st534,\s*regChannel534/, '守卫判据必须通过统一函数对称比较登记通道与活跃轮通道');
+	assert.equal(isForeignActiveTurn({ channelId: QQ_CH, dshTyped: false }, DY_CH, { blockDshTyped: false }), true, 'QQ 活跃轮期间抖音事件同样判为 foreign');
+	assert.equal(isForeignActiveTurn({ channelId: QQ_CH, dshTyped: false }, QQ_CH, { blockDshTyped: false }), false, '同通道事件不判为 foreign');
 });
 
 /* ────────────────────────────────────────────────────────────

@@ -10,19 +10,20 @@
 | Node engines | >=22.5.0 |
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
-| `lib/` 文件数 | 157 |
-| `test/` 磁盘 `.mjs` | 419 |
-| 真套件数 | **405**（全部登记在 test 链：405 条） |
-| 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
+| `lib/` 文件数 | 160 |
+| `test/` 磁盘 `.mjs` | 423 |
+| 真套件数 | **407**（全部登记在 test 链：407 条） |
+| 非套件辅助脚本 | 16（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
-| 日常命令跑的套件数 | 400（= 真套件 − skip 正则命中的套件） |
-| HEAD | `d4522a9` |
+| 日常命令跑的套件数 | 402（= 真套件 − skip 正则命中的套件） |
+| HEAD | `a5e513b` |
 
 ## 机械约束闸
 
 这些是**已经由工具保证**的规则，文字文档只需引用、不必重复描述：
 
 - `node test/check-bridge-versions.mjs` —— 静态检查：注入页面的桥源码变了，版本号必须 +1，基线必须同步
+- `node test/check-channel-enum.mjs` —— 静态检查：禁止在业务模块散落手写多平台群聊枚举或通道推导，统一复用 lib/gateway-util.js 单一判据（PR #478 教训）
 - `node test/check-chromium-suites.mjs` —— Chromium 套件名单三处一致 —— test/chromium-suites.json 是唯一来源
 - `node test/check-ci-workflow-invariants.mjs` —— CI 工作流三条不变量 —— 都是「改的时候觉得对、跑起来才发现错」的地方
 - `node test/check-client-imports.mjs` —— 静态检查：client 半边（client.js）不能 import 宿主侧模块
@@ -41,6 +42,7 @@
 - `node test/check-no-stash-scripts.mjs` —— 静态检查：仓库里的脚本不能调用 git stash
 - `node test/check-no-undef-client.mjs` —— client.js 是浏览器面板，拼错的名字只会在真宿主里变成 ReferenceError；因此必须走与仓库 no-undef 完全相同的 CLI，而不是另写一套近似规则
 - `node test/check-package-json-format.mjs` —— package.json 的格式必须逐字节等于「JSON 解析后再序列化」的结果
+- `node test/check-path-prefix.mjs` —— 静态检查 + 契约测试：禁止在 lib/ 里手写 + sep / startsWith(...sep) 路径前缀包含判断，统一复用 lib/path-guard.js 的 isInside / remapPathPrefix（PR #527
 - `node test/check-pr-hygiene.mjs` —— PR 增量卫生（scripts/pr-diff-hygiene.mjs）
 - `node test/check-release-version.mjs` —— 静态检查：发版三处版本号必须一致 —— package.json / CHANGELOG.md / README.md
 - `node test/check-rings.mjs` —— 发版四环校验（scripts/check-rings.mjs）
@@ -56,5 +58,5 @@
 - `node test/check-test-chain.mjs` —— 自指检查：test/ 下的每个 .mjs 套件都必须在 package.json 的 test 脚本里
 - `node test/check-test-integrity-rule.mjs` —— 测试完整性闸（test/check-test-integrity.mjs）的测试
 - `node test/check-test-integrity.mjs` —— 测试完整性闸 —— PR 的 test/.mjs 增量里不许「把测试改成不会红」
-- `node test/check-tsconfig-ts-check.mjs` —— 静态检查：tsconfig.check.json 的 include 列表里每个 .js/.mjs 文件必须实际开启类型检查（要么全局 checkJs:true，要么文件头部有 // @ts-check）
-- `node test/check-unhandled-void.mjs` —— 裸 void 静态闸 —— void this.foo() 不自己 catch，错误会变成 unhandledRejection
+- `node test/check-tsconfig-ts-check.mjs` —— 静态检查：tsconfig.check.json 与 // @ts-check 双向一致
+- `node test/check-unhandled-void.mjs` —— 裸 void 与无兜底 async 定时器静态闸 —— void this.foo() 与 setTimeout/setInterval(async () => ...)不自己 catch，错误会变成 unhandledRejection

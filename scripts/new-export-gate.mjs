@@ -29,6 +29,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { stripCommentsSinglePass } from '../test/_js-scan.mjs';
 
 /**
  * 把源码里的字符串字面量替换成等长占位（保持引号，内容变空格）。
@@ -240,9 +241,7 @@ export function decide(diff, { readTest, testFiles } = {}) {
  * @returns {string}
  */
 export function stripComments(src) {
-	return String(src ?? '')
-		.replace(/\/\*[\s\S]*?\*\//g, ' ')
-		.replace(/\/\/.*$/gm, ' ');
+	return stripCommentsSinglePass(src);
 }
 
 /** 名字在原文里出现过（含注释/字符串），用于给「弱覆盖」贴标签。 */
@@ -296,10 +295,7 @@ export function hasRealCall(corpus, name) {
 	const text = String(corpus ?? '');
 	const safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const re = new RegExp(`(?:^|[^\\w$])${safe}\\s*\\(`, 'm');
-	// 粗略去掉注释与字符串后重新判一次：宁可偏保守（判成弱覆盖只是多一行提示，不拦）
-	const stripped = maskStrings(text)
-		.replace(/\/\*[\s\S]*?\*\//g, ' ')
-		.replace(/^\s*\/\/.*$/gm, ' ');
+	const stripped = stripCommentsSinglePass(maskStrings(text));
 	return re.test(stripped);
 }
 

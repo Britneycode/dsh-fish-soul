@@ -24,6 +24,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { maskStringsAndComments } from './_js-scan.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 
@@ -53,6 +54,9 @@ const DEP_FIELDS = {
 	cli: ['lib/douyin-cli.js', 'DouyinCli'],
 	life: ['lib/life.js', 'LifeEngine'],
 	inbox: ['lib/douyin-inbox.js', 'DouyinInbox'],
+	llmRouter: ['lib/llm.js', 'LlmRouter'],
+	extPlatforms: ['lib/ext-platform-bridge.js', 'ExtPlatformBridge'],
+	agentTools: ['lib/agent-tools.js', 'AgentVisibleTools'],
 };
 
 /**
@@ -71,11 +75,11 @@ const SCOPED_FIELDS = {
  * 列出来是为了让「跳过」可审计 —— 不是静默忽略。
  */
 const SKIP_FIELDS = new Set([
-	'_modelApplied', '_rewriteNudge',
-	'turns', 'retryableTurns', 'pendingVoicePaths', 'steerWaiters',
+	'_modelApplied', '_rewriteNudge', '_appliedEffort', '_invalidEfforts',
+	'turns', 'retryableTurns', 'pendingVoicePaths', 'steerWaiters', 'pendingTurnMeta', 'waiters', 'batches', 'interjectTurns',
 	'recycleBreaker', 'recentSent', 'lastInbound', 'turnMood',
 	'controller', 'running',
-	'soul', 'driver', 'ctx',
+	'soul', 'driver', 'ctx', 'bridgeHost',
 	'timer', 'first', 'initial', 'retryTimer', 'requestTimer', 'friendTimer', 'reconnectTimer', 'kick', 'alarm', 'taskAlarm', '_graceTimer',
 ]);
 
@@ -84,46 +88,6 @@ const SKIP_FIELDS = new Set([
  * 至少一个是 `?.` 才算；两个都不是（纯直接调用）不匹配。
  */
 const CALL_RE = /\b(this|deps)\.([A-Za-z_$][\w$]*)(\?)?\.([A-Za-z_$][\w$]*)(\?)?\.?\s*\(/g;
-
-/** 把字符串 / 模板 / 注释替换成等长空白，避免里面的调用参与判断。 */
-function maskStringsAndComments(src) {
-	let out = '';
-	let i = 0;
-	const n = src.length;
-	while (i < n) {
-		const ch = src[i];
-		const next = src[i + 1];
-		if (ch === '/' && next === '/') {
-			let j = i;
-			while (j < n && src[j] !== '\n') { out += ' '; j += 1; }
-			i = j;
-			continue;
-		}
-		if (ch === '/' && next === '*') {
-			let j = i;
-			while (j < n && !(src[j] === '*' && src[j + 1] === '/')) { out += ' '; j += 1; }
-			out += '  ';
-			i = Math.min(n, j + 2);
-			continue;
-		}
-		if (ch === '"' || ch === "'" || ch === '`') {
-			const quote = ch;
-			out += quote;
-			let j = i + 1;
-			while (j < n) {
-				if (src[j] === '\\') { out += '  '; j += 2; continue; }
-				if (src[j] === quote) { out += quote; j += 1; break; }
-				out += ' ';
-				j += 1;
-			}
-			i = j;
-			continue;
-		}
-		out += ch;
-		i += 1;
-	}
-	return out;
-}
 
 /**
  * 找源码里的可选链依赖方法调用。

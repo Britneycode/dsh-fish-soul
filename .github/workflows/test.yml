@@ -135,18 +135,11 @@ jobs:
 
       # 快速闸：语法 + client-lint + 测试链自指，30 秒内出结果。
       # client-lint 挂在 149 个套件中间太靠后了——面板空白这类错误应该第一时间知道。
-      - name: 快速闸（语法 + client-lint + 测试链自指）
+      - name: 快速闸（全量静态与契约门禁）
         if: steps.docs.outputs.only != '1'
         run: |
-          for f in lib/*.js lib/*.mjs lib/channels/*.js; do node --check "$f" || exit 1; done
-          for f in wechat/*.mjs; do node --check "$f" || exit 1; done
+          node scripts/check-gates.mjs
           python3 -m py_compile wechat/send_voice.py
-          node test/client-lint.mjs
-          node test/client-syntax.mjs
-          node test/check-test-chain.mjs
-          node test/check-route-guard.mjs
-          node test/check-client-imports.mjs
-          node test/check-schemastery-contract.mjs
 
       - name: 静态未定义标识符检查（no-undef）
         if: steps.docs.outputs.only != '1'

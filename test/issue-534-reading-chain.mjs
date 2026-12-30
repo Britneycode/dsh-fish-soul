@@ -132,6 +132,19 @@ assert.equal(gw.turns.get(sid).channelId, DY_CH, 'user/message 落定后 turns �
 const B3 = context.text(at(sid));
 assert.doesNotMatch(B3, /\[当前说话人\][\s\S]*主人/, '冻结不得把空槽期的 QQ 上下文钉死整轮（红测点）');
 
+// ── 桌面端打字轮（dshTyped=true, channelId=null）：sessionFor 不得误判为 #534 空槽 ──
+gw.onSessionEvent({ id: sid }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+gw.onSessionEvent({ id: sid }, { type: 'user/message', data: { message: { id: 'u-dsh', source: { kind: 'user' } } } });
+handlers['agent/inbox/inserted']({
+	agent: { id: sid, ctx: makeAgentCtx(sid) },
+	message: { role: 'user', content: [{ type: 'text', text: '桌面打字测试' }], source: { kind: 'user' } }
+});
+assert.equal(gw.turns.get(sid)?.dshTyped, true, '桌面打字轮应标记 dshTyped=true');
+assert.equal(gw.turns.get(sid)?.channelId, null, '桌面打字轮 channelId 仍为 null');
+const B4 = context.text(at(sid));
+assert.match(B4, /\[当前说话人\] .*主人/, '桌面打字轮 sessionFor 不得把 dshTyped=true 误判成空槽丢掉说话人');
+assert.match(B4, /DSH 桌面端/, '桌面打字轮应保留桌面端来源标注');
+
 console.log('\nissue-534-reading-chain ok');
 // apply() 挂了生活引擎/收集器等定时器，跑完直接退
 process.exit(0);

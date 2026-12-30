@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { buildHarnessHtml } from '../scripts/panel-ui-check.mjs';
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
 let factory;
@@ -115,4 +116,15 @@ console.log('✓ 主面板与侧栏：声明顺序、旧宿主降级、卸载及
  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
  assert(pkg.dsh.client.external.includes('@deepseek-ai/dsh-client-ui-primitives'));
  console.log('✓ 官方控件与缺失模块回退：状态、事件、语义及声明');
+}
+
+// 无头浏览器面板渲染自检 harness 契约
+{
+ const darkMain = buildHarnessHtml({ theme: 'dark', mode: 'main' });
+ assert(darkMain.includes('data-ds-dark-theme="1"'), 'dark 模式应带宿主暗色属性');
+ assert(darkMain.includes('/panel.css') && darkMain.includes('/client.js'), 'harness 应加载真实 panel.css 与 client.js');
+ const lightSettings = buildHarnessHtml({ theme: 'light', mode: 'settings' });
+ assert(!lightSettings.includes('data-ds-dark-theme="1"'), 'light 模式不得带暗色属性');
+ assert(lightSettings.includes('"settings.section"'), 'settings 模式应挂载 settings.section 插槽');
+ console.log('✓ 面板无头渲染 harness HTML 契约通过');
 }

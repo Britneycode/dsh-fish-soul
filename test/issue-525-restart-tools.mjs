@@ -19,6 +19,8 @@ process.env.DSH_HOME = home;
 process.env.DSH_HOST_MODULES = '';
 
 const { AgentVisibleTools, createAgentToolFallback } = await import('../lib/agent-tools.js');
+const { buildChatToolWhen } = await import('../lib/index-tools.js');
+const { isAwaitingTurnSource, resolveTurnChannel, isForeignActiveTurn } = await import('../lib/gateway-util.js');
 const { isRestrictedNativeToolScope } = await import('../lib/gateway/host-compat.js');
 const { openDatabase, insertChatSession, setChatSessionStatus, findChatSessionBySessionId } = await import('../lib/db.js');
 const { apply, testHooks } = await import('../lib/index.js');
@@ -299,6 +301,67 @@ const MASTER_CONDITIONAL = [
 			try { await dispose(); } catch { /* 测试收尾忽略清理异常 */ }
 		}
 	}
+}
+
+// ── 3. 统一 turns / dshTyped 判据（gateway-util + buildChatToolWhen 接线）────────
+{
+	assert.equal(isAwaitingTurnSource(undefined), false);
+	assert.equal(isAwaitingTurnSource({ channelId: null, dshTyped: false }), true);
+	assert.equal(isAwaitingTurnSource({ channelId: '', dshTyped: false }), true);
+	assert.equal(isAwaitingTurnSource({ channelId: null, dshTyped: true }), false);
+	assert.equal(isAwaitingTurnSource({ channelId: 'private:10001', dshTyped: false }), false);
+
+	assert.equal(resolveTurnChannel({
+		liveTurn: { channelId: null, dshTyped: false },
+		session: { channelId: 'private:10001' },
+		row: { status: 'active', channel_id: 'private:10001' }
+	}), '', '#534 非桌面空槽必须 fail-closed');
+	assert.equal(resolveTurnChannel({
+		liveTurn: { channelId: null, dshTyped: true },
+		session: { channelId: 'private:10001', expiredAtTurnEnd: 1 },
+		row: { status: 'active', channel_id: 'private:10001' },
+		requireActiveStatus: true
+	}), 'private:10001', '桌面打字轮回退到活跃绑定行');
+	assert.equal(resolveTurnChannel({
+		liveTurn: { channelId: null, dshTyped: true },
+		row: { status: 'archived', channel_id: 'private:10001' },
+		requireActiveStatus: true
+	}), '', '已归档行不得被 requireActiveStatus 放行');
+
+	assert.equal(isForeignActiveTurn({ dshTyped: true, channelId: null }, 'private:10001'), true);
+	assert.equal(isForeignActiveTurn({ dshTyped: true, channelId: null }, 'private:10001', { blockDshTyped: false }), false);
+	assert.equal(isForeignActiveTurn({ proactive: true, channelId: 'private:10001' }, 'private:10001', { blockProactive: true }), true);
+	assert.equal(isForeignActiveTurn({ fromUs: true, channelId: 'private:10001' }, 'private:10001', { blockFromUs: true }), true);
+	assert.equal(isForeignActiveTurn({ channelId: 'douyin:Alice' }, 'private:10001'), true);
+	assert.equal(isForeignActiveTurn({ channelId: 'private:10001' }, 'private:10001'), false);
+
+	// 老宿主 when 路径（buildChatToolWhen -> agentChannelFor）与 #534 空槽 / #525 桌面打字语义一致
+	const turns = new Map();
+	const sessions = new Map([['s1', { channelId: 'private:10001' }]]);
+	const { toolWhen } = buildChatToolWhen({
+		getGateway: () => ({
+			turns,
+			chatForSession: (id) => (id === 's1' ? { channel_id: 'private:10001' } : null),
+			isMasterPrivateChat: (cid) => cid === 'private:10001',
+			isMasterChannel: (cid) => cid === 'private:10001'
+		}),
+		sessions,
+		getConfig: () => ({}),
+		webConfig: () => ({ enabled: false }),
+		RELAY_TOOL: 'send_elsewhere',
+		RELAY_FRIEND_TOOL: 'relay_to_friend',
+		SAY_IN_GROUP_TOOL: 'say_in_group',
+		QQ_FILE_TOOL: 'send_file_to_qq',
+		DOUYIN_VIDEO_TOOL: 'douyin_video',
+		DOUYIN_NOTE_TOOL: 'douyin_note',
+		OWN_WEB_TOOL: 'own_web',
+		MEMORY_TOOLS: ['remember']
+	});
+	turns.set('s1', { channelId: null, dshTyped: false });
+	assert.equal(toolWhen.remember({ agent: { id: 's1' } }), false, 'agentChannelFor 在 #534 空槽下必须 fail-closed');
+	turns.set('s1', { channelId: null, dshTyped: true });
+	assert.equal(toolWhen.remember({ agent: { id: 's1' } }), true, 'agentChannelFor 在桌面打字轮下应放行');
+	ok('统一 turns/dshTyped 判据：isAwaitingTurnSource / resolveTurnChannel / isForeignActiveTurn / buildChatToolWhen 一致');
 }
 
 console.log('\n#525 重启恢复条件工具可见性：全部通过');

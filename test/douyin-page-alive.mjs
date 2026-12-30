@@ -63,18 +63,34 @@ test('reload 命令本身也不回（死页面连 CDP 都不响应）时仍能�
 	assert.ok(Date.now() - t < 12000, 'reload 命令有 5 秒短超时，不能卡死 60 秒')
 })
 
-test('验证码检测认 iframe（rc-verifycenter），不靠 body 文本', () => {
-	// 真机那次滑块挂在独立 iframe 里，body 一个字都没有
+test('验证码检测认可见且有尺寸的 verify iframe，不误报隐藏或过小的 iframe', () => {
+	// 真机那次滑块挂在独立 iframe 里，body 一个字都没有；但页内隐藏 0x0 的 verify iframe 不能误报
 	const js = VERIFY_JS
 	assert.match(js, /rc-verifycenter/, '必须扫 iframe src')
 	assert.match(js, /querySelectorAll\('iframe'\)/, '必须遍历 iframe')
-	// 纯函数级验证：把脚本里的 document 换成假的跑一遍
-	const fakeDoc = (src) => ({
-		body: { innerText: '' },
-		querySelectorAll: (sel) => sel === 'iframe' ? [{ src }] : [],
+	const VERIFY_SRC = 'https://lf-rc1.yhgfb-cn-static.com/obj/rc-verifycenter/rmc-nocaptcha/1.0.0.54/index.html'
+	const makeIframe = (src, { width = 320, height = 240, display = 'block', visibility = 'visible', opacity = '1' } = {}) => ({
+		src,
+		getBoundingClientRect: () => ({ width, height }),
+		style: { display, visibility, opacity },
 	})
-	const run = (doc) => new Function('document', `return ${js}`)(doc)
-	assert.equal(run(fakeDoc('https://lf-rc1.yhgfb-cn-static.com/obj/rc-verifycenter/rmc-nocaptcha/1.0.0.54/index.html')), 'captcha')
-	assert.equal(run(fakeDoc('https://www.douyin.com/sw.js')), '', '无关 iframe 不误报')
-	assert.equal(run(fakeDoc('')), '', '没有 iframe 不误报')
+	const fakeDoc = ({ text = '', iframes = [] } = {}) => ({
+		body: { innerText: text },
+		querySelectorAll: (sel) => sel === 'iframe' ? iframes : [],
+	})
+	const run = (doc) => new Function('document', 'getComputedStyle', `return ${js}`)(doc, (el) => el.style)
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC)] })), 'captcha')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { opacity: '' })] })), 'captcha', 'opacity 空串按默认可见处理')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { width: 120, height: 80 })] })), 'captcha', '恰好 120x80 可见 iframe 仍判定为验证码')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe('https://www.douyin.com/sw.js')] })), '', '无关 iframe 不误报')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe('')] })), '', '空 src iframe 不误报')
+	assert.equal(run(fakeDoc()), '', '没有 iframe 不误报')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { width: 0, height: 0 })] })), '', '隐藏 0x0 verify iframe 不误报')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { display: 'none' })] })), '', 'display:none verify iframe 不误报')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { visibility: 'hidden' })] })), '', 'visibility:hidden verify iframe 不误报')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { opacity: '0' })] })), '', 'opacity:0 verify iframe 不误报')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { width: 119, height: 80 })] })), '', '宽度 < 120 的 verify iframe 不误报')
+	assert.equal(run(fakeDoc({ iframes: [makeIframe(VERIFY_SRC, { width: 120, height: 79 })] })), '', '高度 < 80 的 verify iframe 不误报')
+	assert.equal(run(fakeDoc({ text: '请输入验证码' })), 'sms', 'body 短信验证码文案仍命中 sms')
+	assert.equal(run(fakeDoc({ text: '请完成验证' })), 'captcha', 'body 滑块验证码文案仍命中 captcha')
 })

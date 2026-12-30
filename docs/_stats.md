@@ -10,13 +10,13 @@
 | Node engines | >=22.5.0 |
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
-| `lib/` 文件数 | 157 |
-| `test/` 磁盘 `.mjs` | 422 |
-| 真套件数 | **406**（全部登记在 test 链：406 条） |
+| `lib/` 文件数 | 158 |
+| `test/` 磁盘 `.mjs` | 423 |
+| 真套件数 | **407**（全部登记在 test 链：407 条） |
 | 非套件辅助脚本 | 16（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
-| 日常命令跑的套件数 | 401（= 真套件 − skip 正则命中的套件） |
-| HEAD | `4eaa50f` |
+| 日常命令跑的套件数 | 402（= 真套件 − skip 正则命中的套件） |
+| HEAD | `08636ab` |
 
 ## 机械约束闸
 
@@ -42,6 +42,7 @@
 - `node test/check-no-stash-scripts.mjs` —— 静态检查：仓库里的脚本不能调用 git stash
 - `node test/check-no-undef-client.mjs` —— client.js 是浏览器面板，拼错的名字只会在真宿主里变成 ReferenceError；因此必须走与仓库 no-undef 完全相同的 CLI，而不是另写一套近似规则
 - `node test/check-package-json-format.mjs` —— package.json 的格式必须逐字节等于「JSON 解析后再序列化」的结果
+- `node test/check-path-prefix.mjs` —— 静态检查 + 契约测试：禁止在 lib/ 里手写 + sep / startsWith(...sep) 路径前缀包含判断，统一复用 lib/path-guard.js 的 isInside / remapPathPrefix（PR #527
 - `node test/check-pr-hygiene.mjs` —— PR 增量卫生（scripts/pr-diff-hygiene.mjs）
 - `node test/check-release-version.mjs` —— 静态检查：发版三处版本号必须一致 —— package.json / CHANGELOG.md / README.md
 - `node test/check-rings.mjs` —— 发版四环校验（scripts/check-rings.mjs）

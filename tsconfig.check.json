@@ -18,6 +18,7 @@
 		"lib/gateway.js",
 		"lib/gateway/host-compat.js",
 		"lib/model-prices.js",
+		"lib/path-guard.js",
 		"lib/hostdeps.mjs",
 		"lib/agent-tools.js",
 		"lib/preset-doc.js",

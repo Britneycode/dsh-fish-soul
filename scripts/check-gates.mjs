@@ -34,6 +34,7 @@ export const FAST_GATES = [
 	'test/check-bridge-versions.mjs',
 	'test/check-chromium-suites.mjs',
 	'test/check-channel-enum.mjs',
+	'test/check-path-prefix.mjs',
 	'test/check-no-stash-scripts.mjs',
 	'test/check-package-json-format.mjs',
 	'test/check-ci-workflow-invariants.mjs'

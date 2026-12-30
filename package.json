@@ -69,6 +69,8 @@
 		"test:fast": "node test/parallel.mjs 4 --skip \"douyin|browser\"",
 		"typecheck": "npx --yes -p typescript@7.1.2 tsc -p tsconfig.check.json",
 		"check:fast": "node scripts/check-gates.mjs",
-		"check:undef": "node scripts/check-no-undef.mjs"
+		"check:undef": "node scripts/check-no-undef.mjs",
+		"hooks:install": "git config core.hooksPath .githooks",
+		"verify:panel-ui": "node scripts/panel-ui-check.mjs"
 	}
 }

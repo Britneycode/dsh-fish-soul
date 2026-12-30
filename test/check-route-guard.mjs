@@ -15,9 +15,10 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripCommentsSinglePass } from './_js-scan.mjs';
+import { readJsonBody } from '../lib/routes-body.js';
 
 const dir = join(import.meta.dirname, '..', 'lib');
-const files = readdirSync(dir).filter((f) => /^routes(?:-[\w-]+)?\.js$/.test(f)).sort();
+const files = readdirSync(dir).filter((f) => /^routes(?:-[\w-]+)?\.js$/.test(f) && f !== 'routes-body.js').sort();
 assert.ok(files.length >= 10 && files.includes('routes-scheduled-tasks.js'),
 	`路由文件扫描范围不完整：仅命中 ${files.join(', ')}`);
 
@@ -73,3 +74,34 @@ for (const f of files) {
 
 assert.deepEqual(holes, [], `这些写路由（POST/PUT/DELETE/PATCH）没有 sameOrigin/guard 校验（CSRF 洞）：\n${holes.join('\n')}`);
 console.log(`✓ 写路由 sameOrigin 检查：${files.length} 个路由文件，全部写路由（POST/PUT/DELETE/PATCH）有校验`);
+
+// 规则 2：禁止在路由文件里裸调 `JSON.parse(await readBody(...))`（畸形 JSON 会跳过 400 落入顶层 catch，PR #423 教训）。
+const bareJsonParses = [];
+for (const f of files) {
+	const code = stripCommentsSinglePass(readFileSync(join(dir, f), 'utf8'));
+	code.split('\n').forEach((line, i) => {
+		if (!/\bJSON\.parse\s*\(\s*await\s+readBody\s*\(/.test(line)) return;
+		if (/\btry\s*\{/.test(line)) return;
+		bareJsonParses.push(`${f}:${i + 1} ${line.trim().slice(0, 90)}`);
+	});
+}
+assert.deepEqual(
+	bareJsonParses,
+	[],
+	'这些路由裸调 JSON.parse(await readBody(...))，畸形 JSON 会绕过 400 响应：\n'
+	+ bareJsonParses.join('\n')
+	+ '\n怎么改：改用 lib/routes-body.js 的 readJsonBody(req, send, ...)，或显式 try/catch 返回 400。'
+);
+
+// readJsonBody 契约单测：合法对象放行，空串按 {}，畸形 JSON 与非对象载荷一律回 400 + null
+{
+	const sent = [];
+	const send = (code, obj) => sent.push({ code, obj });
+	assert.deepEqual(await readJsonBody({}, send, { readBodyImpl: async () => '{"a":1}' }), { a: 1 });
+	assert.deepEqual(await readJsonBody({}, send, { readBodyImpl: async () => '' }), {});
+	assert.equal(await readJsonBody({}, send, { readBodyImpl: async () => '{bad' }), null);
+	assert.equal(sent.at(-1)?.code, 400, '畸形 JSON 必须回 400');
+	assert.equal(await readJsonBody({}, send, { readBodyImpl: async () => '[1,2]' }), null);
+	assert.equal(sent.at(-1)?.code, 400, '非对象 JSON 必须回 400');
+}
+console.log(`✓ 路由 JSON 400 边界检查：${files.length} 个路由文件，0 处裸 JSON.parse(await readBody(...))`);

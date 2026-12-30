@@ -16,6 +16,7 @@
 		"lib/soul-memory.js",
 		"lib/life.js",
 		"lib/gateway.js",
+		"lib/gateway/host-compat.js",
 		"lib/model-prices.js",
 		"lib/hostdeps.mjs",
 		"lib/agent-tools.js",

@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseUndefDiagnostics } from '../scripts/check-no-undef.mjs';
+import { collectSyntaxTargets } from '../scripts/check-syntax.mjs';
 
 const root = join(import.meta.dirname, '..');
 const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
@@ -109,6 +110,17 @@ assert.match(
 	/node scripts\/check-no-undef\.mjs/,
 	'CI 的 npm-test 必须运行 scripts/check-no-undef.mjs'
 );
+assert.match(
+	npmTestBody,
+	/node scripts\/check-syntax\.mjs/,
+	'CI 快速闸必须运行递归语法检查 scripts/check-syntax.mjs（防止新增 lib 子目录漏检）'
+);
+{
+	const targets = collectSyntaxTargets(root);
+	assert.ok(targets.includes('lib/gateway/host-compat.js'), '递归语法检查必须覆盖 lib/gateway/ 子目录');
+	assert.ok(targets.includes('wechat/adapter.mjs'), '递归语法检查必须覆盖 wechat/ 目录');
+	assert.ok(targets.includes('scripts/check-syntax.mjs'), '递归语法检查必须覆盖受跟踪 scripts/');
+}
 
 // check-no-undef 诊断过滤单元测试
 {

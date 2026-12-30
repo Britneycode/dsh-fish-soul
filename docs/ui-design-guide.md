@@ -43,6 +43,7 @@
 | 羊皮气泡 | `--fs-bubble-me-bg` | `#2e2b26` | 示例对话与问客服里我方气泡底色 |
 | 暖象牙细线 | `--border-hairline` | `rgba(244,238,228,.08)` | `1px` 行分隔与卡片描边（别名 `--fs-line`） |
 | 暖象牙强线 | `--border-subtle` | `rgba(244,238,228,.145)` | 输入框描边、外框描边与强分隔（别名 `--fs-line-strong`） |
+| 交互态强边 | `--fs-border-interactive` | `rgba(244,238,228,.24)` | 按钮/输入框/下拉悬停描边、激活分段/页签边线与静息开关轮廓 |
 | 中性交互态 | `--bg-hover` / `--bg-active` | `rgba(244,238,228,.055)` / `rgba(244,238,228,.095)` | 悬停、按下背景以及 info 标签底色 |
 | 语义成功 | `--status-success` | `#4cb387` | 已连接圆点、已完成引导项 |
 | 语义警告 | `--status-warn` | `#dda34f` | 索引过期、配额警告、待核实提醒 |
@@ -66,6 +67,7 @@
 | 轻雾气泡 | `--fs-bubble-me-bg` | `#eef0f3` | 我方对话气泡底色 |
 | 中性细线 | `--border-hairline` | `rgba(0,0,0,.075)` | `1px` 行分隔与卡片描边（别名 `--fs-line`） |
 | 中性强线 | `--border-subtle` | `rgba(0,0,0,.135)` | 输入框与外框描边（别名 `--fs-line-strong`） |
+| 交互态强边 | `--fs-border-interactive` | `rgba(0,0,0,.22)` | 悬停描边、激活分段/页签边线与静息开关轮廓 |
 | 中性交互态 | `--bg-hover` / `--bg-active` | `rgba(0,0,0,.042)` / `rgba(0,0,0,.078)` | 悬停、按下与中性标签底色 |
 | 语义状态色 | `--status-success` / `--status-warn` / `--status-error` | `#237352` / `#8f5a10` / `#b3382e` | 成功、警告、错误（浅色下 `--fs-danger-fill` 复用 `--status-error`） |
 
@@ -97,23 +99,26 @@ Tip 010 纯透液态玻璃只允许用在**首屏总览块**（`.fs-life-overvie
 
 在 `html.fs-lg-url` 就绪时，`url(#fs-lg-*)` 滤镜必须排在 `blur(...) saturate(...) brightness(...)` 之后，以便 Chromium 在一次 pass 内合成。`@media (prefers-reduced-transparency: reduce)` 会自动撤掉 `backdrop-filter` 和环境光渐变，回落到实色表面。
 
-## 3. 排版与圆角刻度
+## 3. 间距、排版与圆角刻度
 
-### 3.1 字体与字号
+### 3.1 4/8pt 间距与控件高度令牌
 
-UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: 13px; line-height: 20px; -webkit-font-smoothing: antialiased`）。代码、日志、键帽与 ID 使用 `--fs-mono`（`"JetBrains Mono", SFMono-Regular, ui-monospace, Menlo, Consolas, "Liberation Mono", monospace`）。
+所有 `padding`、`margin`、`gap` 均取自 `:is(.fs,.fs-page-shell)` 上的 4/8pt 阶梯令牌（仅极紧凑的轨道内隙保留 `2px` / `1.5px`）：
 
-| 元素 | 字号 / 行高 | 字重 / 字距 | 代表类 |
+- 间距：`--fs-space-1: 4px`、`--fs-space-2: 8px`、`--fs-space-3: 12px`、`--fs-space-4: 16px`、`--fs-space-6: 24px`、`--fs-space-8: 32px`、`--fs-space-12: 48px`。
+- 行内控件高度：`--fs-ctl-sm: 28px`（顶栏 `.fs-tab`、`.fs-qj-trigger`、`.fs-guide-btn`），`--fs-ctl-md: 32px`（`.fs-btn`、`.fs-input`、`.fs-native-input`、`.fs-number`、`.fs-select-trigger`、`.fs-seg` 外框）。
+
+### 3.2 字体与字号（4 阶 × 4pt 行高）
+
+UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: var(--fs-text-body); line-height: var(--fs-lh-body); -webkit-font-smoothing: antialiased`）。代码、日志、键帽与 ID 使用 `--fs-mono`（`"JetBrains Mono", SFMono-Regular, ui-monospace, Menlo, Consolas, "Liberation Mono", monospace`）。
+
+| 元素 | 令牌 / 字号行高 | 字重 / 字距 | 代表类 |
 |---|---|---|---|
-| 主标题 | `16px / 22px` | `600`，`-0.015em` | `.fs-main-title` |
-| 总览/KPI 主值 | `16px / 22px` | `600` | `.fs-usage-kpi-val` |
-| 卡片焦点标题 | `15px / 21px` | `600` | `.fs-now-title`、`.fs-person-hero-name`（确认框 `.fs-confirm-title` 行高 `22px`） |
-| 品牌字标 | `13px / 20px`（顶栏内 `14px`） | `600`，`-0.015em` | `.fs-brand` |
-| 正文、行标题、输入值 | `13px / 20px` | `400` 至 `600` | `.fs`、`.fs-row-label`、`.fs-input`、`.fs-empty-title` |
-| 分组标题 | `12px / 18px` | `600`（无额外字距） | `.fs-group-head` |
-| 说明、提示与气泡文案 | `12px / 19px` | `400` | `.fs-row-desc`、`.fs-row-hint`、`.fs-tip-pop`、`.fs-item-sub`、`.fs-prompt-desc` |
-| 元信息、单位与按钮 | `12px / 18px` | `400` 至 `500` | `.fs-row-meta`、`.fs-unit`、`.fs-btn`、`.fs-diag-time` |
-| 徽标、图表刻度、键帽 | `11px / 15px` 至 `16px`（`.fs-kbd` 为 `10px`） | `400` 至 `600` | `.fs-tag`、`.fs-usage-col-lbl`、`.fs-tab-key` |
+| 主标题 / KPI 主值 | `--fs-text-title / --fs-lh-title`（`16px / 24px`） | `600`，`-0.02em` | `.fs-main-title`、`.fs-usage-kpi-val`、`.fs-now-title`、`.fs-person-hero-name`、`.fs-confirm-title`、`.fs-md-h1` |
+| 正文、品牌字标、行标题、输入值 | `--fs-text-body / --fs-lh-body`（`13px / 20px`） | `400` 至 `600` | `.fs`、`.fs-brand`、`.fs-row-label`、`.fs-input`、`.fs-tab`、`.fs-seg-btn`、`.fs-empty-title` |
+| 单行次级信息、分组标题、按钮 | `--fs-text-sub / --fs-lh-sub`（`12px / 16px`） | `400` 至 `600` | `.fs-group-head`（`600`）、`.fs-btn`、`.fs-unit`、`.fs-row-meta`、`.fs-fold-head`、`.fs-fold-meta`、`.fs-diag-time`、`.fs-toast` |
+| 多行说明、提示、气泡与报告 | `--fs-text-sub / --fs-lh-prose`（`12px / 20px`） | `400` | `.fs-row-desc`、`.fs-row-hint`、`.fs-tip-pop`、`.fs-item-sub`、`.fs-prompt-desc`、`.fs-step-body`、`.fs-report`、`.fs-md-code` |
+| 徽标、图表刻度、键帽 | `--fs-text-micro / --fs-lh-micro`（`11px / 16px`；键帽/撤销按钮行高 `1`） | `400` 至 `600` | `.fs-tag`、`.fs-usage-kpi-label`、`.fs-usage-col-lbl`、`.fs-usage-axis`、`.fs-usage-peak`、`.fs-kbd`、`.fs-qj-section` |
 
 中文排版强制规则：
 
@@ -122,20 +127,17 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: 13px; line-heigh
 - 短标题用 `text-wrap: balance`，长说明与报错文案用 `text-wrap: pretty`。
 - 禁止使用 `Inter` 或通用衬线体（`Times New Roman`、`Georgia`、`Garamond`）。
 
-### 3.2 同心圆角与连续曲率
+### 3.3 同心圆角与连续曲率（5 阶令牌）
 
 嵌套容器遵循 `r = R - p` 的递减圆角：
 
-| 层级 | 圆角 | 代表类 |
+| 令牌 | 圆角 | 代表类 |
 |---|---|---|
-| 面板外框 | `16px` | `.fs`、`.fs-standalone .fs-side`、`.fs-settings .fs-side` |
-| 分组卡片、折叠块、弹窗 | `14px` | `.fs-pane .fs-group`、`.fs-fold`、`.fs-onboarding`、`.fs-qj-dialog`、`.fs-confirm-dialog` |
-| 液态玻璃总览块、二维码外框 | `12px` | `.fs-usage-kpis`、`.fs-usage-daily`、`.fs-person-hero`、`.fs-persona-hero`、`.fs-qr img` |
-| 子卡片、子折叠、输入舱、卡片项 | `10px` | `.fs-schedule`、`.fs-group .fs-fold`、`.fs-persona-card`、`.fs-task-card`、`.fs-dock`、`.fs-sticker` |
-| 输入框、下拉、分段、提醒条、截图框 | `8px` | `.fs-input`、`.fs-number`、`.fs-select-trigger`、`.fs-seg`、`.fs-notice`、`.fs-step`、`.fs-shot` |
-| 按钮、日志块、分段指示块 | `6px` | `.fs-btn`、`.fs-seg-ind`、`.fs-seg-btn`、`.fs-report` |
-| 图标按钮、键帽、气泡尾角 | `4px` | `.fs-icon-btn`、`.fs-tab-key`、`.fs-kbd`、`.fs-bubble` 尾角 |
-| 开关、胶囊、标签、进度条、圆点 | `999px` / `50%` | `.fs-switch`、`.fs-tag`、`.fs-pill`、`.fs-tab-ind`、`.fs-track`、`.fs-toast`、`.fs-dot` |
+| `--fs-radius-lg` | `16px` | `.fs`、`.fs-side`、`.fs-standalone .fs-side`、`.fs-settings .fs-side` |
+| `--fs-radius-md` | `12px` | `.fs-pane .fs-group`、`.fs-fold`、`.fs-onboarding`、`.fs-usage-kpis`、`.fs-usage-daily`、`.fs-person-hero`、`.fs-persona-hero`、`.fs-schedule`、`.fs-persona-card`、`.fs-task-card`、`.fs-dock`、`.fs-sticker`、`.fs-qj-dialog`、`.fs-confirm-dialog`、`.fs-qr img` |
+| `--fs-radius-sm` | `8px` | `.fs-btn`、`.fs-tab`、`.fs-input`、`.fs-number`、`.fs-select-trigger`、`.fs-seg`、`.fs-notice`、`.fs-step`、`.fs-shot`、`.fs-qj-trigger`、`.fs-guide-btn`、`.fs-report`、`.fs-md-code`（内部 `.fs-seg-ind`/`.fs-seg-btn` 用 `calc(var(--fs-radius-sm) - 2px)` = `6px` 保持同心） |
+| `--fs-radius-xs` | `4px` | `.fs-icon-btn`、`.fs-kbd`、`.fs-number-steps button`、`.fs-usage-bar`、`.fs-skel-line`、`.fs-md-inline-code`、`.fs-bubble` 尾角 |
+| `--fs-radius-pill` | `999px` / `50%` | `.fs-switch`、`.fs-tag`、`.fs-pill`、`.fs-tab-ind`、`.fs-group-ind`、`.fs-track`、`.fs-toast`、`.fs-dot`、头像 |
 
 支持 `corner-shape: superellipse(1.25)` 的浏览器会为矩形容器和控件自动启用超椭圆曲率，胶囊和圆点保持 `round`。
 
@@ -143,12 +145,12 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: 13px; line-heigh
 
 ### 4.1 布局骨架与吸顶导航
 
-- 外层 `.fs-host` 声明 `container-type: inline-size`。所有窄屏断点走 `@container (max-width:720px)`，不依赖视口媒体查询，确保设置页弹窗变窄时也能正确折叠。
-- 宽容器下工作台最大宽度 `1180px`，主内容列 `.fs-main` 居中且 `max-width: 800px`、左右内边距 `32px`、分组卡片间 `.fs-pane` 的 `gap` 为 `20px`。
+- 外层 `.fs-host` 声明 `container-type: inline-size`。全部窄屏覆盖合并在唯一的 `@container (max-width:720px)` 块内，不依赖视口媒体查询，确保设置页弹窗变窄时也能正确折叠。
+- 宽容器下工作台最大宽度 `1180px`（`.fs` 直接使用纯净 `--bg-sidebar` 底色，不叠多余径向光晕），主内容列 `.fs-main` 居中且 `max-width: 800px`、内边距 `24px 32px 32px`、分组卡片间 `.fs-pane` 的 `gap` 为 `16px`。`.fs-main-head` 去掉底边线与冗余面包屑（已移除 `.fs-crumb-group`、`.fs-crumb-sep`、`.fs-tab-key`），让 `16px / 24px` 主标题直接清晰立住。
 - 顶部双层吸顶导航 `.fs-side`（`position: sticky; top: 0; z-index: 4`）：
-  - 一级分组行 `.fs-group-row`（宽 `48px` / 窄 `44px`）：六大分组 `记忆 / 角色 / 日常 / 平台 / 模型 / 系统` + 陶红下划线滑动指示器 + 右侧快速跳转（`⌘K` / `Ctrl K`）和「使用引导」按钮。
-  - 二级页签行 `.fs-subnav-row`（宽 `44px` / 窄 `42px`）：横向单行胶囊页签，带液态玻璃滑块；支持滚动边缘渐隐遮罩（`animation-timeline: scroll(self inline)`）。
-- 窄容器（`<= 720px`）下：文本输入框、下拉触发器、分段控件所在的 `.fs-row` 自动转为纵向堆叠，标题占满宽度、控件左对齐；`.fs-tip-pop` 改为相对行宽展开避免溢出；快速跳转隐藏文字与键帽只留图标。
+  - 一级分组行 `.fs-group-row`（宽 `48px` / 窄 `44px`）：六大分组 `记忆 / 角色 / 日常 / 平台 / 模型 / 系统` + 陶红下划线滑动指示器 + 右侧同款兄弟触发器 `.fs-qj-trigger`（`⌘K` / `Ctrl K`）与 `.fs-guide-btn`（`28px` 高，`8px` 圆角）。
+  - 二级页签行 `.fs-subnav-row`（宽 `44px` / 窄 `40px`）：横向单行胶囊页签，带高对比液态玻璃滑块；支持滚动边缘渐隐遮罩（`animation-timeline: scroll(self inline)`）。
+- 窄容器（`<= 720px`）下：文本输入框、下拉触发器、分段控件所在的 `.fs-row` 自动转为纵向堆叠，标题占满宽度、控件左对齐；`.fs-tip-pop` 改为相对行宽展开避免溢出；快速跳转和「使用引导」隐藏文字与键帽只留图标。
 - 浮层（`QuickJump`、`useConfirm`）必须挂在 `.fs` 根层级（`z-index: 1050` / `1060`），不要放进 `.fs-side`（`z-index: 4`）内部以免被层叠上下文锁住。
 
 ### 4.2 动效与无障碍
@@ -453,8 +455,8 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) :is(.my-plat,.my-plat-
 .my-plat :is(input,textarea,pre,code){text-autospace:no-autospace;text-spacing-trim:normal}
 :where(.my-plat) :where(button,input,select,textarea){font:inherit;color:inherit}
 .my-plat :where(button,a,input,select,textarea,summary):focus-visible{outline:2px solid var(--micro-accent);outline-offset:2px}
-.my-plat-group{display:flex;flex-direction:column;gap:0;padding:14px 18px 8px;border:1px solid var(--border-hairline);border-radius:14px;background:var(--bg-surface)}
-.my-plat-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:7px 0;border-bottom:1px solid var(--border-hairline)}
+.my-plat-group{display:flex;flex-direction:column;gap:0;padding:16px 16px 8px;border:1px solid var(--border-hairline);border-radius:12px;background:var(--bg-surface)}
+.my-plat-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:48px;padding:8px 0;border-bottom:1px solid var(--border-hairline)}
 .my-plat-row:last-child{border-bottom:0}
 .my-plat-input{height:32px;padding:0 10px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-control);color:var(--fg-primary)}
 .my-plat-input:focus-visible{outline:none;border-color:color-mix(in srgb,var(--micro-accent) 68%,var(--border-subtle));box-shadow:var(--focus-ring)}

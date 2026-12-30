@@ -68,5 +68,50 @@ try {
  db.prepare("UPDATE memory SET owner_id='user:z' WHERE id=?").run(src2);
  assert.equal(db.prepare('SELECT status FROM memory WHERE id=?').get(w2).status,'active','搬主人不该把周记标废');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM vec WHERE memory_id=?').get(w2).n,1,'周记的向量不该被删');
+ {
+  const { mock } = await import('node:test');
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  try {
+   let ticks = 0;
+   const timed = new WeeklyCompressor({ db, clock, worker, getConfig: () => ({ weeklyAuto: true }), callLlm: async () => '本周发生了一些事情' });
+   timed.runOne = async () => { ticks++; return { ok: true, empty: true }; };
+   timed.start(30 * 60_000);
+   const firstInitial = timed.initial, firstTimer = timed.timer;
+   timed.start(30 * 60_000);
+   assert.ok(timed.initial && timed.timer, '二次 start 后仍应有定时器');
+   assert.notEqual(timed.initial, firstInitial, '二次 start 应换掉旧 initial');
+   assert.notEqual(timed.timer, firstTimer, '二次 start 应换掉旧 timer');
+   mock.timers.tick(60000);
+   await Promise.resolve();
+   await Promise.resolve();
+   assert.equal(ticks, 1, '二次 start 不能让 initial 定时器打两次');
+   timed.stop();
+   assert.equal(timed.initial, null, 'stop 后 initial 必须为 null');
+   assert.equal(timed.timer, null, 'stop 后 timer 必须为 null');
+  } finally { mock.timers.reset(); }
+ }
+ {
+  let rejectLlm;
+  const pending = new WeeklyCompressor({
+   db, clock, worker, getConfig: () => config,
+   callLlm: (_p, opts = {}) => new Promise((_resolve, reject) => {
+    rejectLlm = reject;
+    opts.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+   })
+  });
+  add('停止时仍待压缩的来源', { private: true });
+  const running = pending.runOne();
+  const started = Date.now();
+  while (typeof rejectLlm !== 'function') {
+   if (Date.now() - started > 2000) throw new Error('callLlm 未进入等待');
+   await new Promise((r) => setTimeout(r, 5));
+  }
+  pending.stop();
+  const stopped = await running;
+  assert.equal(stopped.ok, false);
+  assert.equal(stopped.error, '周记已停止');
+  assert.equal(pending.failStreak, 0, '干净 stop 不能增加 failStreak');
+  assert.equal(pending.retryAfter, 0, '干净 stop 不能设置 retryAfter');
+ }
  console.log('✓ 周记分周分隐私范围、保留原文和来源、失效保护、并发及失败安全、路由权限');
 } finally {db.close();rmSync(home,{recursive:true,force:true});}

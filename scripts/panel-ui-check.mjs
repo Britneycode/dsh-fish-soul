@@ -150,10 +150,21 @@ export function buildHarnessHtml({ theme = 'dark', mode = 'main' } = {}) {
     for (const [k, v] of Object.entries(node.props || {})) {
       if (v === undefined || v === null || k === 'children' || k === 'key') continue;
       if (k === 'className') { el.setAttribute('class', String(v)); continue; }
-      if (k === 'style' && typeof v === 'object') { Object.assign(el.style, v); continue; }
+      if (k === 'style' && typeof v === 'object') {
+        for (const [sk, sv] of Object.entries(v)) {
+          if (sv === undefined || sv === null) continue;
+          if (sk.startsWith('--')) el.style.setProperty(sk, String(sv));
+          else el.style[sk] = sv;
+        }
+        continue;
+      }
       if (k === 'ref') { if (typeof v === 'function') v(el); else if (v && typeof v === 'object') v.current = el; continue; }
       if (k.startsWith('on') && typeof v === 'function') { el.addEventListener(k.slice(2).toLowerCase(), v); continue; }
-      if (typeof v === 'boolean') { if (v) el.setAttribute(k, ''); continue; }
+      if (typeof v === 'boolean') {
+        if (k.startsWith('aria-') || k.startsWith('data-')) { el.setAttribute(k, String(v)); continue; }
+        if (v) el.setAttribute(k, '');
+        continue;
+      }
       el.setAttribute(k, String(v));
     }
     (node.children || []).forEach((c, i) => el.appendChild(toDom(c, path + '.' + i)));
@@ -250,6 +261,29 @@ function startStubServer() {
 			}
 			if (u.pathname.endsWith('/ext-platforms/state')) {
 				res.end(JSON.stringify({ ok: true, platforms: [] }));
+				return;
+			}
+			if (u.pathname.endsWith('/retrieval/state')) {
+				res.end(JSON.stringify({
+					ok: true,
+					config: {
+						enabled: true,
+						baseURL: 'https://api.example.invalid/v1',
+						hasApiKey: true,
+						apiKeyMasked: 'sk-••••••1234',
+						model: 'text-embedding-3-small',
+						fusionMethod: 'rrf',
+						channelScope: 'channel',
+						topK: 5,
+						tokenBudget: 1200
+					},
+					vecMeta: { status: 'ready', dim: 1536, lastProbeLatencyMs: 124, modelId: 'text-embedding-3-small' },
+					coverage: { totalActiveCount: 320, vectorizedCount: 320 }
+				}));
+				return;
+			}
+			if (u.pathname.endsWith('/memory/state')) {
+				res.end(JSON.stringify({ ok: true, autoExtract: true, idleMinutes: 15, transcriptReview: false, pending: 3, running: false, last: null }));
 				return;
 			}
 			res.end(JSON.stringify({ ok: true, config: {}, items: [], memories: [], people: [], sessions: [], steps: [] }));

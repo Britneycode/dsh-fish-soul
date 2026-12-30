@@ -275,6 +275,45 @@ try {
 	for (let i = 0; i < 40 && !died; i++) { await sleep(200); died = !alive(pid2); }
 	assert.deepEqual([host2.status().state, host2.paused, died], ['paused', true, true]);
 	ok('插件卸载只断开、新实例直接连上；设置页关闭 = 真关 + 暂停');
+
+	// 7 dispose() 竞态与定时器/队列清理回归
+	{
+		let releaseDetect;
+		let launched = 0;
+		const hRace = new DouyinHost({
+			db, port: PORT + 1, getConfig: () => pref,
+			detect: () => new Promise((r) => { releaseDetect = r; }),
+			launch: async () => { launched++; throw new Error('不该被调用'); },
+		});
+		const startP = hRace.start({ resume: true });
+		await sleep(10);
+		hRace.dispose();
+		releaseDetect([found[0]]);
+		assert.equal(await startP, false, 'dispose 后 start() 必须返回 false');
+		assert.equal(launched, 0, 'detect() 期间 dispose() 后不能再调用 launch()');
+
+		const hQueue = new DouyinHost({ db, port: PORT + 2, getConfig: () => pref });
+		hQueue.tidyWindow = async () => {};
+		let releaseFirst;
+		const first = hQueue.exclusive('占位', () => new Promise((r) => { releaseFirst = r; }), { maxMs: 5000 });
+		const waiter = hQueue.exclusive('排队', async () => 'ok', { maxMs: 5000 });
+		const fakeBrowser = { sessionId: 's1', targetId: 't1', ready: true, isAlive: () => true, detach: () => {} };
+		hQueue.browser = fakeBrowser;
+		hQueue.state = 'running';
+		hQueue.onEvent(fakeBrowser, { method: 'Target.targetDestroyed', params: { targetId: 't1' } });
+		hQueue.onDead(fakeBrowser, 1);
+		assert.ok(hQueue._eventTimer !== null && hQueue._deadTimer !== null, 'onEvent 与 onDead 应记录定时器');
+		hQueue.dispose();
+		assert.equal(hQueue.retryTimer, null);
+		assert.equal(hQueue._eventTimer, null);
+		assert.equal(hQueue._probeTimer, null);
+		assert.equal(hQueue._deadTimer, null);
+		await assert.rejects(waiter, /已停止/, 'dispose() 必须拒绝排队中的 exclusive() waiter');
+		await assert.rejects(hQueue.exclusive('新任务', async () => 1), /已停止/, 'dispose() 后的 exclusive() 必须立即拒绝');
+		releaseFirst();
+		await first.catch(() => {});
+	}
+	ok('dispose() 竞态：detect 中断不 launch、拒绝排队 waiter、清理全部生命周期定时器');
 	console.log('\n抖音浏览器测试全部通过');
 } finally {
 	try { host.dispose(); } catch { /* 已断 */ }

@@ -203,5 +203,42 @@ test('exclusive 超时后不放锁，避免下一件事和它并发动同一个�
   assert.ok(fastIdx > slowEndIdx, `第二件事必须排在收尾之后（实际顺序：${order.join(' → ')}）`);
 });
 
+// ── ⑦ pollOnce 并发重入防护 ─────────────────────────────────────────────────
+test('抖音 pollOnce：host.start() pending 期间并发调用只执行一次 consumePushFrames / pollInner', async () => {
+  const { DouyinChannel } = await import('../lib/channels/douyin.js');
+  let releaseStart;
+  let starts = 0;
+  let consumes = 0;
+  let inners = 0;
+  const host = {
+    running: false,
+    paused: false,
+    state: 'stopped',
+    loggedIn: true,
+    start: () => new Promise((r) => {
+      starts++;
+      releaseStart = () => { host.running = true; host.state = 'running'; r(true); };
+    }),
+    exclusive: async (_l, fn) => await fn(),
+  };
+  const ch = new DouyinChannel({
+    db, host, getConfig: () => ({ enabled: true }), log: () => {}, onMessage: async () => ({ queued: true }),
+    driver: { checkLogin: async () => true, list: async () => ({ ok: true, conversations: [] }) },
+  });
+  ch.consumePushFrames = async () => { consumes++; };
+  ch.pollInner = async () => { inners++; };
+  ch.sweepInbox = () => {};
+
+  const p1 = ch.pollOnce();
+  const p2 = ch.pollOnce();
+  assert.equal(ch.polling, true, 'pollOnce 必须在 await host.start() 前同步置位 polling');
+  releaseStart();
+  await Promise.all([p1, p2]);
+  assert.equal(starts, 1, 'host.start() 只该调用一次');
+  assert.equal(consumes, 1, 'consumePushFrames 只该执行一次');
+  assert.equal(inners, 1, 'pollInner 只该执行一次');
+  assert.equal(ch.polling, false, '结束后 polling 必须复位为 false');
+});
+
 test.after(() => db.close());
 console.log('timer-safety ok');

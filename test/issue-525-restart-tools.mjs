@@ -1,0 +1,248 @@
+/**
+ * #525 回归测试：DSH 重启后宿主自行恢复旧鱼会话（绕过 setupAgent / ensureSession），
+ * AgentVisibleTools 的 WeakMap 为空时仍须惰性解析条件工具可见性。
+ *
+ * 覆盖：
+ * 1) 单元语义：无 fallback 向后兼容、fallback 过滤未注册名、显式 set(agent, []) 优先、不负缓存且配置实时生效
+ * 2) 回退顺序与隔离：活跃鱼会话恢复、普通 DSH 会话返回空（#455）、retired/archived 行返回空、
+ *    #534 活跃空槽 turn（channelId: ''）fail-closed 不回退、已过期 sessions 条目跳过、启动期 gateway 未就绪不负缓存
+ * 3) 真实插件装配（apply）：宿主直接用从未经过 setupAgent/ensureSession 的恢复 Agent 调 tools.get / getAll，
+ *    校验条件工具恢复、isRestrictedNativeToolScope 一致性、普通 DSH / retired / archived / #534 空槽隔离
+ */
+import assert from 'node:assert/strict';
+import { tmpHome } from './_tmp.mjs';
+
+const home = tmpHome('dsh-issue-525-');
+process.env.DSH_HOME = home;
+process.env.DSH_HOST_MODULES = '';
+
+const { AgentVisibleTools, createAgentToolFallback } = await import('../lib/agent-tools.js');
+const { isRestrictedNativeToolScope } = await import('../lib/gateway/host-compat.js');
+const { openDatabase, insertChatSession, setChatSessionStatus, findChatSessionBySessionId } = await import('../lib/db.js');
+const { apply, testHooks } = await import('../lib/index.js');
+
+const ok = (msg) => console.log('✓', msg);
+const MEMORY_TOOLS = ['remember', 'recall', 'forget', 'chat_search'];
+const MASTER_CONDITIONAL = [
+	...MEMORY_TOOLS,
+	'send_elsewhere',
+	'say_in_group',
+	'send_file_to_qq',
+	'scheduled_tasks_list',
+	'scheduled_tasks_update'
+];
+
+// ── 1) AgentVisibleTools 单元语义 ──
+{
+	// 无 fallback 时保持向后兼容：未 set 的 Agent 返回 []
+	const plain = new AgentVisibleTools();
+	plain.register({ name: 'remember' });
+	const cold = { id: 'cold-plain' };
+	assert.deepEqual(plain.namesFor(cold), []);
+	assert.equal(plain.get('remember', cold), undefined);
+	assert.deepEqual(plain.getAll(cold), []);
+	assert.equal(plain.get('remember')?.name, 'remember', '无 scope 全局视图保持可见');
+	assert.deepEqual(plain.getAll().map((d) => d.name), ['remember']);
+
+	// 带 fallback：未注册工具名被过滤；显式 set(agent, []) 优先于 fallback；不负缓存且跟随动态配置
+	let dynamicNames = [];
+	const reg = new AgentVisibleTools({
+		fallbackNames: (agent) => (agent.id === 'fish-dyn' ? [...dynamicNames, 'not_registered'] : [])
+	});
+	reg.register({ name: 'remember' });
+	reg.register({ name: 'fish_search' });
+
+	const dyn = { id: 'fish-dyn' };
+	assert.deepEqual(reg.namesFor(dyn), [], '启动期空结果不抛错');
+	assert.equal(reg.get('remember', dyn), undefined);
+	dynamicNames = ['remember', 'fish_search'];
+	assert.deepEqual(reg.namesFor(dyn).sort(), ['fish_search', 'remember'], '不负缓存空集，动态变化即时可见');
+	assert.equal(reg.get('not_registered', dyn), undefined, '未注册名字被过滤');
+	assert.deepEqual(reg.getAll(dyn).map((d) => d.name).sort(), ['fish_search', 'remember']);
+
+	// 配置关闭后即时消失
+	dynamicNames = ['remember'];
+	assert.deepEqual(reg.namesFor(dyn), ['remember'], '不写入 WeakMap，配置关闭后即时生效');
+
+	// 显式 set(agent, []) 覆盖 fallback
+	reg.set(dyn, []);
+	assert.deepEqual(reg.namesFor(dyn), [], '显式 set(agent, []) 必须压过 fallback');
+	assert.equal(reg.get('remember', dyn), undefined);
+	assert.deepEqual(reg.getAll(dyn), []);
+
+	// 非对象 scope 安全返回空
+	assert.deepEqual(reg.namesFor(null), []);
+	ok('AgentVisibleTools：兼容默认空行为、过滤未注册名、不负缓存、显式 set([]) 优先');
+}
+
+// ── 2) createAgentToolFallback 回退顺序与边界 ──
+{
+	const db = openDatabase();
+	try {
+		const now = Date.now();
+		insertChatSession(db, { channel: 'qq', channelId: 'private:10001', sessionId: 's-retired', workspacePath: '', title: '旧会话', nowMs: now });
+		setChatSessionStatus(db, 's-retired', 'retired');
+		insertChatSession(db, { channel: 'qq', channelId: 'private:10001', sessionId: 's-archived', workspacePath: '', title: '归档会话', nowMs: now });
+		setChatSessionStatus(db, 's-archived', 'archived');
+		insertChatSession(db, { channel: 'qq', channelId: 'private:10001', sessionId: 's-expired', workspacePath: '', title: '轮末过期', nowMs: now });
+		setChatSessionStatus(db, 's-expired', 'retired');
+		insertChatSession(db, { channel: 'qq', channelId: 'private:10001', sessionId: 's-active', workspacePath: '', title: '主人', nowMs: now });
+		db.prepare(`INSERT INTO chat_session (channel, channel_id, session_id, workspace_path, title, created_at, status)
+			VALUES ('qq', 'private:10001', 's-empty-slot', '', '共享空槽', ?, 'active')`).run(now);
+		assert.equal(findChatSessionBySessionId(db, 's-active')?.status, 'active');
+		assert.equal(findChatSessionBySessionId(db, 's-empty-slot')?.status, 'active');
+
+		let gw = null;
+		const sessions = new Map();
+		const fallback = createAgentToolFallback({
+			getGateway: () => gw,
+			sessions,
+			db,
+			findSessionById: findChatSessionBySessionId,
+			getVisibleToolNames: () => (ch) => (ch === 'private:10001' ? ['remember', 'send_elsewhere'] : ch === 'douyin:peer' ? ['remember'] : [])
+		});
+		const reg = new AgentVisibleTools({ fallbackNames: fallback });
+		reg.register({ name: 'remember' });
+		reg.register({ name: 'send_elsewhere' });
+
+		// 启动期 gateway 尚未赋值：返回 [] 且不负缓存
+		const active = { id: 's-active' };
+		assert.deepEqual(reg.namesFor(active), []);
+		gw = { turns: new Map() };
+		assert.deepEqual(reg.namesFor(active).sort(), ['remember', 'send_elsewhere'], 'gateway 就绪后立刻恢复');
+
+		// 普通 DSH 会话返回 []
+		assert.deepEqual(reg.namesFor({ id: 'ordinary-dsh' }), []);
+		assert.deepEqual(reg.namesFor({}), []);
+
+		// retired / archived 不恢复
+		assert.deepEqual(reg.namesFor({ id: 's-retired' }), []);
+		assert.deepEqual(reg.namesFor({ id: 's-archived' }), []);
+
+		// #534 活跃空槽（channelId: ''）fail-closed，即使 sessions 与 DB 均指向 QQ 主人也不能回退
+		sessions.set('s-empty-slot', { channelId: 'private:10001' });
+		gw.turns.set('s-empty-slot', { channelId: '' });
+		assert.deepEqual(reg.namesFor({ id: 's-empty-slot' }), [], '#534 空槽不得泄漏主人通道工具');
+
+		// 共享会话活跃轮为抖音时按活跃轮通道走，不拿 DB 的 QQ 主人通道
+		gw.turns.set('s-empty-slot', { channelId: 'douyin:peer' });
+		assert.deepEqual(reg.namesFor({ id: 's-empty-slot' }), ['remember']);
+
+		// 已过期 sessions 条目跳过，改看 DB（s-expired 已 retired -> []）
+		sessions.set('s-expired', { channelId: 'private:10001', expiredAtTurnEnd: now });
+		assert.deepEqual(reg.namesFor({ id: 's-expired' }), [], 'expiredAtTurnEnd 条目不得继续生效');
+
+		// 未过期 sessions 条目（且无活跃轮）可生效
+		sessions.set('s-session-hit', { channelId: 'douyin:peer' });
+		assert.deepEqual(reg.namesFor({ id: 's-session-hit' }), ['remember']);
+		ok('createAgentToolFallback：覆盖启动时序、#455 隔离、retired/archived、#534 空槽与过期 sessions');
+	} finally {
+		db.close();
+	}
+}
+
+// ── 3) 真实插件 apply 接线：宿主恢复 Agent 绕过 setupAgent / ensureSession ──
+{
+	const globals = new Map();
+	const includes = [];
+	const hostTools = {
+		register(def) { globals.set(def.name, def); return () => globals.delete(def.name); },
+		include(source) { includes.push(source); return () => includes.splice(includes.indexOf(source), 1); },
+		getAll(scope) {
+			return [...globals.values(), ...includes.flatMap((src) => src.getAll(scope))];
+		},
+		get(name, scope) {
+			return this.getAll(scope).find((def) => def.name === name);
+		},
+		guard() { return () => {}; }
+	};
+	const effects = [];
+	const ctx = {
+		logger: { info() {}, warn() {}, error(msg) { throw new Error(msg); } },
+		effect(fn) { effects.push(fn()); return () => {}; },
+		get(name) {
+			if (name === 'agents') return {};
+			if (name === 'workspaceRegistry') return {};
+			return undefined;
+		},
+		tools: hostTools,
+		systemPrompt: { section() { return () => {}; }, context() { return () => {}; } },
+		on() { return () => {}; },
+		webServer: { register() { return () => {}; } }
+	};
+
+	await apply(ctx, { masterQqUin: '10001', update: { enabled: false }, backup: { enabled: false } });
+	try {
+		const gw = testHooks.gateway;
+		assert.ok(gw?.agentTools instanceof AgentVisibleTools, '真实插件挂入了 AgentVisibleTools');
+		const now = Date.now();
+		insertChatSession(gw.db, { channel: 'qq', channelId: 'private:10001', sessionId: 'fish-soul-restart-retired', workspacePath: '', title: '已退役', nowMs: now });
+		setChatSessionStatus(gw.db, 'fish-soul-restart-retired', 'retired');
+		insertChatSession(gw.db, { channel: 'qq', channelId: 'private:10001', sessionId: 'fish-soul-restart-archived', workspacePath: '', title: '已归档', nowMs: now });
+		setChatSessionStatus(gw.db, 'fish-soul-restart-archived', 'archived');
+		insertChatSession(gw.db, { channel: 'qq', channelId: 'private:10001', sessionId: 'fish-soul-restart-master', workspacePath: '', title: '主人', nowMs: now });
+		insertChatSession(gw.db, { channel: 'qq', channelId: 'group:777', sessionId: 'fish-soul-restart-group', workspacePath: '', title: '群聊', nowMs: now });
+		gw.db.prepare(`INSERT INTO chat_session (channel, channel_id, session_id, workspace_path, title, created_at, status)
+			VALUES ('qq', 'private:10001', 'fish-soul-restart-empty-slot', '', '空槽', ?, 'active')`).run(now);
+		assert.equal(findChatSessionBySessionId(gw.db, 'fish-soul-restart-master')?.status, 'active');
+		assert.equal(findChatSessionBySessionId(gw.db, 'fish-soul-restart-empty-slot')?.status, 'active');
+		gw.turns.set('fish-soul-restart-empty-slot', { channelId: '' });
+
+		const restoredMaster = { id: 'fish-soul-restart-master' };
+		const restoredGroup = { id: 'fish-soul-restart-group' };
+		const restoredRetired = { id: 'fish-soul-restart-retired' };
+		const restoredArchived = { id: 'fish-soul-restart-archived' };
+		const restoredEmptySlot = { id: 'fish-soul-restart-empty-slot' };
+		const ordinaryDesktop = { id: 'ordinary-desktop-session' };
+
+		// 主人私聊恢复：未调 setupAgent / ensureSession，全部预期条件工具均可见
+		assert.deepEqual(gw.agentTools.namesFor(restoredMaster).sort(), [...MASTER_CONDITIONAL].sort());
+		for (const name of MASTER_CONDITIONAL) {
+			assert.ok(hostTools.get(name, restoredMaster), `宿主重启恢复的主人会话看得到 ${name}`);
+		}
+		assert.deepEqual(
+			hostTools.getAll(restoredMaster).map((d) => d.name).filter((n) => MASTER_CONDITIONAL.includes(n)).sort(),
+			[...MASTER_CONDITIONAL].sort()
+		);
+
+		// 群聊恢复：只见记忆工具，不见主人私聊工具
+		assert.deepEqual(gw.agentTools.namesFor(restoredGroup).sort(), [...MEMORY_TOOLS].sort());
+		assert.equal(hostTools.get('send_elsewhere', restoredGroup), undefined);
+		assert.equal(hostTools.get('say_in_group', restoredGroup), undefined);
+
+		// 隔离：普通 DSH、retired、archived、#534 空槽全部为空
+		for (const [label, agent] of [
+			['普通 DSH 会话', ordinaryDesktop],
+			['retired 会话', restoredRetired],
+			['archived 会话', restoredArchived],
+			['#534 空槽活跃轮', restoredEmptySlot]
+		]) {
+			assert.deepEqual(gw.agentTools.namesFor(agent), [], `${label} 必须返回 []`);
+			for (const name of MASTER_CONDITIONAL) {
+				assert.equal(hostTools.get(name, agent), undefined, `${label} 看不到 ${name}`);
+			}
+		}
+
+		// isRestrictedNativeToolScope 与惰性 namesFor 一致
+		const restrictedTools = {
+			getAll(scope) {
+				if (scope === undefined) return hostTools.getAll(undefined);
+				return [{ name: 'web_search' }, { name: 'web_fetch' }];
+			}
+		};
+		assert.equal(isRestrictedNativeToolScope(restrictedTools, restoredMaster, { agentTools: gw.agentTools }), true, '恢复的鱼会话应被识别出原生白名单过滤了记忆工具');
+		assert.equal(isRestrictedNativeToolScope(restrictedTools, ordinaryDesktop, { agentTools: gw.agentTools }), false, '普通 DSH 会话不得误报');
+
+		// 显式 set(agent, []) 仍压过真实插件回退
+		gw.agentTools.set(restoredMaster, []);
+		assert.deepEqual(gw.agentTools.namesFor(restoredMaster), []);
+		assert.equal(hostTools.get('remember', restoredMaster), undefined);
+		ok('真实 apply 装配：重启恢复的主人/群会话惰性拿回条件工具，隔离与 isRestrictedNativeToolScope 一致');
+	} finally {
+		for (const dispose of effects.reverse()) {
+			try { await dispose(); } catch { /* 测试收尾忽略清理异常 */ }
+		}
+	}
+}
+
+console.log('\n#525 重启恢复条件工具可见性：全部通过');

@@ -11,12 +11,12 @@
 | 运行时依赖 | 零依赖 |
 | peer 依赖 | @deepseek-ai/dsh-tools / @deepseek-ai/schemastery |
 | `lib/` 文件数 | 157 |
-| `test/` 磁盘 `.mjs` | 415 |
-| 真套件数 | **401**（全部登记在 test 链：401 条） |
+| `test/` 磁盘 `.mjs` | 419 |
+| 真套件数 | **405**（全部登记在 test 链：405 条） |
 | 非套件辅助脚本 | 14（smoke 子套件 / 并行器 / `_wire` / `_tmp` / bench） |
 | 真启 Chromium、必须单跑 | 5：`douyin-browser` / `douyin-music` / `douyin-video-driver` / `douyin-wave12-fixes` / `douyin-ax-button` |
-| 日常命令跑的套件数 | 396（= 真套件 − skip 正则命中的套件） |
-| HEAD | `b1e6ee7` |
+| 日常命令跑的套件数 | 400（= 真套件 − skip 正则命中的套件） |
+| HEAD | `e319147` |
 
 ## 机械约束闸
 

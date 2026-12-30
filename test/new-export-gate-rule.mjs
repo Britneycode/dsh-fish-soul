@@ -271,4 +271,15 @@ const mkDiff = (...lines) => lines.join('\n');
 	console.log('✓ ⑬ wechat/ 同 diff 搬移导出豁免');
 }
 
+// ⑭ 行注释中出现 `/*`（例如 `@deepseek-ai/*`）不得吞掉后续真实调用直到下一个 `*/`
+{
+	const corpus = [
+		'// 依赖 @deepseek-ai/* 包',
+		'realExportCall(1);',
+		'/* 后面有一段块注释 */'
+	].join('\n');
+	assert.equal(hasUsage(corpus, 'realExportCall'), true, '⑭ 行注释含 /* 不得吞掉后续真实调用');
+	console.log('✓ ⑭ 单遍剥注释：行注释含 /* 不吞后续代码');
+}
+
 console.log('\nnew-export-gate ok');

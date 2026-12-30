@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { stripCommentsSinglePass } from './_js-scan.mjs';
 
 const dir = join(import.meta.dirname, '..', 'lib');
 const files = readdirSync(dir).filter((f) => /^routes(?:-[\w-]+)?\.js$/.test(f)).sort();
@@ -22,7 +23,7 @@ assert.ok(files.length >= 10 && files.includes('routes-scheduled-tasks.js'),
 
 const holes = [];
 
-const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+const stripComments = stripCommentsSinglePass;
 const ROUTE_BRANCH_RE = /path\s*===\s*'|path\.startsWith\s*\(|path\.match\s*\(|\/[^/\s]+\/\.test\s*\(\s*path\s*\)|\.exec\s*\(\s*path\s*\)/;
 
 for (const f of files) {

@@ -24,6 +24,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { maskStringsAndComments } from './_js-scan.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 
@@ -84,46 +85,6 @@ const SKIP_FIELDS = new Set([
  * 至少一个是 `?.` 才算；两个都不是（纯直接调用）不匹配。
  */
 const CALL_RE = /\b(this|deps)\.([A-Za-z_$][\w$]*)(\?)?\.([A-Za-z_$][\w$]*)(\?)?\.?\s*\(/g;
-
-/** 把字符串 / 模板 / 注释替换成等长空白，避免里面的调用参与判断。 */
-function maskStringsAndComments(src) {
-	let out = '';
-	let i = 0;
-	const n = src.length;
-	while (i < n) {
-		const ch = src[i];
-		const next = src[i + 1];
-		if (ch === '/' && next === '/') {
-			let j = i;
-			while (j < n && src[j] !== '\n') { out += ' '; j += 1; }
-			i = j;
-			continue;
-		}
-		if (ch === '/' && next === '*') {
-			let j = i;
-			while (j < n && !(src[j] === '*' && src[j + 1] === '/')) { out += ' '; j += 1; }
-			out += '  ';
-			i = Math.min(n, j + 2);
-			continue;
-		}
-		if (ch === '"' || ch === "'" || ch === '`') {
-			const quote = ch;
-			out += quote;
-			let j = i + 1;
-			while (j < n) {
-				if (src[j] === '\\') { out += '  '; j += 2; continue; }
-				if (src[j] === quote) { out += quote; j += 1; break; }
-				out += ' ';
-				j += 1;
-			}
-			i = j;
-			continue;
-		}
-		out += ch;
-		i += 1;
-	}
-	return out;
-}
 
 /**
  * 找源码里的可选链依赖方法调用。

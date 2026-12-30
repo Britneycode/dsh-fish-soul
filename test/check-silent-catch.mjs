@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { maskStringsAndComments, findMatchingBrace } from './_js-scan.mjs';
 
 /**
  * 在一段源码里找「空体 catch」的行号。
@@ -68,65 +69,6 @@ export function findSilentCatches(src) {
 		results.push({ line, snippet: text.split('\n')[line - 1].trim().slice(0, 100) });
 	}
 	return results;
-}
-
-/**
- * 把字符串 / 模板字面量 / 注释替换成等长空白，避免里面的 `{` `}` 干扰配对。
- * 保持长度不变，这样索引可以直接回原文取行号。
- */
-function maskStringsAndComments(src) {
-	let out = '';
-	let i = 0;
-	const n = src.length;
-	while (i < n) {
-		const ch = src[i];
-		const next = src[i + 1];
-		// 行注释
-		if (ch === '/' && next === '/') {
-			let j = i;
-			while (j < n && src[j] !== '\n') { out += ' '; j += 1; }
-			i = j;
-			continue;
-		}
-		// 块注释
-		if (ch === '/' && next === '*') {
-			let j = i;
-			while (j < n && !(src[j] === '*' && src[j + 1] === '/')) { out += ' '; j += 1; }
-			out += '  ';
-			i = Math.min(n, j + 2);
-			continue;
-		}
-		// 字符串 / 模板
-		if (ch === '"' || ch === "'" || ch === '`') {
-			const quote = ch;
-			out += quote;
-			let j = i + 1;
-			while (j < n) {
-				if (src[j] === '\\') { out += '  '; j += 2; continue; }
-				if (src[j] === quote) { out += quote; j += 1; break; }
-				out += ' ';
-				j += 1;
-			}
-			i = j;
-			continue;
-		}
-		out += ch;
-		i += 1;
-	}
-	return out;
-}
-
-/** 从 `{` 的位置找配对的 `}`；找不到返回 -1。 */
-function findMatchingBrace(masked, openIdx) {
-	let depth = 0;
-	for (let i = openIdx; i < masked.length; i += 1) {
-		if (masked[i] === '{') depth += 1;
-		else if (masked[i] === '}') {
-			depth -= 1;
-			if (depth === 0) return i;
-		}
-	}
-	return -1;
 }
 
 /** 收集 lib 下所有 .js/.mjs 文件（相对仓库根、posix 分隔）。 */

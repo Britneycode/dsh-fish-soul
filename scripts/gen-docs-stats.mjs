@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromiumSkipPattern } from '../test/chromium-suites.mjs';
+import { NON_SUITE_FILES } from '../test/suite-exclude.mjs';
 
 const root = join(import.meta.dirname, '..');
 const out = join(root, 'docs', '_stats.md');
@@ -25,15 +26,9 @@ const CHECK = process.argv.includes('--check');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const chain = [...String(pkg.scripts.test).matchAll(/node\s+(test\/[\w.-]+\.mjs)/g)].map((m) => m[1]);
 
-// test/ 下真套件 = 磁盘全部 - check-test-chain 显式排除的辅助脚本
-const SUITE_EXCLUDE = new Set([
-	'_tmp.mjs', '_wire.mjs', '_wire-limits-fixture.mjs', 'parallel.mjs', 'bench-retrieval.mjs',
-	'chromium-suites.mjs', 'affected-suites.mjs',
-	'smoke-v05.mjs', 'smoke-v06.mjs', 'smoke-v07.mjs', 'smoke-v08.mjs', 'smoke-v09.mjs',
-	'smoke-persona.mjs', 'smoke-social.mjs'
-]);
+// test/ 下真套件 = 磁盘全部 - test/suite-exclude.mjs 唯一排除名单
 const diskMjs = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.mjs'));
-const suites = diskMjs.filter((f) => !SUITE_EXCLUDE.has(f));
+const suites = diskMjs.filter((f) => !NON_SUITE_FILES.has(f));
 
 // lib 文件数（含子目录，排除 node_modules）
 function countJs(dir) {

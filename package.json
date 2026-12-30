@@ -68,6 +68,7 @@
 		"test:douyin": "node test/parallel.mjs 4 --only douyin",
 		"test:fast": "node test/parallel.mjs 4 --skip \"douyin|browser\"",
 		"typecheck": "npx --yes -p typescript@7.1.2 tsc -p tsconfig.check.json",
+		"check:fast": "node scripts/check-gates.mjs",
 		"check:undef": "node scripts/check-no-undef.mjs"
 	}
 }

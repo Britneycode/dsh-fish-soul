@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { maskStringsAndComments, stripCommentsSinglePass, findMatchingBrace } from './_js-scan.mjs';
 
 const dir = join(import.meta.dirname, '..', 'lib');
 const PLAIN = ['Group', 'Row', 'Button', 'Tag', 'Muted', 'Input', 'Num', 'Area'];
@@ -24,22 +25,49 @@ const confirmHoles = [];
 let confirmUsers = 0;
 for (const f of readdirSync(dir).filter((x) => /^client(\..+)?\.js$/.test(x))) {
 	const src = readFileSync(join(dir, f), 'utf8');
-	const marks = [];
-	const re = /^\t\tfunction (\w+)\(/gm;
-	let m;
-	while ((m = re.exec(src)) !== null) marks.push([m[1], m.index]);
-	marks.forEach(([name, start], i) => {
-		const block = src.slice(start, i + 1 < marks.length ? marks[i + 1][1] : src.length);
-		const destructure = /const \[confirm, confirmNode\] = useConfirm\(\);/.exec(block);
-		if (destructure === null) return;
+	const masked = maskStringsAndComments(src);
+	for (const m of masked.matchAll(/\bconst\s*\[[^\]]*,\s*confirmNode\s*\]\s*=\s*useConfirm\s*\(\s*\)/g)) {
 		confirmUsers += 1;
-		const rest = block.slice(0, destructure.index) + block.slice(destructure.index + destructure[0].length);
-		if (!/\bconfirmNode\b/.test(rest)) confirmHoles.push(`${f} ${name}`);
-	});
+		// 向上找包裹这行声明的直接函数体 `{`（不依赖缩进层数，也不被内部箭头辅助函数截断）
+		let depth = 0;
+		let open = -1;
+		for (let i = m.index - 1; i >= 0; i -= 1) {
+			if (masked[i] === '}') depth += 1;
+			else if (masked[i] === '{') {
+				if (depth === 0) { open = i; break; }
+				depth -= 1;
+			}
+		}
+		if (open === -1) continue;
+		const close = findMatchingBrace(masked, open);
+		if (close === -1) continue;
+		const rest = masked.slice(open, m.index) + masked.slice(m.index + m[0].length, close);
+		if (!/\bconfirmNode\b/.test(rest)) {
+			const line = src.slice(0, m.index).split('\n').length;
+			confirmHoles.push(`${f}:${line}`);
+		}
+	}
 }
 assert.deepEqual(confirmHoles, [], `这些组件调了 confirm() 却没把对话框挂出去，点了没反应：\n${confirmHoles.join('\n')}`);
-assert(confirmUsers >= 5, `只找到 ${confirmUsers} 个用 useConfirm 的组件，检查逻辑可能失效了`);
+assert(confirmUsers >= 13, `只找到 ${confirmUsers} 个用 useConfirm 的组件，检查逻辑可能失效了`);
 console.log(`  ✓ 确认对话框：${confirmUsers} 个组件都把 confirmNode 挂出去了（#82）`);
+
+// #517：子面板（lib/client.*.js）boolean 控件统一走 ui.Switch，禁止写原生 input[type="checkbox"]（仅 client.js 的 Check 兜底允许）。
+{
+	const nativeCheckboxes = [];
+	for (const f of readdirSync(dir).filter((x) => /^client\..+\.js$/.test(x)).sort()) {
+		const noComments = stripCommentsSinglePass(readFileSync(join(dir, f), 'utf8'));
+		noComments.split('\n').forEach((line, i) => {
+			if (/type\s*:\s*['"]checkbox['"]/.test(line)) nativeCheckboxes.push(`${f}:${i + 1}`);
+		});
+	}
+	assert.deepEqual(
+		nativeCheckboxes,
+		[],
+		`这些子面板使用了原生 input[type=checkbox]（会渲染成浏览器默认蓝色方框，#517）：\n${nativeCheckboxes.join('\n')}\n怎么改：改用共享控件 ui.Switch / Check。`
+	);
+	console.log('  ✓ 控件统一：全部 client.*.js 子面板无原生 checkbox（#517）');
+}
 
 // 窄容器导航在宿主内部滚动列中吸顶，保持单行并允许横向滚动。
 const css = readFileSync(join(dir, 'panel.css'), 'utf8');
@@ -109,22 +137,33 @@ assert.match(main, /readGuideVisible\(\) && r\?\.ok/);
 assert.match(main, /current === "guide" \? "memory" : current/);
 console.log('  ✓ 开始入口：可隐藏、持久化并在界面设置中恢复');
 
-// 表单键必须对得上：useForm(data, () => ({...})) 里定义的键，和 form.xxx 用的键，
-// 拼错一个就变成 undefined —— 表现是数字框显示空白、改了还存不进去（#61 就踩过：
-// 初始化的键是 xxx，读的时候写成 form.yyy，空白了两天没人发现）。
+// 表单键必须对得上：扫描全部 lib/client*.js 的 useForm(data, () => ({...})) 与 form.xxx，
+// 拼错一个就变成 undefined —— 表现是数字框显示空白、改了还存不进去（#61 教训）。
 {
-	// 一个文件里有多套表单（QQ / B站 / 抖音各一块），键要合并起来看
-	const blocks = [...main.matchAll(/useForm\(data, \(\) => \(\{([\s\S]*?)\}\)\)/g)].map((m) => m[1]);
-	assert.ok(blocks.length > 0, '应该能找到 useForm 初始化块');
-	const initKeys = new Set();
-	for (const block of blocks) {
-		for (const m of block.matchAll(/(?:^|[\s{,])([A-Za-z_$][\w$]*)\s*:/g)) initKeys.add(m[1]);
+	let totalBlocks = 0;
+	let totalKeys = 0;
+	let formFiles = 0;
+	const missingAll = [];
+	for (const f of readdirSync(dir).filter((x) => /^client(\..+)?\.js$/.test(x)).sort()) {
+		const src = readFileSync(join(dir, f), 'utf8');
+		const blocks = [...src.matchAll(/useForm\(data,\s*\(\)\s*=>\s*\(\{([\s\S]*?)\}\)\)/g)].map((m) => m[1]);
+		if (blocks.length === 0) continue;
+		formFiles += 1;
+		totalBlocks += blocks.length;
+		const initKeys = new Set();
+		for (const block of blocks) {
+			for (const m of block.matchAll(/(?:^|[\s{,])([A-Za-z_$][\w$]*)\s*:/g)) initKeys.add(m[1]);
+		}
+		const used = [...new Set([...src.matchAll(/\bform\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]))];
+		totalKeys += used.length;
+		for (const k of used) {
+			if (!initKeys.has(k)) missingAll.push(`${f}: form.${k}`);
+		}
 	}
-	const used = [...new Set([...main.matchAll(/form\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]))];
-	const missing = used.filter((k) => !initKeys.has(k));
-	assert.deepEqual(missing, [],
-		`这些 form 键读了但初始化块里没有（会显示空白 / 存不进去）：${missing.join(', ')}`);
-	console.log(`  ✓ 表单键对得上：${blocks.length} 套表单、${used.length} 个 form 键全有初始化`);
+	assert.ok(formFiles >= 2 && totalBlocks > 0, `应扫描到 >=2 个含 useForm 的 client 文件（实际 ${formFiles} 个）`);
+	assert.deepEqual(missingAll, [],
+		`这些 form 键读了但初始化块里没有（会显示空白 / 存不进去）：${missingAll.join(', ')}`);
+	console.log(`  ✓ 表单键对得上：${formFiles} 个文件 / ${totalBlocks} 套表单 / ${totalKeys} 个 form 键全有初始化`);
 }
 
 // 通用控件重置必须是「零特异性」，否则它会盖掉宿主原子控件的组件样式。

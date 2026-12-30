@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseUndefDiagnostics } from '../scripts/check-no-undef.mjs';
 import { collectSyntaxTargets } from '../scripts/check-syntax.mjs';
+import { FAST_GATES } from '../scripts/check-gates.mjs';
 
 const root = join(import.meta.dirname, '..');
 const wf = readFileSync(join(root, '.github', 'workflows', 'test.yml'), 'utf8');
@@ -112,9 +113,26 @@ assert.match(
 );
 assert.match(
 	npmTestBody,
-	/node scripts\/check-syntax\.mjs/,
-	'CI 快速闸必须运行递归语法检查 scripts/check-syntax.mjs（防止新增 lib 子目录漏检）'
+	/node scripts\/check-gates\.mjs/,
+	'CI 快速闸必须运行 scripts/check-gates.mjs（聚合全部静态与结构门禁）'
 );
+for (const mustGate of [
+	'scripts/check-syntax.mjs',
+	'test/client-lint.mjs',
+	'test/check-test-chain.mjs',
+	'test/check-route-guard.mjs',
+	'test/check-client-imports.mjs',
+	'test/check-schemastery-contract.mjs',
+	'test/check-import-cycles.mjs',
+	'test/check-file-size-budget.mjs',
+	'test/check-silent-catch.mjs',
+	'test/check-unhandled-void.mjs',
+	'test/check-dep-methods.mjs',
+	'test/check-tsconfig-ts-check.mjs',
+	'test/check-channel-enum.mjs'
+]) {
+	assert.ok(FAST_GATES.includes(mustGate), `scripts/check-gates.mjs 必须包含 ${mustGate}`);
+}
 {
 	const targets = collectSyntaxTargets(root);
 	assert.ok(targets.includes('lib/gateway/host-compat.js'), '递归语法检查必须覆盖 lib/gateway/ 子目录');
@@ -148,6 +166,11 @@ assert.match(
 	pkg.scripts.test,
 	/node scripts\/check-no-undef\.mjs/,
 	'package.json 的 test 链必须含 node scripts/check-no-undef.mjs —— 否则本地跑 npm test 撞不上未定义引用'
+);
+assert.equal(
+	pkg.scripts['check:fast'],
+	'node scripts/check-gates.mjs',
+	'package.json 必须提供 check:fast 聚合快速闸命令，与 CI 快速闸一致'
 );
 assert.match(
 	npmTestBody,

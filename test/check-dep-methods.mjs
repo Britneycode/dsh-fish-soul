@@ -54,6 +54,9 @@ const DEP_FIELDS = {
 	cli: ['lib/douyin-cli.js', 'DouyinCli'],
 	life: ['lib/life.js', 'LifeEngine'],
 	inbox: ['lib/douyin-inbox.js', 'DouyinInbox'],
+	llmRouter: ['lib/llm.js', 'LlmRouter'],
+	extPlatforms: ['lib/ext-platform-bridge.js', 'ExtPlatformBridge'],
+	agentTools: ['lib/agent-tools.js', 'AgentVisibleTools'],
 };
 
 /**
@@ -72,11 +75,11 @@ const SCOPED_FIELDS = {
  * 列出来是为了让「跳过」可审计 —— 不是静默忽略。
  */
 const SKIP_FIELDS = new Set([
-	'_modelApplied', '_rewriteNudge',
-	'turns', 'retryableTurns', 'pendingVoicePaths', 'steerWaiters',
+	'_modelApplied', '_rewriteNudge', '_appliedEffort', '_invalidEfforts',
+	'turns', 'retryableTurns', 'pendingVoicePaths', 'steerWaiters', 'pendingTurnMeta', 'waiters', 'batches', 'interjectTurns',
 	'recycleBreaker', 'recentSent', 'lastInbound', 'turnMood',
 	'controller', 'running',
-	'soul', 'driver', 'ctx',
+	'soul', 'driver', 'ctx', 'bridgeHost',
 	'timer', 'first', 'initial', 'retryTimer', 'requestTimer', 'friendTimer', 'reconnectTimer', 'kick', 'alarm', 'taskAlarm', '_graceTimer',
 ]);
 

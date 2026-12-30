@@ -483,6 +483,14 @@ const ok = (msg) => console.log(`  ✓ ${msg}`);
 	await gw.ensureSession({ channelId: 'private:10001', chatType: 'private', targetId: '10001', title: '主人' });
 	assert.deepEqual(resumes[2].agentOptions, { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'stale' });
 
+	// resolveModelInfo 瞬时返回 null 或抛错时不得污染 _invalidEfforts 或降级健康会话
+	infoByKey['glm/glm-5.3-flash'] = null;
+	cfg.chatModels = { private: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' } };
+	live.clear();
+	await gw.ensureSession({ channelId: 'private:10001', chatType: 'private', targetId: '10001', title: '主人' });
+	assert.deepEqual(resumes[3].agentOptions, { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' });
+	assert.deepEqual(gw.chatModelFor('private:10001'), { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' });
+
 	db.close();
 	ok('gateway-behavior.js + gateway-session.js: 省略空键 / 档位切换检测 / create & resume / 失效档位剥除与恢复');
 }

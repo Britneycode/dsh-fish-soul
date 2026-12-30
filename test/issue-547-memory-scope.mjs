@@ -245,4 +245,19 @@ console.log('ok 2 默认 / 非法 channelScope 保持 #492 严格隔离');
 	console.log('ok 7 /retrieval/state 与 /retrieval/config round-trip 全部通过');
 }
 
+// ⑧ ownerId='self' 不得借 private-shared 跨通道放出 self+private 记忆
+{
+	const mSelfPriv = Number(db.prepare(`
+		INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion,
+		                    created_at, updated_at, status, visibility, about)
+		VALUES ('feiyu', 'self', 'qq-private', 'private:self-a', 'fact', '桂花糕 私密自记', '桂花糕 私密自记', 3, 0, ?, ?, 'active', 'private', NULL)`)
+		.run(NOW - 500, NOW - 500).lastInsertRowid);
+	const rows = recallSync({
+		db, clock: { now: () => NOW }, config: { topK: 50, channelScope: 'private-shared' },
+		characterId: 'feiyu', ownerId: 'self', query: '桂花糕', vec: null, channelId: 'private:self-b'
+	});
+	assert.equal(rows.some((r) => r.id === mSelfPriv), false, "ownerId='self' 不得跨通道召回 self+private");
+	console.log("ok 8 ownerId='self' 在 private-shared 下仍隔离 self+private");
+}
+
 console.log('✓ #547 记忆召回私聊跨通道开关全部通过');

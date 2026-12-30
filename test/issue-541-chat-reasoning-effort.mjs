@@ -365,6 +365,43 @@ const ok = (msg) => console.log(`  ✓ ${msg}`);
 	assert.equal(grpEffort.props.disabled, true);
 	assert.equal(grpEffort.children[0].children[0], '不支持');
 
+	// overrides / channelId+selection 提交思考强度校验：非法档位拒绝，合法档位接受，未改动旧项不阻塞
+	const badOverrideBySel = await api('POST', '/chat-models/config', {
+		channelId: 'private:10001',
+		selection: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'bogus' },
+	});
+	assert.equal(badOverrideBySel.ok, false, 'channelId+selection 非法思考强度应被拒绝');
+	const badOverrideUnsupported = await api('POST', '/chat-models/config', {
+		overrides: [{ channelId: 'group:20002', provider: 'openai', model: 'gpt-4o', reasoningEffort: 'low' }],
+	});
+	assert.equal(badOverrideUnsupported.ok, false, 'overrides 中不支持思考强度的模型应被拒绝');
+	const okOverrideBySel = await api('POST', '/chat-models/config', {
+		channelId: 'private:10001',
+		selection: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' },
+	});
+	assert.equal(okOverrideBySel.ok, true);
+	assert.equal(readCfg().chatModels.overrides.find((o) => o.channelId === 'private:10001')?.reasoningEffort, 'high');
+	const okOverridesArr = await api('POST', '/chat-models/config', {
+		overrides: [
+			{ channelId: 'private:10001', provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' },
+			{ channelId: 'group:20002', provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'max' },
+		],
+	});
+	assert.equal(okOverridesArr.ok, true);
+	assert.equal(readCfg().chatModels.overrides.find((o) => o.channelId === 'group:20002')?.reasoningEffort, 'max');
+
+	// 未改动的历史脏 override 不阻塞修改其他 override
+	saveConfigFile({
+		chatModels: {
+			overrides: [{ channelId: 'private:10001', provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'stale-old' }],
+		},
+	});
+	const keepStale = await api('POST', '/chat-models/config', {
+		channelId: 'group:20002',
+		selection: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'low' },
+	});
+	assert.equal(keepStale.ok, true, '未改动的历史脏 override 不应阻塞保存其他项');
+
 	db.close();
 	ok('routes-v09.js + deepMerge + client.behavior.js: 回显 / 去重 / 校验 / 清档 / 互不覆盖 / UI 回滚');
 }
@@ -490,6 +527,89 @@ const ok = (msg) => console.log(`  ✓ ${msg}`);
 	await gw.ensureSession({ channelId: 'private:10001', chatType: 'private', targetId: '10001', title: '主人' });
 	assert.deepEqual(resumes[3].agentOptions, { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' });
 	assert.deepEqual(gw.chatModelFor('private:10001'), { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' });
+
+	// 已被证明失效的档位在后续 resolveModelInfo 瞬时返回 null 或抛错时，仍继续剥除
+	infoByKey['glm/glm-5.3-flash'] = { reasoning: { efforts: ['low', 'high'] } };
+	const strippedOnce = await gw.validatedChatModel({ provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'dead-effort' });
+	assert.deepEqual(strippedOnce, { provider: 'glm', model: 'glm-5.3-flash' });
+	infoByKey['glm/glm-5.3-flash'] = null;
+	assert.deepEqual(
+		await gw.validatedChatModel({ provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'dead-effort' }),
+		{ provider: 'glm', model: 'glm-5.3-flash' },
+		'已失效档位遇 resolveModelInfo 返回 null 仍保持剥除'
+	);
+	ctx.get = (n) => {
+		if (n === 'agents') return agents;
+		if (n === 'agentDefaultModel') return hostDefault ? { currentSelection: () => hostDefault } : undefined;
+		if (n === 'llm') return {
+			listProviders: () => [{ id: 'glm', name: 'GLM' }, { id: 'openai', name: 'OpenAI' }],
+			resolveModelInfo: async () => { throw new Error('transient'); },
+		};
+		return undefined;
+	};
+	assert.deepEqual(
+		await gw.validatedChatModel({ provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'dead-effort' }),
+		{ provider: 'glm', model: 'glm-5.3-flash' },
+		'已失效档位遇 resolveModelInfo 抛错仍保持剥除'
+	);
+	assert.deepEqual(
+		await gw.validatedChatModel({ provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'healthy-unknown' }),
+		{ provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'healthy-unknown' },
+		'未知/健康档位遇 resolveModelInfo 抛错时不得被剥除'
+	);
+
+	// applyChatModel：未显式应用档位时不与宿主默认 reasoningEffort 对抗；清除显式档位只 select 一次且不循环
+	const a3 = {
+		id: 'sess-default-effort',
+		model: {
+			cur: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'low' },
+			current() { return this.cur; },
+			select(s) {
+				selects.push(s);
+				// 模拟宿主收到省略 reasoningEffort 的 select 后仍回显默认 'low'
+				this.cur = s.reasoningEffort ? s : { ...s, reasoningEffort: 'low' };
+			},
+		},
+	};
+	selects.length = 0;
+	cfg.chatModels = { private: { provider: 'glm', model: 'glm-5.3-flash' } };
+	gw.applyChatModel(a3, 'private:10001');
+	gw.applyChatModel(a3, 'private:10001');
+	assert.equal(selects.length, 0, '未显式设置档位时不得反复覆盖宿主默认 reasoningEffort');
+
+	cfg.chatModels = { private: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' } };
+	gw.applyChatModel(a3, 'private:10001');
+	assert.deepEqual(selects, [{ provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' }]);
+	assert.equal(gw._appliedEffort.has(a3.id), true);
+
+	cfg.chatModels = { private: { provider: 'glm', model: 'glm-5.3-flash' } };
+	gw.applyChatModel(a3, 'private:10001');
+	assert.deepEqual(selects[1], { provider: 'glm', model: 'glm-5.3-flash' });
+	assert.equal('reasoningEffort' in selects[1], false);
+	assert.equal(gw._appliedEffort.has(a3.id), false);
+
+	gw.applyChatModel(a3, 'private:10001');
+	assert.equal(selects.length, 2, '清除显式档位后即使宿主继续回显默认 low 也不得循环调用 select');
+
+	// 会话创建时已带显式档位（首次 applyChatModel 命中早退）→ 后续清空档位仍应触发一次 select
+	const a4 = {
+		id: 'sess-created-with-effort',
+		model: {
+			cur: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' },
+			current() { return this.cur; },
+			select(s) {
+				selects.push(s);
+				this.cur = s.reasoningEffort ? s : { ...s, reasoningEffort: 'low' };
+			},
+		},
+	};
+	selects.length = 0;
+	cfg.chatModels = { private: { provider: 'glm', model: 'glm-5.3-flash', reasoningEffort: 'high' } };
+	gw.applyChatModel(a4, 'private:10001');
+	assert.equal(selects.length, 0);
+	cfg.chatModels = { private: { provider: 'glm', model: 'glm-5.3-flash' } };
+	gw.applyChatModel(a4, 'private:10001');
+	assert.deepEqual(selects, [{ provider: 'glm', model: 'glm-5.3-flash' }], '初始带显式档位的会话清空档位后应切回默认一次');
 
 	db.close();
 	ok('gateway-behavior.js + gateway-session.js: 省略空键 / 档位切换检测 / create & resume / 失效档位剥除与恢复');

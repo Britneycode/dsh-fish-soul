@@ -6,11 +6,11 @@ process.env.DSH_HOME = tmpHome('dsh-mem-write-dream-v2-');
 const { openDatabase } = await import('../lib/db.js');
 const {
 	insertMemory, nearDuplicateSync, ChatDigester, findSemanticDuplicate,
-	archiveExpiredMemories
+	archiveExpiredMemories, safeSyncMemoryFts, safeDeleteMemoryFts
 } = await import('../lib/soul-memory.js');
 const { LifeEngine } = await import('../lib/life.js');
 const {
-	selectDreamCandidates, backfillMemoryIndex, formatMentalModelLines
+	selectDreamCandidates, buildDreamPrompt, applyDreamResult, backfillMemoryIndex, formatMentalModelLines
 } = await import('../lib/memory-consolidate.js');
 const { parseEventDateText } = await import('../lib/memory-temporal.js');
 const { tokenizeForBm25 } = await import('../lib/segment.js');
@@ -340,6 +340,33 @@ const ftsHas = (id) => db.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').ge
 	assert.equal(hit?.id, id);
 	assert.equal(findSemanticDuplicate(db, 'user:vec', new Float32Array([0, 1, 0, 0]), { threshold: 0.92, nowMs: now }), null);
 	console.log('  ✓ findSemanticDuplicate 按阈值命中');
+}
+
+// ── 11. 直接验证 buildDreamPrompt / applyDreamResult / safeSyncMemoryFts / safeDeleteMemoryFts ──
+{
+	const id = insertMemory(db, null, {
+		ownerId: 'user:direct', channel: 'qq-private', channelId: 'private:direct',
+		kind: 'fact', content: '测试直调 FTS 与 Dream 原语', importance: 2
+	}, now);
+	assert.equal(ftsHas(id), true);
+	safeDeleteMemoryFts(db, id);
+	assert.equal(ftsHas(id), false, 'safeDeleteMemoryFts 应清掉索引行');
+	safeSyncMemoryFts(db, id, '测试 直调 原语');
+	assert.equal(ftsHas(id), true, 'safeSyncMemoryFts 应重新写入索引行');
+
+	const row = db.prepare('SELECT * FROM memory WHERE id = ?').get(id);
+	const userPrompt = buildDreamPrompt({ ownerId: 'user:direct', name: '小测', recent: [row], profile: null, writeProfile: true, nowMs: now, transcriptLines: '' });
+	assert.ok(userPrompt.includes('observations') && userPrompt.includes('profileFields'), '用户 Dream 提示词应含 v2 字段与印象栏');
+	const selfPrompt = buildDreamPrompt({ ownerId: 'self', name: 'self', recent: [row], profile: null, writeProfile: false, nowMs: now, transcriptLines: '' });
+	assert.ok(selfPrompt.includes('整理她自己（self）') && !selfPrompt.includes('profileFields'), 'self Dream 提示词不应含 profileFields');
+
+	const res = applyDreamResult({
+		db, worker: null, ownerId: 'user:direct', recent: [row],
+		parsed: { observations: [{ content: '小测喜欢直接验证原语', evidenceIds: [id], confidence: 0.85 }] },
+		person: null, profile: null, writeProfile: false, nowVirtual: now
+	});
+	assert.equal(res.observations.length, 1, 'applyDreamResult 应落库归纳观察');
+	console.log('  ✓ buildDreamPrompt / applyDreamResult / safeSyncMemoryFts / safeDeleteMemoryFts 直接行为通过');
 }
 
 console.log('✓ memory-write-and-dream-v2 全部通过');

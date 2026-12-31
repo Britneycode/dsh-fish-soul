@@ -10,7 +10,7 @@ process.env.DSH_HOME = home;
 
 const { openDatabase, writeVecMeta } = await import('../lib/db.js');
 const { insertMemory } = await import('../lib/soul-memory.js');
-const { recallSync, recall, vectorRanks, normalizeToBlob, excludedMemories } = await import('../lib/retrieval.js');
+const { recallSync, recall, vectorRanks, normalizeToBlob, excludedMemories, canAccessDiary } = await import('../lib/retrieval.js');
 const { syncMemoryFtsRow } = await import('../lib/memory-fts.js');
 const { upsertEntity, linkMemoryEntity, upsertEntityRelation, linkMemories } = await import('../lib/memory-graph.js');
 const { memoryLabel, relTime } = await import('../lib/memory-label.js');
@@ -449,6 +449,18 @@ try {
 		assert.equal(settled, true, 'vecReady 完成后应返回 true');
 		assert.equal(await awaitTurnVec(null, 50), false, '空 session 返回 false');
 		ok('index-turns beginTurn vecReady 与 awaitTurnVec 超时 fail-open');
+	}
+
+	// 10. canAccessDiary 直接边界验证
+	{
+		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: 'private:10001' }), true);
+		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: undefined }), true);
+		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: 'group:777' }), false);
+		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: true, channelId: 'private:10001' }), false);
+		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: '' }), false);
+		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: 'private:10001', allowDiary: false }), false);
+		assert.equal(canAccessDiary({ ownerId: 'user:alice', excludePrivate: false, channelId: 'private:20002' }), false);
+		ok('canAccessDiary 主人私聊/桌面放行，群聊/非主人/空频道/显式关闭严格拒绝');
 	}
 } finally {
 	db.close();

@@ -17,14 +17,20 @@ export async function run(t) {
 		assert.deepEqual([c.outFilter.rewrite, c.outFilter.softPunct], [true, true], '改写和标点柔化默认开');
 		assert.equal(bh.behaviorConfig({ diary: { hour: 3 } }).diary.hour, 18);
 		const angry = bh.moodProfile({ tone: '慵懒', mood: { label: '生气', level: 2 } });
-		assert.ok(angry.delay > 2 && angry.interject < 0.3 && angry.sticker < 0.3, '懒 + 生气：回得慢、不想插话、不发表情包');
-		assert.match(angry.hint, /懒洋洋.*生气/);
+		assert.equal(angry.mood, '生气', 'live mood 优先，不叠加基调');
+		assert.equal(angry.tone, '', 'live mood 生效时不带 morning tone');
+		assert.equal(angry.delay, 1.7, '生气：回得慢（不与慵懒双倍叠加）');
+		assert.equal(angry.interject, 0.3, '生气：不想插话（不与慵懒双倍叠加）');
+		assert.equal(angry.sticker, 0.3, '生气：不发表情包（不与慵懒双倍叠加）');
+		assert.match(angry.hint, /生气/);
+		assert.doesNotMatch(angry.hint, /懒洋洋/, '不再拼接矛盾的基调提示');
 		const happy = bh.moodProfile({ mood: { label: '开心', level: 1 } });
 		assert.ok(happy.delay < 1 && happy.interject > 1 && happy.sticker > 1, '开心：反过来（情绪弱的时候幅度小）');
 		assert.ok(happy.interject < bh.moodProfile({ mood: { label: '开心', level: 3 } }).interject);
 		assert.deepEqual(bh.moodProfile({}), { delay: 1, interject: 1, sticker: 1, voice: 1, tone: '', mood: '', hint: '' });
 		assert.equal(bh.firstDelayMs(happy, () => 0.5), 0);
-		assert.ok(bh.firstDelayMs(angry, () => 0.5) === 6000, '最多等 6 秒');
+		assert.ok(bh.firstDelayMs(angry, () => 0.5) > 0, '生气时第一条多等一会儿');
+		assert.equal(bh.firstDelayMs({ delay: 3 }, () => 0.5), 6000, '最多等 6 秒');
 
 		let r = bh.deAi('作为一个AI助手，我觉得**这个**不错。\n\n首先，你要多喝水。其次，早点睡。最后，希望对你有帮助！');
 		assert.equal(r.text, '我觉得这个不错。\n\n你要多喝水。早点睡。');

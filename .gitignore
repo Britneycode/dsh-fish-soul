@@ -32,8 +32,7 @@ scripts/_livecheck*.mjs
 .alma-snapshots
 
 # AI 交接文档：只在本机，不进公开仓库（含本机路径 / 半成品状态 / 内部复盘）
-# 想推某个月的复盘：git add -f history/2026-12.md
-AGENTS.md
+# 脱敏的通用协作规则在受跟踪的 AGENTS.md；想推某个月的复盘：git add -f history/2026-12.md
 PROJECT_INDEX.md
 docs/handoff.md
 docs/architecture.md

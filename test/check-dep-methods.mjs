@@ -1,7 +1,7 @@
 /**
  * 依赖方法契约闸 —— `this.<dep>?.<method>()` 里的方法不在真实依赖类上时，`?.` 会静默吞成 undefined。
  *
- * 为什么（docs/engineering-lessons.md:138-179，#219）：
+ * 为什么（docs/lessons/fake-object-wiring.md，#219）：
  *   网关里写过 `this.bili?.recentKeywords?.()`，`bili` 实际是 **BiliChannel**（私信渠道），
  *   而 `recentKeywords` 在 **BiliBrowser** 上 ⇒ 生产里恒 undefined，功能整条不生效、零报错。
  *   测试塞了假对象 `{ recentKeywords: () => [...] }`，四组断言全绿，洞被盖住。

@@ -11,7 +11,7 @@ process.env.DSH_HOME = home;
 const { openDatabase, writeVecMeta } = await import('../lib/db.js');
 const { insertMemory } = await import('../lib/soul-memory.js');
 const { recallSync, recall, vectorRanks, normalizeToBlob, excludedMemories, canAccessDiary } = await import('../lib/retrieval.js');
-const { syncMemoryFtsRow } = await import('../lib/memory-fts.js');
+const { syncMemoryFtsRow, rebuildMemoryFts } = await import('../lib/memory-fts.js');
 const { upsertEntity, linkMemoryEntity, upsertEntityRelation, linkMemories } = await import('../lib/memory-graph.js');
 const { memoryLabel, relTime } = await import('../lib/memory-label.js');
 const { debugRecall } = await import('../lib/behavior.js');
@@ -461,6 +461,93 @@ try {
 		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: 'private:10001', allowDiary: false }), false);
 		assert.equal(canAccessDiary({ ownerId: 'user:alice', excludePrivate: false, channelId: 'private:20002' }), false);
 		ok('canAccessDiary 主人私聊/桌面放行，群聊/非主人/空频道/显式关闭严格拒绝');
+	}
+
+	// 11. filterSet.size > 500 时 FTS5 不得被他人的高频短词挤出（全局 LIMIT 截断回归锁）
+	{
+		const prevHome = process.env.DSH_HOME;
+		process.env.DSH_HOME = tmpHome('dsh-memory-retrieval-v2-scale-');
+		const scaleDb = openDatabase();
+		try {
+			const targetId = insertMemory(scaleDb, null, {
+				ownerId: 'user:big', channel: 'qq-private', channelId: 'private:big',
+				kind: 'fact', content: '主人喜欢去巷子深处那家老火锅店吃毛肚', importance: 4
+			}, NOW - 5 * DAY);
+			scaleDb.exec('BEGIN');
+			const insM = scaleDb.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, created_at, updated_at, visibility, status, valid_from, confidence, source_chat_ids)
+				VALUES ('feiyu', ?, 'qq-private', ?, 'fact', ?, ?, 3, 0, ?, ?, 'normal', 'active', ?, 1.0, '[]')`);
+			const insF = scaleDb.prepare('INSERT INTO memory_fts(rowid, id, terms) VALUES (?, ?, ?)');
+			for (let i = 0; i < 520; i++) {
+				const r = insM.run('user:big', 'private:big', `日常闲聊记录编号${i}`, `日常 闲聊 记录 ${i}`, NOW - DAY, NOW - DAY, NOW - DAY);
+				insF.run(r.lastInsertRowid, r.lastInsertRowid, `日常 闲聊 记录 ${i}`);
+			}
+			for (let i = 0; i < 2500; i++) {
+				const r = insM.run(`user:crowd_${i}`, `private:c_${i}`, '火锅', '火锅', NOW - DAY, NOW - DAY, NOW - DAY);
+				insF.run(r.lastInsertRowid, r.lastInsertRowid, '火锅');
+			}
+			scaleDb.exec('COMMIT');
+			rebuildMemoryFts(scaleDb);
+
+			const bigHits = recallSync({
+				db: scaleDb, clock, config: { topK: 5 }, characterId: 'feiyu',
+				ownerId: 'user:big', channelId: 'private:big', query: '火锅', vec: null, explain: true
+			});
+			assert.equal(bigHits.ftsUsed, true, '>500 候选应继续走 FTS5');
+			assert.ok(bigHits.recalled.some((r) => r.id === targetId), '>500 候选不得因全局 LIMIT 被其他用户的 2500 条短词截掉');
+
+			// 12. >500 候选时，孤儿 FTS 行抵消缺失行不得骗过覆盖校验
+			const missingId = insertMemory(scaleDb, null, {
+				ownerId: 'user:big', channel: 'qq-private', channelId: 'private:big',
+				kind: 'fact', content: '唯一加密口令 ZXQ-771199', importance: 4
+			}, NOW - DAY);
+			scaleDb.prepare('DELETE FROM memory_fts WHERE rowid = ?').run(missingId);
+			scaleDb.prepare('INSERT INTO memory_fts(rowid, id, terms) VALUES (?, ?, ?)').run(999999, 999999, 'orphan');
+			const missExp = recallSync({
+				db: scaleDb, clock, config: { topK: 5 }, characterId: 'feiyu',
+				ownerId: 'user:big', channelId: 'private:big', query: 'ZXQ-771199', vec: null, explain: true
+			});
+			assert.equal(missExp.ftsUsed, false, '候选缺 FTS 行时必须回退 JS BM25，不能被孤儿行数抵消欺骗');
+			assert.ok(missExp.recalled.some((r) => r.id === missingId), '回退后必须召回缺失 FTS 行的记忆');
+		} finally {
+			scaleDb.close();
+			process.env.DSH_HOME = prevHome;
+		}
+		ok('>500 候选 FTS5 SQL 层过滤不截断，且缺行时正确回退 JS BM25');
+	}
+
+	// 13. parseTemporalIntent 整词「刚」、非法日期拦截、下周X 与 N个月前
+	{
+		const { parseTemporalIntent } = await import('../lib/memory-temporal.js');
+		const fmt = (ms) => ms === null ? null : new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
+		assert.equal(parseTemporalIntent('金刚大战哥斯拉', NOW).hasTemporal, false, '「金刚」不得误触发滚动近期意图');
+		assert.equal(parseTemporalIntent('刚说了什么', NOW).hasTemporal, true, '整词「刚」应触发滚动近期意图');
+		const badDate = parseTemporalIntent('2026年2月30日发生了什么', NOW);
+		assert.equal(badDate.rangeStart, null, '非法日历日 2026年2月30日 不得退化成整月匹配');
+		const janNow = Date.parse('2026-01-05T10:00:00+08:00');
+		const twoMonthsAgo = parseTemporalIntent('两个月前去了哪', janNow);
+		assert.equal(fmt(twoMonthsAgo.rangeStart), '2025-11-01');
+		assert.equal(fmt(twoMonthsAgo.rangeEnd), '2025-12-01');
+		const nextWed = parseTemporalIntent('下周三有什么安排', NOW);
+		assert.equal(fmt(nextWed.rangeStart), '2027-01-06');
+		assert.equal(fmt(nextWed.rangeEnd), '2027-01-07');
+		ok('parseTemporalIntent 整词「刚」、非法日期拦截、下周三与跨年两个月前');
+	}
+
+	// 14. loadCandidates 查询计划确认走索引 UNION，避免退化为全活跃表扫描
+	{
+		const eqpRows = db.prepare(`EXPLAIN QUERY PLAN
+			SELECT id FROM memory WHERE id IN (
+				SELECT id FROM memory WHERE character_id = 'feiyu' AND status = 'active' AND valid_to IS NULL AND owner_id = 'user:alice'
+				UNION
+				SELECT id FROM memory WHERE character_id = 'feiyu' AND status = 'active' AND valid_to IS NULL AND owner_id = 'self'
+				UNION
+				SELECT id FROM memory WHERE character_id = 'feiyu' AND status = 'active' AND valid_to IS NULL AND about = 'user:alice' AND visibility = 'normal'
+			)`).all();
+		const planText = eqpRows.map((r) => String(r.detail ?? '')).join('\n');
+		assert.ok(planText.includes('idx_memory_owner_active'), `应走 idx_memory_owner_active，实际：${planText}`);
+		assert.ok(planText.includes('idx_memory_about'), `应走 idx_memory_about，实际：${planText}`);
+		assert.ok(!planText.includes('idx_memory_kind_created'), `不得退化为 idx_memory_kind_created 全活跃表扫描：${planText}`);
+		ok('candidateIdsUnion 命中 idx_memory_owner_active 与 idx_memory_about 索引');
 	}
 } finally {
 	db.close();

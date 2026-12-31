@@ -161,6 +161,10 @@ const SAMPLES = {
 	'embedding.apiKey': 'sk-contract-key',
 	'embedding.model': 'text-embedding-contract',
 	'retrieval.fusionMethod': 'linear',
+	// rerank
+	'rerank.baseURL': 'http://127.0.0.1:11435/v1',
+	'rerank.apiKey': 'sk-rerank-contract-key',
+	'rerank.model': 'bge-reranker-v2-m3',
 };
 
 /** 面板上只读、没有写端点的键：跳过写回环，但仍校验空配置回显 == schema 默认值。 */
@@ -206,7 +210,7 @@ const UNCOVERED_ROOTS = new Map([
 ]);
 
 /** 秘密：写进去不该明文回显，回显只给 has* 布尔；另断言原值真的落盘。 */
-const SECRET_PATHS = new Set(['qq.accessToken', 'embedding.apiKey']);
+const SECRET_PATHS = new Set(['qq.accessToken', 'embedding.apiKey', 'rerank.apiKey']);
 
 /** 建议用固定值（不要用默认值本身），否则「读不到 ⇒ 兜底默认」也会绿。 */
 function representative(leaf) {
@@ -285,6 +289,14 @@ const SURFACES = [
 			if (fullPath[0] === 'retrieval') return getPath(state.config, relPath);
 			throw new Error(`读端点没有登记映射：${key}`);
 		},
+	},
+	{
+		name: '重排（/retrieval/config → /retrieval/state.rerank）',
+		roots: [['rerank']],
+		write: '/retrieval/config',
+		read: '/retrieval/state',
+		body: (relPath, value) => ({ rerank: { [relPath[0]]: value } }),
+		readValue: (state, relPath) => (relPath[0] === 'apiKey' ? state.rerank.hasApiKey : getPath(state.rerank, relPath)),
 	},
 	{
 		name: '记忆整理（/memory/config → /memory/state）',

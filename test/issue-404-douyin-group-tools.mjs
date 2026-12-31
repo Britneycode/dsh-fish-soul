@@ -36,7 +36,7 @@ const CH = {
 	bili: 'bili:999'
 };
 /** 记忆类工具的契约名单（issue #404 正文给的就是这四个）—— 逐名写死，不做前缀/类别匹配。 */
-const MEMORY = ['remember', 'recall', 'forget', 'chat_search'];
+const MEMORY = ['remember', 'recall', 'forget', 'chat_search', 'memory_dossier'];
 /**
  * 真的那份名单（动态取：导出被撤掉时是 undefined 而不是 SyntaxError ——
  * 那样红验证会红在「导入层」，证明不了行为坏了）。

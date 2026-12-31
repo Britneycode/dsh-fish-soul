@@ -100,7 +100,7 @@ ok('真库里造好抖音群会话 + gateway.turns 登记活跃通道');
 const call = (name) => guardFn({ agent: { id: SESSION_ID }, name, arguments: {} });
 
 // ── ① 记忆类工具必须在抖音群里放行（#404① 的正文症状）────────────────────────
-const MEMORY = ['remember', 'recall', 'forget', 'chat_search'];
+const MEMORY = ['remember', 'recall', 'forget', 'chat_search', 'memory_dossier'];
 for (const name of MEMORY) {
 	assert.equal(call(name), undefined, `抖音群里的 ${name} 必须放行（#404①）——放行不了就是生产接线漏了名单`);
 }

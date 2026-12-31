@@ -27,7 +27,7 @@ const { openDatabase, insertChatSession, setChatSessionStatus, findChatSessionBy
 const { apply, testHooks } = await import('../lib/index.js');
 
 const ok = (msg) => console.log('✓', msg);
-const MEMORY_TOOLS = ['remember', 'recall', 'forget', 'chat_search'];
+const MEMORY_TOOLS = ['remember', 'recall', 'forget', 'chat_search', 'memory_dossier'];
 const MASTER_CONDITIONAL = [
 	...MEMORY_TOOLS,
 	'send_elsewhere',

@@ -181,6 +181,7 @@ const CHAT_040_YAML = `- id: persona
     - recall
     - forget
     - chat_search
+    - memory_dossier
 `;
 	assert.equal(isRestrictedNativePresetDocument(allMemoryToolsYaml), false, '完整放行记忆工具的块列表不受限');
 
@@ -197,7 +198,7 @@ const CHAT_040_YAML = `- id: persona
 	const fullMemYaml = `- id: root
   name: '@deepseek-ai/dsh-tool-registry-native'
   config:
-    allow: [remember, recall, forget, chat_search, web_search]
+    allow: [remember, recall, forget, chat_search, memory_dossier, web_search]
 `;
 	assert.equal(isRestrictedNativePresetDocument(fullMemYaml), false);
 	assert.equal(isRestrictedNativePresetDocument(`- id: root\n  name: '@deepseek-ai/dsh-tool-registry-native'\n`), false);

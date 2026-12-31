@@ -177,7 +177,7 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 		SCHEDULED_TASK_TOOLS: ['scheduled_tasks_list', 'scheduled_tasks_update']
 	});
 	// 插件自己的无条件工具进全局层；条件工具进「按 Agent 可见」那张表
-	for (const name of ['remember', 'recall', 'forget', 'chat_search']) host.register({ name });
+	for (const name of ['remember', 'recall', 'forget', 'chat_search', 'memory_dossier']) host.register({ name });
 	host.register({ name: 'web_search' });
 	host.register({ name: 'web_fetch' });
 	host.register({ name: 'mcp__openmotion__load_tools' });
@@ -346,7 +346,7 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 	const agent = { id: 'agent-empty' };
 	await gw.setupAgent({ tools: host.forScope(agent) }, MASTER_QQ, agent);
 	assert.equal(host.restrictCalls.length, 1, '收窄照常发生（用的是基础名单，不是空名单）');
-	assert.deepEqual(host.restrictCalls[0].allow, ['remember', 'recall', 'forget', 'chat_search'], '空名单 → 退回基础名单（记忆工具）');
+	assert.deepEqual(host.restrictCalls[0].allow, ['remember', 'recall', 'forget', 'chat_search', 'memory_dossier'], '空名单 → 退回基础名单（记忆工具）');
 	assert.equal(host.restrictCalls[0].allow.length > 0, true, '绝不把空 allow 交给宿主（空 allow = 把会话工具全灭）');
 	ok('③-2 allow 名单为空：退回基础名单（记忆工具），不交空 allow');
 }
@@ -357,7 +357,7 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 	const agent = { id: 'agent-fail' };
 	await gw.setupAgent({ tools: host.forScope(agent) }, MASTER_QQ, agent);
 	assert.equal(host.restrictCalls.length, 2, '两次尝试：第一次炸 → 退回基础名单再试一次（而不是把会话建崩）');
-	assert.deepEqual(host.restrictCalls[1].allow, ['remember', 'recall', 'forget', 'chat_search'], '第二次用的是基础名单');
+	assert.deepEqual(host.restrictCalls[1].allow, ['remember', 'recall', 'forget', 'chat_search', 'memory_dossier'], '第二次用的是基础名单');
 	ok('③-3 收窄失败：退回基础名单 + 记 warn，不抛错');
 }
 
@@ -414,7 +414,7 @@ function scenario({ extraAllow = [], douyin = { enabled: false }, relay = { enab
 		getConfig: () => ({ masterQqUin: '10001', tools: { extraAllow: [PRESET_TOOL] } }),
 		platformOf,
 		splitChannelId,
-		MEMORY_TOOLS: ['remember', 'recall', 'forget', 'chat_search'],
+		MEMORY_TOOLS: ['remember', 'recall', 'forget', 'chat_search', 'memory_dossier'],
 		isAllowedVoiceInput: () => false,
 		webConfig: () => ({ enabled: false, provider: 'host', perDay: 0 }),
 		webUsedToday: () => 0, countWebUse: () => {}, markHostWebSeen: () => {},

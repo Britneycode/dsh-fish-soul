@@ -17,6 +17,7 @@ const { memoryLabel, relTime } = await import('../lib/memory-label.js');
 const { debugRecall } = await import('../lib/behavior.js');
 const { createTurnSessionStore, awaitTurnVec } = await import('../lib/index-turns.js');
 const { tokenizeForBm25 } = await import('../lib/segment.js');
+const { parseTemporalIntent, temporalScoreBoost } = await import('../lib/memory-temporal.js');
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-31T20:00:00+08:00');
@@ -533,6 +534,23 @@ try {
 		});
 		assert.ok(liveH.some((x) => x.id === hOld) && liveH.some((x) => x.id === hNew), 'timeRange 含历史词时 live recall 必须保留 superseded');
 		ok('独立审计缺陷回归锁（UTC+8 / topK<0 / vec NaN / 负分 Rerank / >500 覆盖率 / timeRange 历史一致）');
+	}
+
+	// ── 9. PR #567 回归：「刚」复合词滚动意图 + outdated+superseded 历史加权 ──
+	{
+		for (const q of ['我刚到', '刚到家', '刚醒']) {
+			const it = parseTemporalIntent(q, NOW);
+			assert.equal(it.isRolling, true, `${q} 应识别为滚动近期意图`);
+			assert.equal(it.rollingDays, 1, `${q} rollingDays 应为 1`);
+		}
+		for (const q of ['金刚经', '刚好', '她性格很刚毅', '刚果']) {
+			const it = parseTemporalIntent(q, NOW);
+			assert.equal(it.isRolling, false, `${q} 不应误触发滚动近期意图`);
+		}
+		const histIntent = parseTemporalIntent('以前住哪里', NOW);
+		assert.ok(temporalScoreBoost({ status: 'outdated', invalid_kind: 'superseded', created_at: NOW - 10 * DAY }, histIntent, NOW) >= 1.35, 'outdated+superseded 在历史查询中应获 >=1.35 加成');
+		assert.equal(temporalScoreBoost({ status: 'outdated', invalid_kind: 'corrected', created_at: NOW - 10 * DAY }, histIntent, NOW), 1.0, 'outdated+corrected 在历史查询中不得加成');
+		ok('PR #567 回归：刚复合词 vs 非时间词、outdated+superseded 历史加权');
 	}
 } finally {
 	db.close();

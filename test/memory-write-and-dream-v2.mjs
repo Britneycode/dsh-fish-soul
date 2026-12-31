@@ -14,7 +14,8 @@ const {
 } = await import('../lib/memory-consolidate.js');
 const { parseEventDateText } = await import('../lib/memory-temporal.js');
 const { tokenizeForBm25 } = await import('../lib/segment.js');
-const { upsertEntity } = await import('../lib/memory-graph.js');
+const { upsertEntity, linkMemoryEntity, getEntityDossier } = await import('../lib/memory-graph.js');
+const { recallSync } = await import('../lib/retrieval.js');
 
 const db = openDatabase();
 const now = Date.parse('2026-12-20T12:00:00+08:00');
@@ -427,6 +428,69 @@ const ftsHas = (id) => db.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').ge
 	const tinyTsId = insertMemory(db, null, { ownerId: loopOwner, channel: 'qq-private', channelId: 'private:loop', kind: 'fact', content: '小数值时间', importance: 2, eventAt: 5 }, now);
 	assert.equal(db.prepare('SELECT event_at FROM memory WHERE id = ?').get(tinyTsId).event_at, null);
 	console.log('  ✓ 独立审计缺陷回归锁（self 隐私 / watermark / 并发与回填）通过');
+}
+
+// ── 13. PR #567 回归：weekly_source_changed/deleted 写 invalid_kind='corrected' 且永不复活进 FTS/recall/dossier ──
+{
+	const owner = 'user:wkreg';
+	const ent = upsertEntity(db, { name: '周记锚点词', type: 'topic' }, now);
+	const makeWeekly = (label) => {
+		const srcId = insertMemory(db, null, {
+			ownerId: owner, channel: 'qq-private', channelId: 'private:wkreg',
+			kind: 'episode', content: `来源记录${label}`, importance: 2
+		}, now - 3600_000);
+		const sumId = Number(db.prepare(`
+			INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status)
+			VALUES ('feiyu', ?, 'qq-private', 'private:wkreg', 'weekly', ?, ?, 2, ?, ?, 'active')
+		`).run(owner, `周记锚点词摘要${label}`, tokenizeForBm25(`周记锚点词摘要${label}`), now, now).lastInsertRowid);
+		db.prepare('INSERT INTO weekly_source (summary_id, source_id) VALUES (?, ?)').run(sumId, srcId);
+		linkMemoryEntity(db, sumId, ent.id, 1);
+		safeSyncMemoryFts(db, sumId, tokenizeForBm25(`周记锚点词摘要${label}`), { alreadyTokenized: true });
+		return { srcId, sumId };
+	};
+
+	const chg = makeWeekly('变更版');
+	db.prepare("UPDATE memory SET content = '来源已改内容', updated_at = ? WHERE id = ?").run(now + 1000, chg.srcId);
+	const chgRow = db.prepare('SELECT status, invalid_kind FROM memory WHERE id = ?').get(chg.sumId);
+	assert.equal(chgRow.status, 'outdated');
+	assert.equal(chgRow.invalid_kind, 'corrected', 'weekly_source_changed 必须置 invalid_kind=corrected');
+	assert.equal(ftsHas(chg.sumId), false, 'weekly_source_changed 后周记必须离开 memory_fts');
+
+	const del = makeWeekly('删除版');
+	db.prepare('DELETE FROM memory WHERE id = ?').run(del.srcId);
+	const delRow = db.prepare('SELECT status, invalid_kind FROM memory WHERE id = ?').get(del.sumId);
+	assert.equal(delRow.status, 'outdated');
+	assert.equal(delRow.invalid_kind, 'corrected', 'weekly_source_deleted 必须置 invalid_kind=corrected');
+	assert.equal(ftsHas(del.sumId), false, 'weekly_source_deleted 后周记必须离开 memory_fts');
+
+	// backfillMemoryIndex 不得把 invalidated weekly 塞回 FTS
+	backfillMemoryIndex(db, { batchSize: 100, nowMs: now + 2000 });
+	assert.equal(ftsHas(chg.sumId), false, 'backfill 不得复活 weekly_source_changed 失效周记');
+	assert.equal(ftsHas(del.sumId), false, 'backfill 不得复活 weekly_source_deleted 失效周记');
+
+	// includeHistory=true 的 recall 和 getEntityDossier 都不得返回失效周记
+	const histRecall = recallSync({
+		db, clock: { now: () => now + 2000 }, config: { topK: 10 },
+		characterId: 'feiyu', ownerId: owner, query: '以前周记锚点词摘要',
+		vec: null, channelId: 'private:wkreg', includeHistory: true
+	});
+	assert.equal(histRecall.some((m) => m.id === chg.sumId || m.id === del.sumId), false, 'includeHistory recall 不得返回失效周记');
+	const dossier = getEntityDossier(db, { characterId: 'feiyu', nameOrAlias: '周记锚点词', includeHistory: true, nowMs: now + 2000 });
+	assert.equal(dossier.memories.some((m) => m.id === chg.sumId || m.id === del.sumId), false, 'getEntityDossier(includeHistory=true) 不得返回失效周记');
+
+	// 幂等升级清理：模拟老库 invalid_kind=NULL 的失效周记 + 残留 FTS 行
+	const legacyWeekly = Number(db.prepare(`
+		INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status, invalid_kind)
+		VALUES ('feiyu', ?, 'qq-private', 'private:wkreg', 'weekly', '老库失效周记', ?, 2, ?, ?, 'outdated', NULL)
+	`).run(owner, tokenizeForBm25('老库失效周记'), now, now).lastInsertRowid);
+	safeSyncMemoryFts(db, legacyWeekly, tokenizeForBm25('老库失效周记'), { alreadyTokenized: true });
+	assert.equal(ftsHas(legacyWeekly), true);
+	const db2 = openDatabase();
+	try {
+		assert.equal(db2.prepare('SELECT invalid_kind FROM memory WHERE id = ?').get(legacyWeekly).invalid_kind, 'corrected');
+		assert.equal(db2.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').get(legacyWeekly), undefined);
+	} finally { db2.close(); }
+	console.log('  ✓ PR #567 回归：失效周记写 invalid_kind=corrected，FTS/recall/dossier 均不复活且老库升级清理');
 }
 
 console.log('✓ memory-write-and-dream-v2 全部通过');

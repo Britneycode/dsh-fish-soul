@@ -288,7 +288,7 @@ for (const n of DISTRACTOR_LEVELS) {
 		report.checks.hostileOk = hostile.every((q) => searchMemoryFts(ctx.db, q, null, { topN: 5 }).ok);
 
 		const c500 = new RerankClient(() => ({ enabled: true, baseURL: 'http://127.0.0.1:1', apiKey: 'x', model: 'm', timeoutMs: 200 }), async () => ({ ok: false, status: 500, json: async () => ({}) }));
-		const rr = await recall({ db: ctx.db, embedder: null, clock, config: { topK: 5 }, characterId: 'feiyu', ownerId: 'user:master', channelId: 'private:10001', query: '主人喜欢', rerankClient: c500, explain: true });
+		const rr = await recall({ db: ctx.db, embedder: null, clock, config: { topK: 5 }, characterId: 'feiyu', ownerId: 'user:master', channelId: 'private:10001', query: '主人喜欢', rerankClient: c500, rerankCfg: { enabled: true }, explain: true });
 		report.checks.rerankFailOpenPass = rr.rerankStatus === 'fallback:http_500' && rr.recalled.length > 0;
 
 		const janNow = Date.parse('2026-01-05T10:00:00+08:00');

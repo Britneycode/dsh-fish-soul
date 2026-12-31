@@ -493,6 +493,7 @@ summary.fs-fold-head>svg{flex:none;color:var(--fg-secondary);transform:rotate(-9
 .fs-dock .fs-input:focus-visible,.fs-dock .fs-native-input-wrap>.fs-native-input:focus-within{outline:none;border-color:transparent;box-shadow:none}
 .fs-dock:focus-within{border-color:color-mix(in srgb,var(--fs-micro-accent) 68%,var(--fs-line-strong));box-shadow:var(--fs-focus-ring)}
 .fs-dock .fs-btn{flex:none}
+.fs-dock .fs-unit{flex:none;white-space:nowrap}
 
 /* 官方原语适配：只补齐工作台布局，不接管组件事件。 */
 .fs-native-input-wrap{display:inline-flex;flex:0 1 280px;width:280px;min-width:0}

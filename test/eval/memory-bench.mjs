@@ -112,7 +112,8 @@ function tableExists(name) {
 
 function fillFts() {
 	if (!tableExists('memory_fts')) return 0;
-	const rows = db.prepare('SELECT id, content, keywords FROM memory').all();
+	db.exec('DELETE FROM memory_fts');
+	const rows = db.prepare("SELECT id, content, keywords FROM memory WHERE status IN ('active', 'superseded')").all();
 	const ins = db.prepare('INSERT INTO memory_fts(rowid, id, terms) VALUES (?, ?, ?)');
 	for (const row of rows) ins.run(row.id, row.id, row.keywords || tokenizeForBm25(row.content));
 	return rows.length;

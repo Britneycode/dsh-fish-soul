@@ -266,6 +266,58 @@ const H = 3600_000;
 	assert.equal(socialMoods.length, 1);
 	assert.equal(socialMoods[0], '开心', '自动发动态回调应拿到持续生效的心情');
 
+	// 跨午夜仍活着的昨日情绪：次日衰减后不得被当成次日情绪 held 一整天
+	const xDay1 = '2031-05-04';
+	const xDay2 = '2031-05-05';
+	const tX1_2330 = Date.parse('2031-05-04T15:30:00Z'); // UTC+8 2031-05-04 23:30
+	const tX2_0030 = tX1_2330 + 1 * H; // UTC+8 2031-05-05 00:30
+	const tX2_0800 = Date.parse('2031-05-05T00:00:00Z'); // UTC+8 2031-05-05 08:00
+	const tX2_1800 = tX2_0800 + 10 * H; // UTC+8 2031-05-05 18:00（距 23:30 已 18.5h）
+	assert.equal(new Date(tX1_2330 + 8 * H).toISOString().slice(0, 10), xDay1);
+	assert.equal(new Date(tX2_0030 + 8 * H).toISOString().slice(0, 10), xDay2);
+	setMood(db, 'user:master', { label: '开心', reason: '睡前开心', intensity: 2 }, tX1_2330);
+	const xLive = resolveDailyMoodTone(db, { date: xDay2, baseTone: '', now: tX2_0030 });
+	assert.equal(xLive.source, 'mood');
+	assert.equal(xLive.tone, '开心');
+	assert.equal(xLive.moodAt, tX1_2330);
+	db.prepare('INSERT INTO day (date, character_id, plan_json, proactive_count, generated_at) VALUES (?, ?, ?, 0, ?)')
+		.run(xDay2, 'feiyu', JSON.stringify({ date: xDay2, dailyMoodTone: '元气', schedule: [] }), tX2_0800);
+	resolveDailyMoodTone(db, { date: xDay2, baseTone: '元气', now: tX2_0800 });
+	assert.equal(getMood(db, 'user:master', tX2_1800), null, '前提：18.5h 后 intensity=2 应已衰减为 null');
+	const xDecayed = resolveDailyMoodTone(db, { date: xDay2, baseTone: '元气', now: tX2_1800 });
+	assert.equal(xDecayed.source, 'base', '昨日情绪在次日衰减后不得继续 held');
+	assert.equal(xDecayed.tone, '元气');
+	assert.equal(xDecayed.moodAt, null);
+
+	// 当日未生成 day 行时不得漏出空字符串 tone（`基调 ；今天没排日程`）
+	const emptyDate = '2031-05-06';
+	const emptyNowMs = Date.parse('2031-05-06T01:00:00Z'); // UTC+8 09:00
+	assert.equal(getMood(db, 'user:master', emptyNowMs), null, '前提：无活跃情绪');
+	const emptyLife = new LifeEngine({
+		db,
+		clock: { now: () => emptyNowMs, getRoleDateParts: () => ({ dateStr: emptyDate, hour: 9, minute: 0 }) },
+		getConfig: () => ({ proactive: { enabled: false, scheduleEnabled: true, activeHours: [8, 24] } }),
+		callLlm: async () => '{}',
+		deliver: async () => true,
+		log: () => {}
+	});
+	const emptyState = emptyLife.stateSnapshot();
+	assert.equal(emptyState.today.activeMoodTone, null);
+	const emptySnap = emptyLife.captureStatus('auto');
+	assert.equal(emptySnap.activeTone, null);
+	const emptyLine = stateLineFor({ snapshot: emptyState });
+	assert.ok(emptyLine.includes('基调 未生成'), `未生成 day 行应显示基调未生成：${emptyLine}`);
+	assert.ok(!emptyLine.includes('基调 ；'), `不应出现空基调分隔符：${emptyLine}`);
+	const emptyDirectLine = stateLineText({
+		virtualIsoLocal: '2031-05-06 09:00:00',
+		tone: '',
+		activeTone: '',
+		activeSource: 'base',
+		slot: null
+	});
+	assert.ok(emptyDirectLine.includes('基调 未生成'), `空字符串 tone 应回退到未生成：${emptyDirectLine}`);
+	assert.ok(!emptyDirectLine.includes('基调 ；'), `不应出现空基调分隔符：${emptyDirectLine}`);
+
 	ok('LifeEngine：stateSnapshot / captureStatus / social 回调均使用持续心情并保持兼容字段');
 }
 

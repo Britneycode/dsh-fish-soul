@@ -10,10 +10,12 @@
  *      表情包清单读不出来时先把会话与抖音任务提交掉，再抛错（坏清单不许拖死它们）
  *   ⑤ 启动接线：待迁移标记优先（崩溃后续跑）、只有提交成功才清标记、失败打 warn 并保留标记、
  *      过期标记丢弃（Windows 上大小写不同不算过期）、链式来源（A→B 没改完又搬 C）都跟着改
- *   ⑥ 真实 `openDatabase()` 的表结构下也成立（不拿自造的简化表自证）
+ *   ⑥ 真实 `openDatabase()` 的表结构下也成立（不拿自造的简化表自证）；
+ *      `douyin_post_job` 必须走生产 DDL（`new DouyinPostJobs(db)`），不能手写简化表
  *   ⑦ 搬家流程真的写下标记（含链式继承），搬失败时退回搬家之前的样子
  *   ⑧ `douyin_post_job.card_path` 跟着改：不改会让续传把已付费 MP4 当不存在，重复扣费
  *   ⑨ `lib/index.js` 的启动接线真的接上了（openDatabase 之后、importArchives 之前）
+ *   ⑫ 畸形待迁移标记（非字符串 / 相对路径）一律忽略，不许改库内路径
  *
  * ⚠️ 用真的 sqlite（node:sqlite 临时库）而不是假对象：改的是 SQL 与 kv JSON，
  *    假对象只能证明「我调了我自己」，证明不了行真的被写回去了。
@@ -28,6 +30,7 @@ import { tmpHome } from './_tmp.mjs';
 
 const { remapMovedPaths, remapAfterMove, ensureDataDir, sameDir, mergeRemapSources } = await import('../lib/data-dir.js');
 const { getKv, setKv, configPath, setActiveDataDir, openDatabase } = await import('../lib/db.js');
+const { DouyinPostJobs } = await import('../lib/douyin-post-jobs.js');
 
 /** 一个只含 chat_session + kv 两表的临时库（remap 只碰这两处）。 */
 function freshDb() {
@@ -324,15 +327,22 @@ test('⑥ 真实 openDatabase() 的表结构下也能改写', () => {
 	setKv(db, 'stickers.collected', [
 		{ name: 'a.png', workspacePath: join(from, 'workspace', '_stickers', 'a.png'), tags: ['笑'] }
 	]);
+	// 生产 DDL 由 DouyinPostJobs 自己 CREATE；手写简化表证明不了 card_path 列真的在。
+	const jobs = new DouyinPostJobs(db);
+	const jobId = jobs.begin('续传视频', '2026-12-31', 'video');
+	const oldCard = join(from, 'douyin-videos', 'paid.mp4');
+	jobs.prepared(jobId, oldCard, '');
 
 	const changed = remapMovedPaths(db, from, to);
 
-	assert.equal(changed, 2, '⑥真实表结构下应改 1 条会话 + 1 条表情包');
+	assert.equal(changed, 3, '⑥真实表结构下应改 1 条会话 + 1 条表情包 + 1 条抖音任务');
 	const row = db.prepare('SELECT workspace_path FROM chat_session WHERE session_id = ?').get('sess-real-1');
 	assert.equal(row.workspace_path, join(to, 'workspace'), '⑥真实会话行应落到新根');
 	const stickers = getKv(db, 'stickers.collected', []);
 	assert.equal(stickers[0].workspacePath, join(to, 'workspace', '_stickers', 'a.png'), '⑥真实 kv 里的表情包应落到新根');
 	assert.deepEqual(stickers[0].tags, ['笑'], '⑥表情包其它字段不许丢');
+	const jobRow = db.prepare('SELECT card_path FROM douyin_post_job WHERE id = ?').get(jobId);
+	assert.equal(jobRow.card_path, join(to, 'douyin-videos', 'paid.mp4'), '⑥生产 douyin_post_job.card_path 应落到新根');
 
 	db.close();
 });
@@ -531,4 +541,31 @@ test('⑪ lib/index.js 的启动接线真的接上了（openDatabase 之后、im
 	assert.ok(open < remap, '⑪remap 必须在库打开之后');
 	assert.ok(remap < importArchived, '⑪remap 要在 importArchives 之前');
 	assert.ok(importArchived >= 0, '⑪importArchives 的调用形状变了要重新对一下');
+});
+
+test('⑫ 畸形待迁移标记（非字符串 / 相对路径）一律忽略，库内路径不动', async () => {
+	const cases = [
+		{ tag: 'num-from', pending: (absOld, absTo) => ({ from: 123, to: absTo }), label: 'from 不是字符串' },
+		{ tag: 'rel-from', pending: (absOld, absTo) => ({ from: '.', to: absTo }), label: 'from 是相对路径' },
+		{ tag: 'rel-to', pending: (absOld, absTo) => ({ from: absOld, to: 'relative/path' }), label: 'to 是相对路径' }
+	];
+	for (const c of cases) {
+		const home = useHome(`fish-remap-bad-${c.tag}-`);
+		const from = join(home, 'old', 'fish-soul');
+		const to = join(home, 'new', 'fish-soul');
+		setActiveDataDir(to);
+		writeFileSync(configPath(), JSON.stringify({ dataDirPendingRemap: c.pending(from, to) }), 'utf8');
+		const { db, dir } = freshDb();
+		db.prepare('INSERT INTO chat_session (id, workspace_path) VALUES (?, ?)').run('s1', join(from, 'workspace'));
+		const logs = [];
+
+		const changed = await remapAfterMove(db, null, (level, message) => logs.push(`${level}:${message}`));
+
+		assert.equal(changed, 0, `⑫${c.label} 应忽略，返回 0`);
+		assert.equal(pathOf(db, 's1'), join(from, 'workspace'), `⑫${c.label} 不许改库内路径`);
+		assert.equal(logs.filter((x) => x.startsWith('info:')).length, 0, `⑫${c.label} 不许当成改写成功`);
+
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

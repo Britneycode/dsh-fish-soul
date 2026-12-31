@@ -89,7 +89,7 @@ const deps = {
 	clock: { getRoleDateParts: () => ({ dateStr: '2027-01-15' }), now: () => NOW },
 	embedder: { async embed(texts) { return { ok: true, vectors: texts.map(() => [1, 0]), latencyMs: 1 }; }, getConfig: () => cfg.embedding },
 	embeddingCfg: () => cfg.embedding,
-	worker: { coverageSnapshot: () => ({ totalActiveCount: 4, vectorizedCount: 3, isWorkerRunning: false }), lastError: null, lastProbeLatencyMs: 12 },
+	worker: { coverageSnapshot: () => ({ totalActiveCount: 4, vectorizedCount: 3, isWorkerRunning: false }), enqueueRealtime: () => {}, lastError: null, lastProbeLatencyMs: 12 },
 	life: { browseState: () => ({ count: 0 }), stateSnapshot: () => ({}), isDreamRunning: false },
 	getConfig: () => cfg,
 	saveConfig: (patch) => {
@@ -342,6 +342,196 @@ const call = async (path, method = 'GET', body = null, headers = {}) => {
 	const violations = schemaUiViolations({ addedKeys: newKeys, clientSources: { 'lib/client.memory.js': src } });
 	assert.deepEqual(violations, [], `client.memory.js 未通过 Rule A schema 入口检查：${JSON.stringify(violations)}`);
 	console.log('ok 6 lib/client.memory.js VM 加载成功、导出正确且通过 Rule A 检查');
+}
+
+// ── 7) 独立审计缺陷回归锁：dossier 隐私 / stale / rerank URL 与密钥 / recall-debug 状态码 / memory-edit v2 列 ──
+{
+	// 种子 Bob 私密记忆并挂到共享实体 成都
+	db.prepare(`
+		INSERT INTO person (canonical_id, display_name, relation_stage, interaction_count, first_seen_at, last_seen_at)
+		VALUES ('bob', 'Bob', 'acquaintance', 3, ?, ?)
+	`).run(NOW - 10 * DAY, NOW - 1000);
+	const mBob = Number(db.prepare(`
+		INSERT INTO memory (
+			character_id, owner_id, channel, channel_id, kind, content, keywords,
+			importance, emotion, created_at, updated_at, status, visibility,
+			memory_layer, confidence, event_at, valid_from, valid_to
+		) VALUES ('feiyu', 'user:bob', 'qq-private', 'private:bob', 'fact', 'Bob 私密成都面试', 'Bob 成都 面试', 5, 0, ?, ?, 'active', 'private', 'experience', 0.9, ?, ?, NULL)
+	`).run(NOW - DAY, NOW - DAY, NOW - DAY, NOW - DAY).lastInsertRowid);
+	insMe.run(mBob, eCity, 1.0);
+	insRel.run(eCity, 'Bob私密关系', eOldCity, mBob, 0.9, NOW - DAY, null, NOW - DAY, NOW - DAY);
+	const aliceDossier = await call('/inspector/dossier?name=%E6%88%90%E9%83%BD&ownerId=user:alice&includeHistory=1');
+	assert.equal(aliceDossier.status, 200);
+	assert.equal(aliceDossier.json.dossier.memories.some((m) => String(m.content).includes('Bob 私密')), false, 'Alice 实体档案不得泄露 Bob 私密记忆');
+	assert.equal(aliceDossier.json.dossier.relations.all.some((r) => r.predicate === 'Bob私密关系'), false, 'Alice 实体档案不得泄露 Bob 关系');
+
+	// 部分保存 v2 / 尾斜杠不误触 stale
+	writeVecMeta(db, { model_id: 'fake-embed', dim: 2, generation_id: 2, status: 'ready', built_at: NOW }, NOW);
+	cfg.embedding.model = '';
+	const partial = await call('/retrieval/config', 'POST', { retrieval: { graphEnabled: true } });
+	assert.equal(partial.json.staleTriggered, false, '部分保存 v2 开关不得误触 stale');
+	assert.equal(partial.json.vecMeta.status, 'ready');
+
+	// rerank.baseURL 协议校验 + 换源清密钥 + clearApiKey + 非法数字保留旧值
+	const badUrl = await call('/retrieval/config', 'POST', { rerank: { baseURL: 'javascript:alert(1)' } });
+	assert.equal(badUrl.status, 400);
+	await call('/retrieval/config', 'POST', { rerank: { baseURL: 'https://rr1.example.com/v1', apiKey: 'rr-orig-key', timeoutMs: 1234, topN: 22, weight: 0.77 } });
+	await call('/retrieval/config', 'POST', { rerank: { timeoutMs: '', topN: 'NaN', weight: null } });
+	assert.equal(cfg.rerank.timeoutMs, 1234);
+	assert.equal(cfg.rerank.topN, 22);
+	assert.equal(cfg.rerank.weight, 0.77);
+	await call('/retrieval/config', 'POST', { rerank: { baseURL: 'https://rr2.example.com/v1' } });
+	assert.equal(cfg.rerank.apiKey, '', 'rerank 换源未重填密钥时必须清空旧密钥');
+
+	// recall-debug null body → 400
+	const nullReq = new Readable({ read() { this.push('null'); this.push(null); } });
+	nullReq.url = '/api/plugins/fish-soul/inspector/recall-debug';
+	nullReq.method = 'POST';
+	nullReq.headers = {};
+	let nullCode = 0;
+	await handler(nullReq, { writeHead: (c) => { nullCode = c; }, end: () => {} });
+	assert.equal(nullCode, 400);
+
+	// memory-edit 保留 v2 列并同步 FTS；memory-add / forget 同步 FTS
+	const editRes = await call('/inspector/memory-edit', 'POST', { id: m3, content: 'Alice 对小动物特别细心照顾' });
+	assert.equal(editRes.json.ok, true);
+	const editedRow = db.prepare('SELECT memory_layer, confidence, event_at, valid_from FROM memory WHERE id = ?').get(editRes.json.id);
+	assert.equal(editedRow.memory_layer, 'observation');
+	assert.equal(editedRow.confidence, 0.9);
+	assert.ok(db.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').get(editRes.json.id), 'memory-edit 新行必须同步 FTS');
+	console.log('ok 7 独立审计缺陷回归锁（dossier 隐私 / stale / rerank 安全 / edit v2 列与 FTS）通过');
+}
+
+// ── 8) PR #567 回归：rerank.baseURL 非法不触发 stale；UI 渲染 outdated+superseded 历史标签与延迟保存 rerank.enabled ──
+{
+	writeVecMeta(db, { model_id: 'fake-embed', dim: 2, generation_id: 2, status: 'ready', built_at: NOW }, NOW);
+	cfg.embedding.baseURL = 'https://emb-old.example.com/v1';
+	const badWithEmb = await call('/retrieval/config', 'POST', {
+		baseURL: 'https://emb-new.example.com/v1',
+		rerank: { baseURL: 'javascript:alert(1)' }
+	});
+	assert.equal(badWithEmb.status, 400);
+	assert.equal(db.prepare('SELECT status FROM vec_meta WHERE id = 1').get().status, 'ready', '400 校验失败不得把 vec_meta 标为 stale');
+
+	// 重新加载 client.memory.js 并用最小 React hooks 驱动组件行为
+	const src = readFileSync(new URL('../lib/client.memory.js', import.meta.url), 'utf8');
+	let registered = null;
+	const stateSlots = [];
+	let stateCursor = 0;
+	const makeHooks = () => ({
+		Fragment: Symbol('Fragment'),
+		createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+		useState: (init) => {
+			const idx = stateCursor++;
+			if (!(idx in stateSlots)) stateSlots[idx] = typeof init === 'function' ? init() : init;
+			const set = (v) => { stateSlots[idx] = typeof v === 'function' ? v(stateSlots[idx]) : v; };
+			return [stateSlots[idx], set];
+		},
+		useRef: (v) => {
+			const idx = stateCursor++;
+			if (!(idx in stateSlots)) stateSlots[idx] = { current: v };
+			return stateSlots[idx];
+		},
+		useEffect: () => {},
+		useCallback: (fn) => fn
+	});
+	const reactStub = makeHooks();
+	vm.runInNewContext(src, {
+		window: { __ModuleLoader__: { load: (spec) => { registered = spec; } } },
+		URLSearchParams, Date, Number, String, Boolean, Math, Array, Object, console
+	}, { filename: 'client.memory.js' });
+	const mod = registered.factory(() => reactStub);
+
+	const ui = {
+		h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+		Group: (props, ...children) => ({ type: 'Group', props, children }),
+		Row: (props, ...children) => ({ type: 'Row', props, children }),
+		Input: (props) => ({ type: 'Input', props }),
+		Num: (props) => ({ type: 'Num', props }),
+		Secret: (props) => ({ type: 'Secret', props }),
+		Switch: (props) => ({ type: 'Switch', props }),
+		Button: (props, ...children) => ({ type: 'Button', props, children }),
+		Tag: (text, tone) => ({ type: 'Tag', text, tone }),
+		Pill: (props) => ({ type: 'Pill', props }),
+		Muted: (text) => ({ type: 'Muted', text }),
+		Select: (props, ...children) => ({ type: 'Select', props, children }),
+		Fold: (props, ...children) => ({ type: 'Fold', props, children }),
+		Notice: (props) => ({ type: 'Notice', props }),
+		Empty: (props) => ({ type: 'Empty', props }),
+		Skeleton: (props) => ({ type: 'Skeleton', props }),
+		useForm: (_data, init) => {
+			const idx = stateCursor++;
+			if (!(idx in stateSlots)) stateSlots[idx] = init();
+			const setForm = (v) => { stateSlots[idx] = typeof v === 'function' ? v(stateSlots[idx]) : v; };
+			return [stateSlots[idx], setForm, (p) => setForm((f) => ({ ...f, ...p }))];
+		}
+	};
+	const collect = (node, pred, out = []) => {
+		if (!node || typeof node !== 'object') return out;
+		if (Array.isArray(node)) { for (const c of node) collect(c, pred, out); return out; }
+		if (pred(node)) out.push(node);
+		if (node.children) collect(node.children, pred, out);
+		return out;
+	};
+
+	// (a) outdated + superseded 在档案时间线中渲染 "历史" 标签
+	stateSlots.length = 0;
+	stateCursor = 0;
+	stateSlots[0] = [{ ownerId: 'user:alice', displayName: 'Alice' }]; // persons
+	stateSlots[2] = 'user:alice'; // ownerId
+	stateSlots[12] = { // dossierData
+		entities: [], ownerEntities: [], observations: [],
+		dossier: {
+			entity: { id: 1, entity_type: 'place', canonical_name: '成都', mention_count: 1, aliases: [] },
+			relations: { all: [] },
+			memories: [
+				{ id: 10, content: '旧地址记忆', status: 'outdated', invalid_kind: 'superseded', effective_time: NOW - DAY },
+				{ id: 11, content: '纠错记忆', status: 'outdated', invalid_kind: 'corrected', effective_time: NOW - DAY }
+			]
+		}
+	};
+	const paneTree = mod.RecallDebuggerPane({ api: async () => ({ ok: true }), notify: () => {}, ui, goSetting: () => {} });
+	const historyTags = collect(paneTree, (n) => n.type === 'Tag' && n.text === '历史');
+	assert.equal(historyTags.length, 1, '仅 outdated+superseded 渲染「历史」标签，outdated+corrected 不渲染');
+
+	// (b) rerankEnabled 开启但仅填 baseURL 失焦时不得落库 enabled: true；两项齐备后才落库 enabled: true
+	const posts = [];
+	const apiStub = async (method, path, body) => { posts.push({ method, path, body }); return { ok: true }; };
+	stateSlots.length = 0;
+	const renderV2 = () => {
+		stateCursor = 0;
+		return mod.RetrievalV2Section({
+			api: apiStub,
+			data: { config: { graphEnabled: true, temporalEnabled: true, mmrEnabled: true }, rerank: { enabled: false, baseURL: '', model: '' } },
+			refresh: () => {},
+			notify: () => {},
+			ui
+		});
+	};
+	let tree = renderV2();
+	const rerankSwitch = collect(tree, (n) => (n.type === 'Switch' || n.type === ui.Switch) && n.props?.label === '启用远程 Rerank 重排')[0];
+	rerankSwitch.props.onChange(true);
+	assert.equal(posts.length, 0, '缺 baseURL/model 时开启开关只本地展开，不立刻 POST');
+
+	tree = renderV2();
+	const baseInput = collect(tree, (n) => n.type === 'Input' && String(n.props?.placeholder ?? '').includes('https://'))[0];
+	baseInput.props.onChange({ target: { value: 'https://rr.example.com/v1' } });
+	tree = renderV2();
+	const baseInput2 = collect(tree, (n) => n.type === 'Input' && String(n.props?.placeholder ?? '').includes('https://'))[0];
+	await baseInput2.props.onBlur();
+	assert.equal(posts.length, 1);
+	assert.equal(posts[0].body.rerank.enabled, false, 'model 仍为空时失焦 baseURL 不得落库 rerank.enabled: true');
+
+	tree = renderV2();
+	const modelInput = collect(tree, (n) => n.type === 'Input' && String(n.props?.placeholder ?? '').includes('bge-reranker'))[0];
+	modelInput.props.onChange({ target: { value: 'bge-reranker-v2-m3' } });
+	tree = renderV2();
+	const modelInput2 = collect(tree, (n) => n.type === 'Input' && String(n.props?.placeholder ?? '').includes('bge-reranker'))[0];
+	await modelInput2.props.onBlur();
+	assert.equal(posts.length, 2);
+	assert.equal(posts[1].body.rerank.enabled, true, 'baseURL 与 model 均非空后失焦才落库 rerank.enabled: true');
+
+	console.log('ok 8 PR #567 回归：400 不置 stale、UI 历史标签与 rerank 延迟持久化');
 }
 
 console.log('memory-routes-and-ui-v2 ok');

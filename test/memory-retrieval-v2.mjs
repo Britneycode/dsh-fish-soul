@@ -11,12 +11,13 @@ process.env.DSH_HOME = home;
 const { openDatabase, writeVecMeta } = await import('../lib/db.js');
 const { insertMemory } = await import('../lib/soul-memory.js');
 const { recallSync, recall, vectorRanks, normalizeToBlob, excludedMemories, canAccessDiary } = await import('../lib/retrieval.js');
-const { syncMemoryFtsRow } = await import('../lib/memory-fts.js');
+const { syncMemoryFtsRow, rebuildMemoryFts } = await import('../lib/memory-fts.js');
 const { upsertEntity, linkMemoryEntity, upsertEntityRelation, linkMemories } = await import('../lib/memory-graph.js');
 const { memoryLabel, relTime } = await import('../lib/memory-label.js');
 const { debugRecall } = await import('../lib/behavior.js');
 const { createTurnSessionStore, awaitTurnVec } = await import('../lib/index-turns.js');
 const { tokenizeForBm25 } = await import('../lib/segment.js');
+const { parseTemporalIntent, temporalScoreBoost } = await import('../lib/memory-temporal.js');
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-31T20:00:00+08:00');
@@ -342,7 +343,7 @@ try {
 		const rr500 = await recall({
 			db, embedder, clock, config: { topK: 3, mmrEnabled: false }, characterId: c, ownerId: 'user:r1',
 			query: '香蕉配方', embeddingCfg: { enabled: false }, channelId: 'private:r1',
-			rerankClient: mock500, explain: true
+			rerankClient: mock500, rerankCfg: { enabled: true }, explain: true
 		});
 		assert.equal(rr500.rerankStatus, 'fallback:http_500');
 		assert.deepEqual(rr500.recalled.map((x) => x.id), baseOrder);
@@ -352,7 +353,7 @@ try {
 		const rrThrow = await recall({
 			db, embedder, clock, config: { topK: 3, mmrEnabled: false }, characterId: c, ownerId: 'user:r1',
 			query: '香蕉配方', embeddingCfg: { enabled: false }, channelId: 'private:r1',
-			rerankClient: mockThrow
+			rerankClient: mockThrow, rerankCfg: { enabled: true }
 		});
 		assert.deepEqual(rrThrow.map((x) => x.id), baseOrder);
 		assert.ok([r1, r2, r3].includes(lastId));
@@ -404,7 +405,7 @@ try {
 		assert.ok(Array.isArray(dbg.matchedEntities));
 		assert.ok(dbg.temporalIntent && typeof dbg.temporalIntent === 'object');
 		assert.equal(typeof dbg.ftsUsed, 'boolean');
-		assert.equal(dbg.rerankStatus, 'fallback:disabled');
+		assert.equal(dbg.rerankStatus, 'disabled');
 		assert.ok(Array.isArray(dbg.excluded));
 		const hit = dbg.recalled.find((x) => x.id === idD);
 		assert.ok(hit, '应召回草莓塔记忆');
@@ -461,6 +462,221 @@ try {
 		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: 'private:10001', allowDiary: false }), false);
 		assert.equal(canAccessDiary({ ownerId: 'user:alice', excludePrivate: false, channelId: 'private:20002' }), false);
 		ok('canAccessDiary 主人私聊/桌面放行，群聊/非主人/空频道/显式关闭严格拒绝');
+	}
+
+	// 11. 独立审计缺陷回归锁：>500 覆盖率防脏行 / topK<0 / vec NaN 与大名次 / UTC+8 timeRange / 负分 Rerank / 关闭态零调用
+	{
+		const c = 'audit-ret';
+		const tBase = Date.parse('2026-03-31T20:00:00+08:00');
+		const mRange = addMem(c, { ownerId: 'user:tr', channel: 'qq-private', channelId: 'private:tr', kind: 'event', content: '三月底晚上喝乌龙茶', importance: 3 }, tBase);
+		const trRes = recallSync({
+			db, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false },
+			characterId: c, ownerId: 'user:tr', query: '喝茶', vec: null,
+			channelId: 'private:tr', timeRange: { start: '2026-03-01', end: '2026-03-31' }, explain: true
+		});
+		assert.equal(trRes.recalled.find((x) => x.id === mRange)?.temporal > 1, true, '纯日期 timeRange 应按 UTC+8 解析并命中 2026-03-31 晚间');
+
+		const negTop = recallSync({ db, clock: { now: () => tBase + DAY }, config: { topK: -1, mmrEnabled: false }, characterId: c, ownerId: 'user:tr', query: '乌龙茶', vec: null, channelId: 'private:tr' });
+		assert.deepEqual(negTop, [], 'topK < 0 且关闭 MMR 必须返回空数组');
+
+		const nanVec = { generationId: 1, ranks: new Map([[mRange, NaN]]) };
+		const nanRes = recallSync({ db, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false }, characterId: c, ownerId: 'user:tr', query: '乌龙茶', vec: nanVec, channelId: 'private:tr' });
+		assert.ok(nanRes.some((x) => x.id === mRange), 'vec.ranks 含 NaN 不得丢弃有效 BM25 命中');
+
+		// 负分 logits 未返回 doc 不得反超已评分 doc；禁用时 rerank 0 调用
+		const mNeg1 = addMem(c, { ownerId: 'user:neg', channel: 'qq-private', channelId: 'private:neg', kind: 'fact', content: '松饼配方鸡蛋牛奶' }, tBase);
+		const mNeg2 = addMem(c, { ownerId: 'user:neg', channel: 'qq-private', channelId: 'private:neg', kind: 'fact', content: '松饼配方蜂蜜黄油' }, tBase);
+		const mNeg3 = addMem(c, { ownerId: 'user:neg', channel: 'qq-private', channelId: 'private:neg', kind: 'fact', content: '松饼配方蓝莓香蕉' }, tBase);
+		const noEmbed = { async embed() { return null; } };
+		let rrCalls = 0;
+		const disClient = { async rerank() { rrCalls++; return { ok: false, reason: 'disabled', scores: null }; } };
+		const disRes = await recall({
+			db, embedder: noEmbed, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false },
+			characterId: c, ownerId: 'user:neg', query: '松饼配方', embeddingCfg: { enabled: false },
+			channelId: 'private:neg', rerankClient: disClient, rerankCfg: { enabled: false }, explain: true
+		});
+		assert.equal(rrCalls, 0, 'rerank.enabled=false 时不得调用 rerankClient');
+		assert.equal(disRes.rerankStatus, 'disabled');
+		const negClient = { async rerank() { return { ok: true, scores: [-0.5, -2.0, null] }; } };
+		const negRes = await recall({
+			db, embedder: noEmbed, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false },
+			characterId: c, ownerId: 'user:neg', query: '松饼配方', embeddingCfg: { enabled: false },
+			channelId: 'private:neg', rerankClient: negClient, rerankCfg: { enabled: true, weight: 1, topN: 2 }, explain: true
+		});
+		assert.deepEqual(negRes.recalled.map((x) => x.id), [mNeg1, mNeg2, mNeg3], '负分 logits 下未返回索引不得反超已评分候选');
+
+		// >500 活跃记忆叠加 archived FTS 脏行时不得跳过漏同步活跃记忆
+		const bigOwner = 'user:bigfts';
+		for (let i = 0; i < 515; i++) {
+			addMem(c, { ownerId: bigOwner, channel: 'qq-private', channelId: 'private:big', kind: 'fact', content: `批量记忆编号${i}` }, tBase);
+		}
+		const archRows = db.prepare("SELECT id FROM memory WHERE character_id = ? AND owner_id = ? LIMIT 10").all(c, bigOwner);
+		for (const r of archRows) db.prepare("UPDATE memory SET status = 'archived' WHERE id = ?").run(r.id);
+		const unsyncedId = Number(db.prepare(`
+			INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status)
+			VALUES (?, ?, 'qq-private', 'private:big', 'fact', '秘密宝石钥匙在书架夹层', '秘密 宝石 钥匙 书架 夹层', 4, ?, ?, 'active')
+		`).run(c, bigOwner, tBase, tBase).lastInsertRowid);
+		const bigRes = recallSync({
+			db, clock: { now: () => tBase + DAY }, config: { topK: 5, mmrEnabled: false },
+			characterId: c, ownerId: bigOwner, query: '秘密宝石钥匙', vec: null, channelId: 'private:big', explain: true
+		});
+		assert.equal(bigRes.ftsUsed, false, '存在漏同步活跃行时 ftsCoversCandidates 必须返回 false');
+		assert.ok(bigRes.recalled.some((x) => x.id === unsyncedId), '回退 JS BM25 后必须命中漏同步记忆');
+
+		// timeRange='以前' 在 recall 与 debugRecall 之间一致
+		const hOld = addMem(c, { ownerId: 'user:trh', channel: 'qq-private', channelId: 'private:trh', kind: 'fact', content: '阿飞以前住广州' }, tBase - 10 * DAY);
+		db.prepare("UPDATE memory SET status = 'superseded', invalid_kind = 'superseded', valid_to = ? WHERE id = ?").run(tBase - DAY, hOld);
+		const hNew = addMem(c, { ownerId: 'user:trh', channel: 'qq-private', channelId: 'private:trh', kind: 'fact', content: '阿飞现在住广州' }, tBase);
+		const liveH = await recall({
+			db, embedder: noEmbed, clock: { now: () => tBase + DAY }, config: { topK: 5, mmrEnabled: false },
+			characterId: c, ownerId: 'user:trh', query: '阿飞广州', timeRange: '以前', embeddingCfg: { enabled: false },
+			channelId: 'private:trh', rerankClient: { async rerank(_q, docs) { return { ok: true, scores: docs.map(() => 0.5) }; } }, rerankCfg: { enabled: true }
+		});
+		assert.ok(liveH.some((x) => x.id === hOld) && liveH.some((x) => x.id === hNew), 'timeRange 含历史词时 live recall 必须保留 superseded');
+		ok('独立审计缺陷回归锁（UTC+8 / topK<0 / vec NaN / 负分 Rerank / >500 覆盖率 / timeRange 历史一致）');
+	}
+
+	// ── 9. PR #567 回归：「刚」复合词滚动意图 + outdated+superseded 历史加权 ──
+	{
+		for (const q of ['我刚到', '刚到家', '刚醒']) {
+			const it = parseTemporalIntent(q, NOW);
+			assert.equal(it.isRolling, true, `${q} 应识别为滚动近期意图`);
+			assert.equal(it.rollingDays, 1, `${q} rollingDays 应为 1`);
+		}
+		for (const q of ['金刚经', '刚好', '她性格很刚毅', '刚果']) {
+			const it = parseTemporalIntent(q, NOW);
+			assert.equal(it.isRolling, false, `${q} 不应误触发滚动近期意图`);
+		}
+		const histIntent = parseTemporalIntent('以前住哪里', NOW);
+		assert.ok(temporalScoreBoost({ status: 'outdated', invalid_kind: 'superseded', created_at: NOW - 10 * DAY }, histIntent, NOW) >= 1.35, 'outdated+superseded 在历史查询中应获 >=1.35 加成');
+		assert.equal(temporalScoreBoost({ status: 'outdated', invalid_kind: 'corrected', created_at: NOW - 10 * DAY }, histIntent, NOW), 1.0, 'outdated+corrected 在历史查询中不得加成');
+		ok('PR #567 回归：刚复合词 vs 非时间词、outdated+superseded 历史加权');
+	}
+
+	// 12. filterSet.size > 500 时 FTS5 不得被他人的高频短词挤出（全局 LIMIT 截断回归锁）
+	{
+		const prevHome = process.env.DSH_HOME;
+		process.env.DSH_HOME = tmpHome('dsh-memory-retrieval-v2-scale-');
+		const scaleDb = openDatabase();
+		try {
+			const targetId = insertMemory(scaleDb, null, {
+				ownerId: 'user:big', channel: 'qq-private', channelId: 'private:big',
+				kind: 'fact', content: '主人喜欢去巷子深处那家老火锅店吃毛肚', importance: 4
+			}, NOW - 5 * DAY);
+			scaleDb.exec('BEGIN');
+			const insM = scaleDb.prepare(`INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, emotion, created_at, updated_at, visibility, status, valid_from, confidence, source_chat_ids)
+				VALUES ('feiyu', ?, 'qq-private', ?, 'fact', ?, ?, 3, 0, ?, ?, 'normal', 'active', ?, 1.0, '[]')`);
+			const insF = scaleDb.prepare('INSERT INTO memory_fts(rowid, id, terms) VALUES (?, ?, ?)');
+			for (let i = 0; i < 520; i++) {
+				const r = insM.run('user:big', 'private:big', `日常闲聊记录编号${i}`, `日常 闲聊 记录 ${i}`, NOW - DAY, NOW - DAY, NOW - DAY);
+				insF.run(r.lastInsertRowid, r.lastInsertRowid, `日常 闲聊 记录 ${i}`);
+			}
+			for (let i = 0; i < 2500; i++) {
+				const r = insM.run(`user:crowd_${i}`, `private:c_${i}`, '火锅', '火锅', NOW - DAY, NOW - DAY, NOW - DAY);
+				insF.run(r.lastInsertRowid, r.lastInsertRowid, '火锅');
+			}
+			scaleDb.exec('COMMIT');
+			rebuildMemoryFts(scaleDb);
+
+			const bigHits = recallSync({
+				db: scaleDb, clock, config: { topK: 5 }, characterId: 'feiyu',
+				ownerId: 'user:big', channelId: 'private:big', query: '火锅', vec: null, explain: true
+			});
+			assert.equal(bigHits.ftsUsed, true, '>500 候选应继续走 FTS5');
+			assert.ok(bigHits.recalled.some((r) => r.id === targetId), '>500 候选不得因全局 LIMIT 被其他用户的 2500 条短词截掉');
+
+			// 13. >500 候选时，孤儿 FTS 行抵消缺失行不得骗过覆盖校验
+			const missingId = insertMemory(scaleDb, null, {
+				ownerId: 'user:big', channel: 'qq-private', channelId: 'private:big',
+				kind: 'fact', content: '唯一加密口令 ZXQ-771199', importance: 4
+			}, NOW - DAY);
+			scaleDb.prepare('DELETE FROM memory_fts WHERE rowid = ?').run(missingId);
+			scaleDb.prepare('INSERT INTO memory_fts(rowid, id, terms) VALUES (?, ?, ?)').run(999999, 999999, 'orphan');
+			const missExp = recallSync({
+				db: scaleDb, clock, config: { topK: 5 }, characterId: 'feiyu',
+				ownerId: 'user:big', channelId: 'private:big', query: 'ZXQ-771199', vec: null, explain: true
+			});
+			assert.equal(missExp.ftsUsed, false, '候选缺 FTS 行时必须回退 JS BM25，不能被孤儿行数抵消欺骗');
+			assert.ok(missExp.recalled.some((r) => r.id === missingId), '回退后必须召回缺失 FTS 行的记忆');
+		} finally {
+			scaleDb.close();
+			process.env.DSH_HOME = prevHome;
+		}
+		ok('>500 候选 FTS5 SQL 层过滤不截断，且缺行时正确回退 JS BM25');
+	}
+
+	// 14. parseTemporalIntent 整词「刚」、非法日期拦截、下周X 与 N个月前
+	{
+		const { parseTemporalIntent } = await import('../lib/memory-temporal.js');
+		const fmt = (ms) => ms === null ? null : new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
+		assert.equal(parseTemporalIntent('金刚大战哥斯拉', NOW).hasTemporal, false, '「金刚」不得误触发滚动近期意图');
+		assert.equal(parseTemporalIntent('刚好路过', NOW).isRolling, false, '「刚好」不得误触发滚动近期意图');
+		assert.equal(parseTemporalIntent('刚说了什么', NOW).hasTemporal, true, '整词「刚」应触发滚动近期意图');
+		for (const q of ['我刚到', '刚醒', '刚到', '刚到家']) {
+			const gang = parseTemporalIntent(q, NOW);
+			assert.equal(gang.isRolling, true, `${q} 应触发滚动近期意图`);
+			assert.equal(gang.rollingDays, 1, `${q} 滚动窗口应为 1 天`);
+		}
+		const badDate = parseTemporalIntent('2026年2月30日发生了什么', NOW);
+		assert.equal(badDate.rangeStart, null, '非法日历日 2026年2月30日 不得退化成整月匹配');
+		assert.equal(parseTemporalIntent('去年2月30日发生了什么', NOW).rangeStart, null, '去年2月30日 不得退化成整月或整年');
+		assert.equal(parseTemporalIntent('今年2月30日发生了什么', NOW).rangeStart, null, '今年2月30日 不得退化成整月或整年');
+		assert.equal(parseTemporalIntent('去年2月29日发生了什么', NOW).rangeStart, null, '非闰年 2025 的去年2月29日 不得退化成整月或整年');
+		const janNow = Date.parse('2026-01-05T10:00:00+08:00');
+		const twoMonthsAgo = parseTemporalIntent('两个月前去了哪', janNow);
+		assert.equal(fmt(twoMonthsAgo.rangeStart), '2025-11-01');
+		assert.equal(fmt(twoMonthsAgo.rangeEnd), '2025-12-01');
+		const hundredMonthsAgo = parseTemporalIntent('100个月前去了哪', NOW);
+		assert.equal(fmt(hundredMonthsAgo.rangeStart), '2018-08-01', '100个月前必须按 100 个月而不是 00 个月');
+		assert.equal(fmt(hundredMonthsAgo.rangeEnd), '2018-09-01');
+		const oneTwentyMonthsAgo = parseTemporalIntent('120个月前去了哪', NOW);
+		assert.equal(fmt(oneTwentyMonthsAgo.rangeStart), '2016-12-01', '120个月前必须按 120 个月而不是 20 个月');
+		assert.equal(fmt(oneTwentyMonthsAgo.rangeEnd), '2017-01-01');
+		assert.equal(parseTemporalIntent('1000个月前去了哪', NOW).rangeStart, null, '1000个月前不得截成 000/100 个月');
+		assert.equal(parseTemporalIntent('121个月前去了哪', NOW).rangeStart, null, '121个月前超出上限不得回退成别的月份');
+		const nextWed = parseTemporalIntent('下周三有什么安排', NOW);
+		assert.equal(fmt(nextWed.rangeStart), '2027-01-06');
+		assert.equal(fmt(nextWed.rangeEnd), '2027-01-07');
+		ok('parseTemporalIntent 整词「刚」、非法日期拦截、下周三与跨年两个月前');
+	}
+
+	// 15. loadCandidates 查询计划确认走索引 UNION，避免退化为全活跃表扫描
+	{
+		const eqpRows = db.prepare(`EXPLAIN QUERY PLAN
+			SELECT id FROM memory WHERE id IN (
+				SELECT id FROM memory WHERE character_id = 'feiyu' AND status = 'active' AND valid_to IS NULL AND owner_id = 'user:alice'
+				UNION
+				SELECT id FROM memory WHERE character_id = 'feiyu' AND status = 'active' AND valid_to IS NULL AND owner_id = 'self'
+				UNION
+				SELECT id FROM memory WHERE character_id = 'feiyu' AND status = 'active' AND valid_to IS NULL AND about = 'user:alice' AND visibility = 'normal'
+			)`).all();
+		const planText = eqpRows.map((r) => String(r.detail ?? '')).join('\n');
+		assert.ok(planText.includes('idx_memory_owner_active'), `应走 idx_memory_owner_active，实际：${planText}`);
+		assert.ok(planText.includes('idx_memory_about'), `应走 idx_memory_about，实际：${planText}`);
+		assert.ok(!planText.includes('idx_memory_kind_created'), `不得退化为 idx_memory_kind_created 全活跃表扫描：${planText}`);
+		ok('candidateIdsUnion 命中 idx_memory_owner_active 与 idx_memory_about 索引');
+	}
+
+	// 16. UNION 候选作用域：recall() 放行 owner / self / about+normal，排除 about+private 与他人
+	{
+		const c = 'v2-union-scope';
+		const idOwner = addMem(c, { ownerId: 'user:alice', channel: 'qq-private', channelId: 'private:alice', kind: 'fact', content: '蓝莓司康是爱丽丝自己记下的口味', importance: 3 }, NOW - DAY);
+		const idSelf = addMem(c, { ownerId: 'self', channel: 'qq-private', channelId: 'private:alice', kind: 'fact', content: '蓝莓司康是角色自己记下的生活片段', importance: 3 }, NOW - DAY);
+		const idAboutNorm = addMem(c, { ownerId: 'user:bob', about: 'user:alice', channel: 'qq-private', channelId: 'private:alice', kind: 'fact', content: '蓝莓司康是鲍勃公开提到爱丽丝的事', importance: 3 }, NOW - DAY);
+		const idAboutPriv = addMem(c, { ownerId: 'user:bob', about: 'user:alice', private: true, channel: 'qq-private', channelId: 'private:alice', kind: 'fact', content: '蓝莓司康是鲍勃私下提到爱丽丝的事', importance: 3 }, NOW - DAY);
+		const idOther = addMem(c, { ownerId: 'user:bob', channel: 'qq-private', channelId: 'private:alice', kind: 'fact', content: '蓝莓司康是鲍勃自己的无关记忆', importance: 3 }, NOW - DAY);
+
+		const scoped = await recall({
+			db, embedder: null, clock, config: { topK: 20 }, characterId: c, ownerId: 'user:alice',
+			query: '蓝莓司康', channelId: 'private:alice', explain: true
+		});
+		const scopedIds = scoped.recalled.map((x) => x.id);
+		assert.ok(scopedIds.includes(idOwner), 'owner 记忆应被 UNION 召回');
+		assert.ok(scopedIds.includes(idSelf), 'self 记忆应被 UNION 召回');
+		assert.ok(scopedIds.includes(idAboutNorm), 'about + visibility=normal 应被 UNION 召回');
+		assert.ok(!scopedIds.includes(idAboutPriv), 'about + visibility=private 不得召回');
+		assert.ok(!scopedIds.includes(idOther), '其他 owner 且非 about 当前说话人的记忆不得召回');
+		ok('recall UNION 作用域覆盖 owner/self/about-normal，排除 about-private 与他人');
 	}
 } finally {
 	db.close();

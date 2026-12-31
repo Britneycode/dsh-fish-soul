@@ -342,7 +342,7 @@ try {
 		const rr500 = await recall({
 			db, embedder, clock, config: { topK: 3, mmrEnabled: false }, characterId: c, ownerId: 'user:r1',
 			query: '香蕉配方', embeddingCfg: { enabled: false }, channelId: 'private:r1',
-			rerankClient: mock500, explain: true
+			rerankClient: mock500, rerankCfg: { enabled: true }, explain: true
 		});
 		assert.equal(rr500.rerankStatus, 'fallback:http_500');
 		assert.deepEqual(rr500.recalled.map((x) => x.id), baseOrder);
@@ -352,7 +352,7 @@ try {
 		const rrThrow = await recall({
 			db, embedder, clock, config: { topK: 3, mmrEnabled: false }, characterId: c, ownerId: 'user:r1',
 			query: '香蕉配方', embeddingCfg: { enabled: false }, channelId: 'private:r1',
-			rerankClient: mockThrow
+			rerankClient: mockThrow, rerankCfg: { enabled: true }
 		});
 		assert.deepEqual(rrThrow.map((x) => x.id), baseOrder);
 		assert.ok([r1, r2, r3].includes(lastId));
@@ -404,7 +404,7 @@ try {
 		assert.ok(Array.isArray(dbg.matchedEntities));
 		assert.ok(dbg.temporalIntent && typeof dbg.temporalIntent === 'object');
 		assert.equal(typeof dbg.ftsUsed, 'boolean');
-		assert.equal(dbg.rerankStatus, 'fallback:disabled');
+		assert.equal(dbg.rerankStatus, 'disabled');
 		assert.ok(Array.isArray(dbg.excluded));
 		const hit = dbg.recalled.find((x) => x.id === idD);
 		assert.ok(hit, '应召回草莓塔记忆');
@@ -461,6 +461,78 @@ try {
 		assert.equal(canAccessDiary({ ownerId: 'user:master', excludePrivate: false, channelId: 'private:10001', allowDiary: false }), false);
 		assert.equal(canAccessDiary({ ownerId: 'user:alice', excludePrivate: false, channelId: 'private:20002' }), false);
 		ok('canAccessDiary 主人私聊/桌面放行，群聊/非主人/空频道/显式关闭严格拒绝');
+	}
+
+	// 11. 独立审计缺陷回归锁：>500 覆盖率防脏行 / topK<0 / vec NaN 与大名次 / UTC+8 timeRange / 负分 Rerank / 关闭态零调用
+	{
+		const c = 'audit-ret';
+		const tBase = Date.parse('2026-03-31T20:00:00+08:00');
+		const mRange = addMem(c, { ownerId: 'user:tr', channel: 'qq-private', channelId: 'private:tr', kind: 'event', content: '三月底晚上喝乌龙茶', importance: 3 }, tBase);
+		const trRes = recallSync({
+			db, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false },
+			characterId: c, ownerId: 'user:tr', query: '喝茶', vec: null,
+			channelId: 'private:tr', timeRange: { start: '2026-03-01', end: '2026-03-31' }, explain: true
+		});
+		assert.equal(trRes.recalled.find((x) => x.id === mRange)?.temporal > 1, true, '纯日期 timeRange 应按 UTC+8 解析并命中 2026-03-31 晚间');
+
+		const negTop = recallSync({ db, clock: { now: () => tBase + DAY }, config: { topK: -1, mmrEnabled: false }, characterId: c, ownerId: 'user:tr', query: '乌龙茶', vec: null, channelId: 'private:tr' });
+		assert.deepEqual(negTop, [], 'topK < 0 且关闭 MMR 必须返回空数组');
+
+		const nanVec = { generationId: 1, ranks: new Map([[mRange, NaN]]) };
+		const nanRes = recallSync({ db, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false }, characterId: c, ownerId: 'user:tr', query: '乌龙茶', vec: nanVec, channelId: 'private:tr' });
+		assert.ok(nanRes.some((x) => x.id === mRange), 'vec.ranks 含 NaN 不得丢弃有效 BM25 命中');
+
+		// 负分 logits 未返回 doc 不得反超已评分 doc；禁用时 rerank 0 调用
+		const mNeg1 = addMem(c, { ownerId: 'user:neg', channel: 'qq-private', channelId: 'private:neg', kind: 'fact', content: '松饼配方鸡蛋牛奶' }, tBase);
+		const mNeg2 = addMem(c, { ownerId: 'user:neg', channel: 'qq-private', channelId: 'private:neg', kind: 'fact', content: '松饼配方蜂蜜黄油' }, tBase);
+		const mNeg3 = addMem(c, { ownerId: 'user:neg', channel: 'qq-private', channelId: 'private:neg', kind: 'fact', content: '松饼配方蓝莓香蕉' }, tBase);
+		const noEmbed = { async embed() { return null; } };
+		let rrCalls = 0;
+		const disClient = { async rerank() { rrCalls++; return { ok: false, reason: 'disabled', scores: null }; } };
+		const disRes = await recall({
+			db, embedder: noEmbed, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false },
+			characterId: c, ownerId: 'user:neg', query: '松饼配方', embeddingCfg: { enabled: false },
+			channelId: 'private:neg', rerankClient: disClient, rerankCfg: { enabled: false }, explain: true
+		});
+		assert.equal(rrCalls, 0, 'rerank.enabled=false 时不得调用 rerankClient');
+		assert.equal(disRes.rerankStatus, 'disabled');
+		const negClient = { async rerank() { return { ok: true, scores: [-0.5, -2.0, null] }; } };
+		const negRes = await recall({
+			db, embedder: noEmbed, clock: { now: () => tBase + DAY }, config: { topK: 3, mmrEnabled: false },
+			characterId: c, ownerId: 'user:neg', query: '松饼配方', embeddingCfg: { enabled: false },
+			channelId: 'private:neg', rerankClient: negClient, rerankCfg: { enabled: true, weight: 1, topN: 2 }, explain: true
+		});
+		assert.deepEqual(negRes.recalled.map((x) => x.id), [mNeg1, mNeg2, mNeg3], '负分 logits 下未返回索引不得反超已评分候选');
+
+		// >500 活跃记忆叠加 archived FTS 脏行时不得跳过漏同步活跃记忆
+		const bigOwner = 'user:bigfts';
+		for (let i = 0; i < 515; i++) {
+			addMem(c, { ownerId: bigOwner, channel: 'qq-private', channelId: 'private:big', kind: 'fact', content: `批量记忆编号${i}` }, tBase);
+		}
+		const archRows = db.prepare("SELECT id FROM memory WHERE character_id = ? AND owner_id = ? LIMIT 10").all(c, bigOwner);
+		for (const r of archRows) db.prepare("UPDATE memory SET status = 'archived' WHERE id = ?").run(r.id);
+		const unsyncedId = Number(db.prepare(`
+			INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status)
+			VALUES (?, ?, 'qq-private', 'private:big', 'fact', '秘密宝石钥匙在书架夹层', '秘密 宝石 钥匙 书架 夹层', 4, ?, ?, 'active')
+		`).run(c, bigOwner, tBase, tBase).lastInsertRowid);
+		const bigRes = recallSync({
+			db, clock: { now: () => tBase + DAY }, config: { topK: 5, mmrEnabled: false },
+			characterId: c, ownerId: bigOwner, query: '秘密宝石钥匙', vec: null, channelId: 'private:big', explain: true
+		});
+		assert.equal(bigRes.ftsUsed, false, '存在漏同步活跃行时 ftsCoversCandidates 必须返回 false');
+		assert.ok(bigRes.recalled.some((x) => x.id === unsyncedId), '回退 JS BM25 后必须命中漏同步记忆');
+
+		// timeRange='以前' 在 recall 与 debugRecall 之间一致
+		const hOld = addMem(c, { ownerId: 'user:trh', channel: 'qq-private', channelId: 'private:trh', kind: 'fact', content: '阿飞以前住广州' }, tBase - 10 * DAY);
+		db.prepare("UPDATE memory SET status = 'superseded', invalid_kind = 'superseded', valid_to = ? WHERE id = ?").run(tBase - DAY, hOld);
+		const hNew = addMem(c, { ownerId: 'user:trh', channel: 'qq-private', channelId: 'private:trh', kind: 'fact', content: '阿飞现在住广州' }, tBase);
+		const liveH = await recall({
+			db, embedder: noEmbed, clock: { now: () => tBase + DAY }, config: { topK: 5, mmrEnabled: false },
+			characterId: c, ownerId: 'user:trh', query: '阿飞广州', timeRange: '以前', embeddingCfg: { enabled: false },
+			channelId: 'private:trh', rerankClient: { async rerank(_q, docs) { return { ok: true, scores: docs.map(() => 0.5) }; } }, rerankCfg: { enabled: true }
+		});
+		assert.ok(liveH.some((x) => x.id === hOld) && liveH.some((x) => x.id === hNew), 'timeRange 含历史词时 live recall 必须保留 superseded');
+		ok('独立审计缺陷回归锁（UTC+8 / topK<0 / vec NaN / 负分 Rerank / >500 覆盖率 / timeRange 历史一致）');
 	}
 } finally {
 	db.close();

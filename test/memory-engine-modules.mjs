@@ -270,8 +270,8 @@ function insertMem(db, { content, keywords = null, status = 'active', invalid_ki
 	// Bi-temporal edge invalidation when same (subject, predicate) points to new object
 	const eCityOld = upsertEntity(db, { name: '上海', type: 'place' }, t0);
 	const eCityNew = upsertEntity(db, { name: '杭州', type: 'place' }, t1);
-	const rLoc1 = upsertEntityRelation(db, { subjectId: eAer.id, predicate: '住在', objectId: eCityOld.id, validFrom: t0 }, t0);
-	const rLoc2 = upsertEntityRelation(db, { subjectId: eAer.id, predicate: '住在', objectId: eCityNew.id, validFrom: t1 }, t1);
+	const rLoc1 = upsertEntityRelation(db, { subjectId: eAer.id, predicate: '住在', objectId: eCityOld.id, sourceMemoryId: mAdopt, validFrom: t0 }, t0);
+	const rLoc2 = upsertEntityRelation(db, { subjectId: eAer.id, predicate: '住在', objectId: eCityNew.id, sourceMemoryId: mAdopt, validFrom: t1 }, t1);
 	assert.deepEqual(rLoc2.supersededIds, [rLoc1.id]);
 	const oldEdge = db.prepare('SELECT valid_to FROM entity_relation WHERE id = ?').get(rLoc1.id);
 	assert.equal(Number(oldEdge.valid_to), t1);
@@ -410,3 +410,129 @@ function insertMem(db, { content, keywords = null, status = 'active', invalid_ki
 }
 
 console.log('✓ memory-engine-modules: FTS5 / Temporal / Graph+PPR / Rerank+MMR 全部通过');
+
+// ───────────────────────── 5. 独立审计缺陷回归锁 ─────────────────────────
+{
+	// 5a. FTS >500 过滤在 SQL 内完成，<=500 整词命中不被截断，hyphen 拆分一致，全局 df 区分稀缺词
+	const fdb = createTestDb();
+	ensureMemoryFts(fdb);
+	const targetIds = new Set();
+	for (let i = 0; i < 501; i++) {
+		const id = insertMem(fdb, { content: `无关填充${i}`, keywords: `填充${i}` });
+		syncMemoryFtsRow(fdb, id, `填充${i}`, { alreadyTokenized: true });
+		targetIds.add(id);
+	}
+	const rareId = insertMem(fdb, { content: '目标长文里有苹果', keywords: '目标 长文 苹果 每天 开心 健康 散步' });
+	syncMemoryFtsRow(fdb, rareId, '目标 长文 苹果 每天 开心 健康 散步', { alreadyTokenized: true });
+	targetIds.add(rareId);
+	for (let i = 0; i < 2050; i++) {
+		const id = insertMem(fdb, { content: '苹果 苹果', keywords: '苹果 苹果' });
+		syncMemoryFtsRow(fdb, id, '苹果 苹果', { alreadyTokenized: true });
+	}
+	const fts500 = searchMemoryFts(fdb, '苹果', targetIds, { topN: 20 });
+	assert.equal(fts500.ok, true);
+	assert.ok(fts500.hits.some((h) => h.id === rareId), '>500 候选不得被其他用户的热门词 LIMIT 截断');
+
+	const fdb2 = createTestDb();
+	ensureMemoryFts(fdb2);
+	const smallIds = new Set();
+	for (let i = 0; i < 250; i++) {
+		const id = insertMem(fdb2, { content: '考', keywords: '考' });
+		syncMemoryFtsRow(fdb2, id, '考', { alreadyTokenized: true });
+		smallIds.add(id);
+	}
+	const wholeId = insertMem(fdb2, { content: '期末 考试 复习 笔记', keywords: '期末 考试 复习 笔记 详细 整理' });
+	syncMemoryFtsRow(fdb2, wholeId, '期末 考试 复习 笔记 详细 整理', { alreadyTokenized: true });
+	smallIds.add(wholeId);
+	const ftsSmall = searchMemoryFts(fdb2, '考试', smallIds, { topN: 10 });
+	assert.equal(ftsSmall.hits[0]?.id, wholeId, '<=500 候选整词命中不得被单字拆分挤掉');
+	assert.equal(ftsSmall.hits[0]?.full, true);
+
+	const hyId = insertMem(fdb2, { content: 'x-y', keywords: 'x-y' });
+	syncMemoryFtsRow(fdb2, hyId, 'x-y', { alreadyTokenized: true });
+	assert.ok(searchMemoryFts(fdb2, 'x', new Set([hyId])).hits.some((h) => h.id === hyId));
+
+	const fdbDf = createTestDb();
+	ensureMemoryFts(fdbDf);
+	const idCat = insertMem(fdbDf, { content: '猫', keywords: '猫' });
+	const idRocket = insertMem(fdbDf, { content: '火箭', keywords: '火箭' });
+	syncMemoryFtsRow(fdbDf, idCat, '猫', { alreadyTokenized: true });
+	syncMemoryFtsRow(fdbDf, idRocket, '火箭', { alreadyTokenized: true });
+	for (let i = 0; i < 30; i++) {
+		const id = insertMem(fdbDf, { content: '猫', keywords: '猫' });
+		syncMemoryFtsRow(fdbDf, id, '猫', { alreadyTokenized: true });
+	}
+	const dfRes = searchMemoryFts(fdbDf, '猫 火箭', new Set([idCat, idRocket]));
+	assert.equal(dfRes.hits[0]?.id, idRocket, '全局更稀缺的词应得分更高');
+
+	// 5b. Temporal: 刚 整词、非法全日期不回退整月、1000天前不截断
+	const tNow = utc8(2026, 12, 31, 20);
+	assert.equal(parseTemporalIntent('金刚经是什么', tNow).hasTemporal, false);
+	assert.equal(parseTemporalIntent('她性格很刚毅', tNow).hasTemporal, false);
+	assert.equal(parseTemporalIntent('刚果有什么好吃的', tNow).hasTemporal, false);
+	assert.equal(parseTemporalIntent('2026年2月30日发生了什么', tNow).hasTemporal, false);
+	assert.equal(parseTemporalIntent('去年2月30日', tNow).hasTemporal, false);
+	const ago1000 = parseTemporalIntent('1000天前发生的事', tNow);
+	assert.equal(ago1000.rangeStart, utc8(2026, 12, 31) - 1000 * 86_400_000);
+
+	// 5c. Graph: normalizeEntityName 配对括号、ASCII 词边界、缓存直删失效、关系按 owner 隔离与 dossier 隐私
+	assert.equal(normalizeEntityName('(a) and (b)'), '(a) and (b)');
+	assert.equal(normalizeEntityName('《甲》和《乙》'), '《甲》和《乙》');
+	assert.equal(extractHeuristicEntities('Wait, it will rain', [{ id: 1, canonical_name: 'ai', entity_type: 'topic' }]).length, 0);
+	const gdb = createTestDb();
+	ensureMemoryGraphSchema(gdb);
+	const eGhost = upsertEntity(gdb, { name: '幽灵实体', type: 'topic' }, tNow);
+	assert.equal(graphRecallRanks(gdb, { query: '幽灵实体', candidateIds: new Set([1]) }).matchedEntities.length, 1);
+	gdb.prepare('DELETE FROM entity WHERE id = ?').run(eGhost.id);
+	assert.equal(graphRecallRanks(gdb, { query: '幽灵实体', candidateIds: new Set([1]) }).matchedEntities.length, 0);
+
+	const eBob = upsertEntity(gdb, { name: '鲍勃', type: 'person' }, tNow);
+	const eRoom = upsertEntity(gdb, { name: '密室', type: 'place' }, tNow);
+	const eCity1 = upsertEntity(gdb, { name: '北京', type: 'place' }, tNow);
+	const eCity2 = upsertEntity(gdb, { name: '上海', type: 'place' }, tNow);
+	const mAlice = Number(gdb.prepare("INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status) VALUES ('feiyu', 'user:alice', 'qq-private', 'private:alice', 'fact', '北京的家', '北京 家', 3, ?, ?, 'active')").run(tNow, tNow).lastInsertRowid);
+	const mBob = Number(gdb.prepare("INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status) VALUES ('feiyu', 'user:bob', 'qq-private', 'private:bob', 'fact', '鲍勃秘密去密室', '鲍勃 密室', 3, ?, ?, 'active')").run(tNow, tNow).lastInsertRowid);
+	const mPub = Number(gdb.prepare("INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status) VALUES ('feiyu', 'user:alice', 'qq-private', 'private:alice', 'fact', '密室有吊灯', '密室 吊灯', 3, ?, ?, 'active')").run(tNow, tNow).lastInsertRowid);
+	linkMemoryEntity(gdb, mPub, eRoom.id, 1);
+	upsertEntityRelation(gdb, { subjectId: eBob.id, predicate: '偷偷去', objectId: eRoom.id, sourceMemoryId: mBob }, tNow);
+	assert.equal(graphRecallRanks(gdb, { query: '鲍勃怎么了', candidateIds: new Set([mPub]) }).ranks.length, 0, '不得穿过他人私密关系边');
+	const relA = upsertEntityRelation(gdb, { subjectId: eRoom.id, predicate: '位于', objectId: eCity1.id, sourceMemoryId: mAlice }, tNow);
+	const relB = upsertEntityRelation(gdb, { subjectId: eRoom.id, predicate: '位于', objectId: eCity2.id, sourceMemoryId: mBob }, tNow);
+	assert.deepEqual(relB.supersededIds, [], 'Bob 的关系不得关闭 Alice 的活跃边');
+	assert.equal(gdb.prepare('SELECT valid_to FROM entity_relation WHERE id = ?').get(relA.id).valid_to, null);
+	assert.equal(getEntityDossier(gdb, { nameOrAlias: '鲍勃', allowedMemoryIds: new Set([mAlice]) }), null, '无授权记忆与关系时应返回 null');
+
+	// 5d. Rerank: 负分 logits 未返回保持 null、拒 null/""/重复索引、拒非 http(s)、redirect:'error'、defaults on null/""
+	assert.equal(normalizeRerankConfig({ timeoutMs: null, topN: '', weight: null }).timeoutMs, 800);
+	assert.equal(normalizeRerankConfig({ timeoutMs: null, topN: '', weight: null }).topN, 15);
+	assert.equal(normalizeRerankConfig({ timeoutMs: null, topN: '', weight: null }).weight, 0.6);
+	let seenOpts = null;
+	const negClient = new RerankClient(
+		() => ({ enabled: true, baseURL: 'https://rr.example/v1', model: 'm' }),
+		async (_url, opts) => {
+			seenOpts = opts;
+			return {
+				ok: true,
+				async json() {
+					return {
+						results: [
+							{ index: null, relevance_score: 0.99 },
+							{ index: '', relevance_score: 0.88 },
+							{ index: 0, relevance_score: '' },
+							{ index: 0, relevance_score: -0.5 },
+							{ index: 0, relevance_score: -9.0 },
+							{ index: 1, relevance_score: -2.0 }
+						]
+					};
+				}
+			};
+		}
+	);
+	const negRes = await negClient.rerank('q', ['a', 'b', 'c'], { topN: 2 });
+	assert.equal(negRes.ok, true);
+	assert.equal(seenOpts?.redirect, 'error');
+	assert.deepEqual(negRes.scores, [-0.5, -2.0, null]);
+	const badSchemeClient = new RerankClient(() => ({ enabled: true, baseURL: 'file:///etc/passwd', model: 'm' }), async () => { throw new Error('must not fetch'); });
+	assert.equal((await badSchemeClient.rerank('q', ['a'])).reason, 'invalid_url');
+	console.log('✓ 独立审计缺陷回归锁（FTS / Temporal / Graph / Rerank）全部通过');
+}

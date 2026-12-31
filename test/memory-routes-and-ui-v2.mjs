@@ -89,7 +89,7 @@ const deps = {
 	clock: { getRoleDateParts: () => ({ dateStr: '2027-01-15' }), now: () => NOW },
 	embedder: { async embed(texts) { return { ok: true, vectors: texts.map(() => [1, 0]), latencyMs: 1 }; }, getConfig: () => cfg.embedding },
 	embeddingCfg: () => cfg.embedding,
-	worker: { coverageSnapshot: () => ({ totalActiveCount: 4, vectorizedCount: 3, isWorkerRunning: false }), lastError: null, lastProbeLatencyMs: 12 },
+	worker: { coverageSnapshot: () => ({ totalActiveCount: 4, vectorizedCount: 3, isWorkerRunning: false }), enqueueRealtime: () => {}, lastError: null, lastProbeLatencyMs: 12 },
 	life: { browseState: () => ({ count: 0 }), stateSnapshot: () => ({}), isDreamRunning: false },
 	getConfig: () => cfg,
 	saveConfig: (patch) => {
@@ -342,6 +342,64 @@ const call = async (path, method = 'GET', body = null, headers = {}) => {
 	const violations = schemaUiViolations({ addedKeys: newKeys, clientSources: { 'lib/client.memory.js': src } });
 	assert.deepEqual(violations, [], `client.memory.js 未通过 Rule A schema 入口检查：${JSON.stringify(violations)}`);
 	console.log('ok 6 lib/client.memory.js VM 加载成功、导出正确且通过 Rule A 检查');
+}
+
+// ── 7) 独立审计缺陷回归锁：dossier 隐私 / stale / rerank URL 与密钥 / recall-debug 状态码 / memory-edit v2 列 ──
+{
+	// 种子 Bob 私密记忆并挂到共享实体 成都
+	db.prepare(`
+		INSERT INTO person (canonical_id, display_name, relation_stage, interaction_count, first_seen_at, last_seen_at)
+		VALUES ('bob', 'Bob', 'acquaintance', 3, ?, ?)
+	`).run(NOW - 10 * DAY, NOW - 1000);
+	const mBob = Number(db.prepare(`
+		INSERT INTO memory (
+			character_id, owner_id, channel, channel_id, kind, content, keywords,
+			importance, emotion, created_at, updated_at, status, visibility,
+			memory_layer, confidence, event_at, valid_from, valid_to
+		) VALUES ('feiyu', 'user:bob', 'qq-private', 'private:bob', 'fact', 'Bob 私密成都面试', 'Bob 成都 面试', 5, 0, ?, ?, 'active', 'private', 'experience', 0.9, ?, ?, NULL)
+	`).run(NOW - DAY, NOW - DAY, NOW - DAY, NOW - DAY).lastInsertRowid);
+	insMe.run(mBob, eCity, 1.0);
+	insRel.run(eCity, 'Bob私密关系', eOldCity, mBob, 0.9, NOW - DAY, null, NOW - DAY, NOW - DAY);
+	const aliceDossier = await call('/inspector/dossier?name=%E6%88%90%E9%83%BD&ownerId=user:alice&includeHistory=1');
+	assert.equal(aliceDossier.status, 200);
+	assert.equal(aliceDossier.json.dossier.memories.some((m) => String(m.content).includes('Bob 私密')), false, 'Alice 实体档案不得泄露 Bob 私密记忆');
+	assert.equal(aliceDossier.json.dossier.relations.all.some((r) => r.predicate === 'Bob私密关系'), false, 'Alice 实体档案不得泄露 Bob 关系');
+
+	// 部分保存 v2 / 尾斜杠不误触 stale
+	writeVecMeta(db, { model_id: 'fake-embed', dim: 2, generation_id: 2, status: 'ready', built_at: NOW }, NOW);
+	cfg.embedding.model = '';
+	const partial = await call('/retrieval/config', 'POST', { retrieval: { graphEnabled: true } });
+	assert.equal(partial.json.staleTriggered, false, '部分保存 v2 开关不得误触 stale');
+	assert.equal(partial.json.vecMeta.status, 'ready');
+
+	// rerank.baseURL 协议校验 + 换源清密钥 + clearApiKey + 非法数字保留旧值
+	const badUrl = await call('/retrieval/config', 'POST', { rerank: { baseURL: 'javascript:alert(1)' } });
+	assert.equal(badUrl.status, 400);
+	await call('/retrieval/config', 'POST', { rerank: { baseURL: 'https://rr1.example.com/v1', apiKey: 'rr-orig-key', timeoutMs: 1234, topN: 22, weight: 0.77 } });
+	await call('/retrieval/config', 'POST', { rerank: { timeoutMs: '', topN: 'NaN', weight: null } });
+	assert.equal(cfg.rerank.timeoutMs, 1234);
+	assert.equal(cfg.rerank.topN, 22);
+	assert.equal(cfg.rerank.weight, 0.77);
+	await call('/retrieval/config', 'POST', { rerank: { baseURL: 'https://rr2.example.com/v1' } });
+	assert.equal(cfg.rerank.apiKey, '', 'rerank 换源未重填密钥时必须清空旧密钥');
+
+	// recall-debug null body → 400
+	const nullReq = new Readable({ read() { this.push('null'); this.push(null); } });
+	nullReq.url = '/api/plugins/fish-soul/inspector/recall-debug';
+	nullReq.method = 'POST';
+	nullReq.headers = {};
+	let nullCode = 0;
+	await handler(nullReq, { writeHead: (c) => { nullCode = c; }, end: () => {} });
+	assert.equal(nullCode, 400);
+
+	// memory-edit 保留 v2 列并同步 FTS；memory-add / forget 同步 FTS
+	const editRes = await call('/inspector/memory-edit', 'POST', { id: m3, content: 'Alice 对小动物特别细心照顾' });
+	assert.equal(editRes.json.ok, true);
+	const editedRow = db.prepare('SELECT memory_layer, confidence, event_at, valid_from FROM memory WHERE id = ?').get(editRes.json.id);
+	assert.equal(editedRow.memory_layer, 'observation');
+	assert.equal(editedRow.confidence, 0.9);
+	assert.ok(db.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').get(editRes.json.id), 'memory-edit 新行必须同步 FTS');
+	console.log('ok 7 独立审计缺陷回归锁（dossier 隐私 / stale / rerank 安全 / edit v2 列与 FTS）通过');
 }
 
 console.log('memory-routes-and-ui-v2 ok');

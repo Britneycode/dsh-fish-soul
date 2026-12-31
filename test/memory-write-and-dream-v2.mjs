@@ -14,7 +14,8 @@ const {
 } = await import('../lib/memory-consolidate.js');
 const { parseEventDateText } = await import('../lib/memory-temporal.js');
 const { tokenizeForBm25 } = await import('../lib/segment.js');
-const { upsertEntity } = await import('../lib/memory-graph.js');
+const { upsertEntity, linkMemoryEntity, getEntityDossier } = await import('../lib/memory-graph.js');
+const { recallSync } = await import('../lib/retrieval.js');
 
 const db = openDatabase();
 const now = Date.parse('2026-12-20T12:00:00+08:00');
@@ -130,7 +131,7 @@ const ftsHas = (id) => db.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').ge
 	const stale = db.prepare('SELECT status, invalid_kind FROM memory WHERE id = ?').get(staleId);
 	assert.equal(stale.status, 'outdated');
 	assert.equal(stale.invalid_kind, 'superseded');
-	assert.equal(ftsHas(staleId), false, 'outdated 行必须离开 memory_fts');
+	assert.equal(ftsHas(staleId), true, 'invalid_kind=superseded 的 outdated 行要留在 memory_fts 给历史查询');
 	const rel = db.prepare(`
 		SELECT r.predicate FROM entity_relation r
 		JOIN entity s ON s.id = r.subject_id JOIN entity o ON o.id = r.object_id
@@ -233,11 +234,11 @@ const ftsHas = (id) => db.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').ge
 	assert.match(prompt, /"observations"/);
 	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(a).status, 'outdated');
 	assert.equal(db.prepare('SELECT status FROM memory WHERE id = ?').get(b).status, 'active');
-	assert.equal(ftsHas(a), false);
+	assert.equal(ftsHas(a), true, 'duplicates 合并（invalid_kind=superseded）保留在 memory_fts 给历史查询');
 	assert.equal(db.prepare('SELECT invalid_kind FROM memory WHERE id = ?').get(live).invalid_kind, 'superseded');
-	assert.equal(ftsHas(live), false);
+	assert.equal(ftsHas(live), true, 'outdated（invalid_kind=superseded）保留在 memory_fts 给历史查询');
 	assert.equal(db.prepare('SELECT invalid_kind FROM memory WHERE id = ?').get(wrong).invalid_kind, 'corrected');
-	assert.equal(ftsHas(wrong), false);
+	assert.equal(ftsHas(wrong), false, 'corrected 必须离开 memory_fts');
 	const pending = db.prepare('SELECT * FROM pending WHERE owner_id = ?').all(owner);
 	assert.equal(pending.length, 1);
 	assert.equal(pending[0].channel_id, 'private:dreamv2');
@@ -367,6 +368,129 @@ const ftsHas = (id) => db.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').ge
 	});
 	assert.equal(res.observations.length, 1, 'applyDreamResult 应落库归纳观察');
 	console.log('  ✓ buildDreamPrompt / applyDreamResult / safeSyncMemoryFts / safeDeleteMemoryFts 直接行为通过');
+}
+
+// ── 12. 独立审计缺陷回归锁（self 隐私 / watermark 循环 / 并发锁 / 软删人物 / 证据门槛） ──
+{
+	const privSelf = insertMemory(db, null, { ownerId: 'self', channel: 'qq-private', channelId: 'private:10001', kind: 'fact', content: '私密承诺不要外说', importance: 3, private: true }, now);
+	const diarySelf = insertMemory(db, null, { ownerId: 'self', channel: 'self', channelId: '', kind: 'diary', content: '日记里的秘密', importance: 3, private: true }, now);
+	const selfCands = selectDreamCandidates(db, 'self', now).map((m) => m.id);
+	assert.equal(selfCands.includes(privSelf), false, 'self Dream 不得选入私密 self 记忆');
+	assert.equal(selfCands.includes(diarySelf), false, 'self Dream 不得选入 diary');
+
+	const loopOwner = 'user:dreamloop';
+	const loopMem = insertMemory(db, null, { ownerId: loopOwner, channel: 'qq-private', channelId: 'private:loop', kind: 'fact', content: '喜欢喝拿铁', importance: 2 }, now - 3600_000);
+	let dreamCalls = 0;
+	let vNow = now;
+	let rNow = now;
+	const life = new LifeEngine({
+		db, clock: { now: () => vNow }, realNow: () => rNow, getConfig: () => ({ memory: {} }),
+		callLlm: async () => {
+			dreamCalls++;
+			return JSON.stringify({
+				observations: [{ content: `观察${dreamCalls}喜欢拿铁`, evidenceIds: [loopMem], confidence: null }],
+				entities: [{ name: '幽灵孤儿实体无记忆', type: 'topic', memoryIds: [] }],
+				relations: [{ subject: '无源头A', predicate: '关系', object: '无源头B', memoryId: 999999 }]
+			});
+		},
+		deliver: async () => true, log: () => {}
+	});
+	life.lastInteractionVirtualMs.set(loopOwner, now - 4 * 3600_000);
+	await life.maybeDream();
+	assert.equal(dreamCalls, 1);
+	const obsRow = db.prepare("SELECT confidence FROM memory WHERE owner_id = ? AND source_session = 'dream'").get(loopOwner);
+	assert.equal(Number(obsRow?.confidence), 0.7, 'null 置信度应回落默认 0.7');
+	assert.equal(db.prepare("SELECT 1 FROM entity WHERE canonical_name = '幽灵孤儿实体无记忆'").get(), undefined, '不得创建孤儿实体');
+	assert.equal(db.prepare("SELECT 1 FROM entity_relation r JOIN entity s ON s.id = r.subject_id WHERE s.canonical_name = '无源头A'").get(), undefined, '不得创建无合法 source_memory_id 的关系');
+	vNow += 5 * 3600_000;
+	rNow += 60_000;
+	await life.maybeDream();
+	assert.equal(dreamCalls, 1, '无新非 Dream 记忆时不得无限自触发');
+
+	// 空 evidenceIds 观察不落库
+	const noEv = applyDreamResult({
+		db, worker: null, ownerId: loopOwner,
+		recent: [db.prepare('SELECT * FROM memory WHERE id = ?').get(loopMem)],
+		parsed: { observations: [{ content: '无证据幻想', evidenceIds: [999999], confidence: 0.9 }] },
+		person: null, profile: null, writeProfile: false, nowVirtual: vNow
+	});
+	assert.equal(noEv.observations.length, 0, '无有效 evidenceIds 的观察不得落库');
+
+	// backfill 跳过软删人物并清理 archived FTS 脏行
+	db.prepare("INSERT OR REPLACE INTO person (canonical_id, display_name, relation_stage, interaction_count, first_seen_at, last_seen_at, deleted_at) VALUES ('delspam', '已删广告号', 'stranger', 1, ?, ?, ?)").run(now, now, now);
+	const archId = insertMemory(db, null, { ownerId: loopOwner, channel: 'qq-private', channelId: 'private:loop', kind: 'fact', content: '将被归档的脏词', importance: 1 }, now);
+	db.prepare("UPDATE memory SET status = 'archived' WHERE id = ?").run(archId);
+	backfillMemoryIndex(db, { batchSize: 50, nowMs: now });
+	assert.equal(db.prepare("SELECT 1 FROM entity WHERE canonical_name = '已删广告号'").get(), undefined, 'backfill 不得播种软删人物');
+	assert.equal(ftsHas(archId), false, 'backfill 应清理 archived FTS 脏行');
+
+	// 小数值 eventAt 不得落成 1970 年
+	const tinyTsId = insertMemory(db, null, { ownerId: loopOwner, channel: 'qq-private', channelId: 'private:loop', kind: 'fact', content: '小数值时间', importance: 2, eventAt: 5 }, now);
+	assert.equal(db.prepare('SELECT event_at FROM memory WHERE id = ?').get(tinyTsId).event_at, null);
+	console.log('  ✓ 独立审计缺陷回归锁（self 隐私 / watermark / 并发与回填）通过');
+}
+
+// ── 13. PR #567 回归：weekly_source_changed/deleted 写 invalid_kind='corrected' 且永不复活进 FTS/recall/dossier ──
+{
+	const owner = 'user:wkreg';
+	const ent = upsertEntity(db, { name: '周记锚点词', type: 'topic' }, now);
+	const makeWeekly = (label) => {
+		const srcId = insertMemory(db, null, {
+			ownerId: owner, channel: 'qq-private', channelId: 'private:wkreg',
+			kind: 'episode', content: `来源记录${label}`, importance: 2
+		}, now - 3600_000);
+		const sumId = Number(db.prepare(`
+			INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status)
+			VALUES ('feiyu', ?, 'qq-private', 'private:wkreg', 'weekly', ?, ?, 2, ?, ?, 'active')
+		`).run(owner, `周记锚点词摘要${label}`, tokenizeForBm25(`周记锚点词摘要${label}`), now, now).lastInsertRowid);
+		db.prepare('INSERT INTO weekly_source (summary_id, source_id) VALUES (?, ?)').run(sumId, srcId);
+		linkMemoryEntity(db, sumId, ent.id, 1);
+		safeSyncMemoryFts(db, sumId, tokenizeForBm25(`周记锚点词摘要${label}`), { alreadyTokenized: true });
+		return { srcId, sumId };
+	};
+
+	const chg = makeWeekly('变更版');
+	db.prepare("UPDATE memory SET content = '来源已改内容', updated_at = ? WHERE id = ?").run(now + 1000, chg.srcId);
+	const chgRow = db.prepare('SELECT status, invalid_kind FROM memory WHERE id = ?').get(chg.sumId);
+	assert.equal(chgRow.status, 'outdated');
+	assert.equal(chgRow.invalid_kind, 'corrected', 'weekly_source_changed 必须置 invalid_kind=corrected');
+	assert.equal(ftsHas(chg.sumId), false, 'weekly_source_changed 后周记必须离开 memory_fts');
+
+	const del = makeWeekly('删除版');
+	db.prepare('DELETE FROM memory WHERE id = ?').run(del.srcId);
+	const delRow = db.prepare('SELECT status, invalid_kind FROM memory WHERE id = ?').get(del.sumId);
+	assert.equal(delRow.status, 'outdated');
+	assert.equal(delRow.invalid_kind, 'corrected', 'weekly_source_deleted 必须置 invalid_kind=corrected');
+	assert.equal(ftsHas(del.sumId), false, 'weekly_source_deleted 后周记必须离开 memory_fts');
+
+	// backfillMemoryIndex 不得把 invalidated weekly 塞回 FTS
+	backfillMemoryIndex(db, { batchSize: 100, nowMs: now + 2000 });
+	assert.equal(ftsHas(chg.sumId), false, 'backfill 不得复活 weekly_source_changed 失效周记');
+	assert.equal(ftsHas(del.sumId), false, 'backfill 不得复活 weekly_source_deleted 失效周记');
+
+	// includeHistory=true 的 recall 和 getEntityDossier 都不得返回失效周记
+	const histRecall = recallSync({
+		db, clock: { now: () => now + 2000 }, config: { topK: 10 },
+		characterId: 'feiyu', ownerId: owner, query: '以前周记锚点词摘要',
+		vec: null, channelId: 'private:wkreg', includeHistory: true
+	});
+	assert.equal(histRecall.some((m) => m.id === chg.sumId || m.id === del.sumId), false, 'includeHistory recall 不得返回失效周记');
+	const dossier = getEntityDossier(db, { characterId: 'feiyu', nameOrAlias: '周记锚点词', includeHistory: true, nowMs: now + 2000 });
+	assert.equal(dossier.memories.some((m) => m.id === chg.sumId || m.id === del.sumId), false, 'getEntityDossier(includeHistory=true) 不得返回失效周记');
+
+	// 幂等升级清理：模拟老库 invalid_kind=NULL 的失效周记 + 残留 FTS 行
+	const legacyWeekly = Number(db.prepare(`
+		INSERT INTO memory (character_id, owner_id, channel, channel_id, kind, content, keywords, importance, created_at, updated_at, status, invalid_kind)
+		VALUES ('feiyu', ?, 'qq-private', 'private:wkreg', 'weekly', '老库失效周记', ?, 2, ?, ?, 'outdated', NULL)
+	`).run(owner, tokenizeForBm25('老库失效周记'), now, now).lastInsertRowid);
+	safeSyncMemoryFts(db, legacyWeekly, tokenizeForBm25('老库失效周记'), { alreadyTokenized: true });
+	assert.equal(ftsHas(legacyWeekly), true);
+	const db2 = openDatabase();
+	try {
+		assert.equal(db2.prepare('SELECT invalid_kind FROM memory WHERE id = ?').get(legacyWeekly).invalid_kind, 'corrected');
+		assert.equal(db2.prepare('SELECT 1 FROM memory_fts WHERE rowid = ?').get(legacyWeekly), undefined);
+	} finally { db2.close(); }
+	console.log('  ✓ PR #567 回归：失效周记写 invalid_kind=corrected，FTS/recall/dossier 均不复活且老库升级清理');
 }
 
 console.log('✓ memory-write-and-dream-v2 全部通过');

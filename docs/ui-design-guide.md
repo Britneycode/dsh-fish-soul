@@ -95,7 +95,9 @@
 
 ### 2.4 液态玻璃使用边界
 
-Tip 010 纯透液态玻璃只允许用在**首屏总览块**（`.fs-life-overview`、`.fs-usage-kpis`、`.fs-usage-daily`、`.fs-person-hero`、`.fs-persona-hero`）和**浮动导航/弹层**（`.fs-side::before`、`.fs-tab-ind`、`.fs-toast`、`.fs-qj-dialog`、`.fs-confirm-dialog`、`.fs-tip-pop`）。普通设置卡片（`.fs-group`）保持实色 `--bg-surface`，不叠玻璃效果。
+Tip 010 纯透液态玻璃（`url(#fs-lg-*)`）只用在 **5 个首屏总览块**（`.fs-life-overview`、`.fs-usage-kpis`、`.fs-usage-daily`、`.fs-person-hero`、`.fs-persona-hero`）和**吸顶导航**（`.fs-side::before`）。`LiquidGlassFilters` 生成 **2 张**半分辨率、象限对称、LUT 加速的 PNG 位移贴图（`#fs-lg-card`：`190×70`、圆角 `7px`、边带 `12px`、scale `24`；`#fs-lg-bar`：`380×43`、圆角 `7px`、边带 `14px`、scale `28`；已移除 `#fs-lg-pill`），经 `requestAnimationFrame` 延迟到首帧后挂载，在 `prefers-reduced-transparency: reduce` 下完全跳过；每个 SVG 滤镜改用单通道 `feImage` + `feDisplacementMap`（取代 3 通道 RGB 色散拆分）。
+
+浮动弹层不做嵌套 SVG 位移：`.fs-toast` 和 `.fs-tip-pop` 使用纯 CSS 磨砂玻璃（`blur(6px) saturate(165%)` / `blur(8px) saturate(165%)`）；`.fs-qj-backdrop` 与 `.fs-confirm-backdrop` 负责弹窗视口模糊（`blur(6px)`），而 `.fs-qj-dialog`、`.fs-confirm-dialog` 和 `.fs-tab-ind` 依赖自身磨砂/着色表面与边缘高光，不再叠加冗余的嵌套 `backdrop-filter`。普通设置卡片（`.fs-group`）保持实色 `--bg-surface`。
 
 在 `html.fs-lg-url` 就绪时，`url(#fs-lg-*)` 滤镜必须排在 `blur(...) saturate(...) brightness(...)` 之后，以便 Chromium 在一次 pass 内合成。`@media (prefers-reduced-transparency: reduce)` 会自动撤掉 `backdrop-filter` 和环境光渐变，回落到实色表面。
 
@@ -124,10 +126,11 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: var(--fs-text-bo
 
 - `.fs` 根容器开启 `line-break: strict`、`text-autospace: normal`、`text-spacing-trim: trim-start` 和 `font-variant-numeric: tabular-nums`。
 - 在 `input`、`textarea`、`pre`、`code`、`.fs-report`、`.fs-kbd`、`.fs-qj-input` 上重置为 `text-autospace: no-autospace; text-spacing-trim: normal`，避免干扰路径、命令和数字输入。
-- 短标题用 `text-wrap: balance`，长说明与报错文案用 `text-wrap: pretty`。
+- 短标题用 `text-wrap: balance`；短提示、说明、通知与气泡（`.fs-row-desc`、`.fs-row-hint`、`.fs-notice`、`.fs-tip-pop`、`.fs-step-body` 等）用 `text-wrap: pretty`；高频重复列表正文（`.fs-mem-body`、`.fs-read-text`、`.fs-task-prompt`、`.fs-diary-body`、`.fs-item-sub`）使用常规换行。
+- 重复卡片/列表项添加 `contain: layout style paint; overflow-clip-margin: 4px`；`.fs-pane .fs-group`、`.fs-list`、`.fs-steps` 仅设 `contain: style`，避免困住 `position: fixed` 弹窗或裁剪溢出的气泡提示。
 - 禁止使用 `Inter` 或通用衬线体（`Times New Roman`、`Georgia`、`Garamond`）。
 
-### 3.3 同心圆角与连续曲率（5 阶令牌）
+### 3.3 同心圆角（5 阶令牌）
 
 嵌套容器遵循 `r = R - p` 的递减圆角：
 
@@ -139,7 +142,7 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: var(--fs-text-bo
 | `--fs-radius-xs` | `4px` | `.fs-icon-btn`、`.fs-kbd`、`.fs-number-steps button`、`.fs-usage-bar`、`.fs-skel-line`、`.fs-md-inline-code`、`.fs-bubble` 尾角 |
 | `--fs-radius-pill` | `999px` / `50%` | `.fs-switch`、`.fs-tag`、`.fs-pill`、`.fs-tab-ind`、`.fs-group-ind`、`.fs-track`、`.fs-toast`、`.fs-dot`、头像 |
 
-支持 `corner-shape: superellipse(1.25)` 的浏览器会为矩形容器和控件自动启用超椭圆曲率，胶囊和圆点保持 `round`。
+已移除 `@supports (corner-shape: superellipse(1.25))`（该规则会让 Chromium 脱离 `SkRRect` 快路径退回 CPU `SkPath` 细分）；矩形外壳与控件直接使用上述 5 阶同心 `border-radius` 令牌走硬件快路径，胶囊和圆点保持圆形。
 
 ## 4. 布局、响应式与动效
 
@@ -149,7 +152,8 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: var(--fs-text-bo
 - 宽容器下工作台最大宽度 `1180px`（`.fs` 直接使用纯净 `--bg-sidebar` 底色，不叠多余径向光晕），主内容列 `.fs-main` 居中且 `max-width: 800px`、内边距 `24px 32px 32px`、分组卡片间 `.fs-pane` 的 `gap` 为 `16px`。`.fs-main-head` 去掉底边线与冗余面包屑（已移除 `.fs-crumb-group`、`.fs-crumb-sep`、`.fs-tab-key`），让 `16px / 24px` 主标题直接清晰立住。
 - 顶部双层吸顶导航 `.fs-side`（`position: sticky; top: 0; z-index: 4`）：
   - 一级分组行 `.fs-group-row`（宽 `48px` / 窄 `44px`）：六大分组 `记忆 / 角色 / 日常 / 平台 / 模型 / 系统` + 陶红下划线滑动指示器 + 右侧同款兄弟触发器 `.fs-qj-trigger`（`⌘K` / `Ctrl K`）与 `.fs-guide-btn`（`28px` 高，`8px` 圆角）。
-  - 二级页签行 `.fs-subnav-row`（宽 `44px` / 窄 `40px`）：横向单行胶囊页签，带高对比液态玻璃滑块；支持滚动边缘渐隐遮罩（`animation-timeline: scroll(self inline)`）。
+  - 二级页签行 `.fs-subnav-row`（宽 `44px` / 窄 `40px`）：横向单行胶囊页签，带高对比磨砂滑块（`.fs-tab-ind`，无嵌套 `backdrop-filter`）；支持滚动边缘渐隐遮罩（`animation-timeline: scroll(self inline)`）。
+- `useSlidingIndicator` 在绘制后缓存按钮几何信息（缓存切换零强制回流，被动 `scroll` 监听）；`FishSoulSection` 仅在确实滚离顶部（`scrollTop > 0`）时复位 `.fs-page-scroll`。
 - 窄容器（`<= 720px`）下：文本输入框、下拉触发器、分段控件所在的 `.fs-row` 自动转为纵向堆叠，标题占满宽度、控件左对齐；`.fs-tip-pop` 改为相对行宽展开避免溢出；快速跳转和「使用引导」隐藏文字与键帽只留图标。
 - 浮层（`QuickJump`、`useConfirm`）必须挂在 `.fs` 根层级（`z-index: 1050` / `1060`），不要放进 `.fs-side`（`z-index: 4`）内部以免被层叠上下文锁住。
 
@@ -157,7 +161,8 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: var(--fs-text-bo
 
 - 语义缓动变量：`--fs-ease-out`（`cubic-bezier(.22,1,.36,1)`，入场和悬停）、`--fs-ease-in`（`cubic-bezier(.42,0,1,1)`，退场）、`--fs-ease-in-out`（`cubic-bezier(.42,0,.58,1)`，同屏滑动指示器）、`--fs-ease-spring-sm`（`cubic-bezier(.2,1.38,.35,1)`，开关滑块与弹窗弹性入场）。
 - 时长变量：`--fs-dur-fast`（`150ms`）、`--fs-dur-base`（`220ms`）、`--fs-dur-slow`（`280ms`）。
-- 展开后的折叠区必须允许悬浮提示溢出：`.fs-fold[open]`、`.fs-step[open]` 及对应 `::details-content` 设 `overflow: visible`，避免最后一行气泡提示被裁剪。
+- 展开后的折叠区必须允许悬浮提示溢出：`.fs-fold[open]`、`.fs-step[open]` 及对应 `::details-content` 设 `overflow: visible`，避免最后一行气泡提示被裁剪。`.fs-fold[open] > .fs-fold-body` 与 `.fs-step[open] > .fs-step-body` 使用纯合成层动画 `fs-reveal-in`（`opacity` + `translate3d`），取代会触发布局重算的 `interpolate-size: allow-keywords` / `block-size` 过渡与逐项 `li` 错峰。
+- 骨架屏 `.fs-skel-card::after` 对每张卡片渲染单层 GPU 合成的 `transform: translate3d` 扫光动画（零主线程重绘），取代逐条 `background-position` 动画。
 - 焦点环统一为 `2px solid var(--fs-micro-accent)`（滚动条内的页签和分段按钮用 `outline-offset: -2px`）。
 - 全局快捷键：不在输入框和弹窗内时，`Cmd/Ctrl+K` 打开快速跳转、`/` 聚焦当前页首个可见搜索框、`Cmd/Ctrl+Z` 触发最新 Toast 的撤销动作。
 - `@media (prefers-reduced-motion: reduce)` 下关闭过渡和位移缩放，仅保留 `150ms` 淡入淡出，并隐藏 `.fs-toast-progress` 倒计时条。
@@ -194,7 +199,7 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: var(--fs-text-bo
 | `State` | `State(state, text, title?, wrap?)` | `Dot(state)` + 单行短句。`state`: `"done"` / `"ongoing"` / `"warning"` / `"error"` / `"idle"` |
 | `Dot` | `Dot(state)` | 状态圆点或 `ongoing` 旋转圈 |
 | `Icon` | `Icon(name, size = 16, className?)` | 优先取宿主图标，回退为 `1.8px` 描边 SVG |
-| `Skeleton` | `Skeleton({ variant = "group", rows = 4 })` | `variant`: `"group"` / `"list"` / `"cards"` / `"hero"`。自带 `160ms` 延迟显现，快速请求不闪烁 |
+| `Skeleton` | `Skeleton({ variant = "group", rows = 4 })` | `variant`: `"group"` / `"list"` / `"cards"` / `"hero"`。自带 `160ms` 延迟显现，`.fs-skel-card::after` 单层 GPU `transform: translate3d` 扫光 |
 | `Empty` | `Empty(arg)` | 传字符串渲染简易空态；传 `{ icon?, title?, desc?, action? }` 渲染结构化 `.fs-empty-card` |
 | `Notice` | `Notice({ title?, desc?, tone = "error", action?, onRetry?, retryLabel = "重试", className?, style? })` | `tone`: `"error"`（`role="alert"`）/ `"warn"` / `"info"`（`role="status"`） |
 | `Fold` | `Fold({ title, summary?, defaultOpen = false, className? }, ...kids)` | 原生 `<details>` 渐进式披露块，右侧 `summary` 显示等宽摘要 |
@@ -216,11 +221,11 @@ UI 正文继承宿主无衬线字体栈（`.fs` 上 `font-size: var(--fs-text-bo
 - `useForm(data, init)` → `[form, setForm, patch]`：数据就绪且 `data.ok !== false` 时初始化一次。`test/client-lint.mjs` 要求 `form.xxx` 引用的每个键都出现在 `useForm` 初始化对象里。
 - `useConfirm()` → `[confirm, confirmNode]`：`confirm({ title, description, confirmLabel?, danger? })` 返回 `Promise<boolean>`。**凡调用 `useConfirm()` 的组件，必须把 `confirmNode` 挂进返回的元素树**（否则点击无反应、Promise 永不 settle，`test/client-lint.mjs` #82 会硬拦）。不可逆删除优先配 `danger: true`，默认聚焦「取消」。
 - `undoable(notify, { label, undoLabel?, duration?, apply, undo, commit, onError? })`：先改 UI，5 秒内底部 Toast 可撤销，到期执行一次 `commit`；用于可逆删除，免去多余确认弹窗。
-- `useFlipList(keySig)`：给带 `[data-flip-key]` 的列表项提供 `240ms` WAAPI `transform` 重排动画。
+- `useFlipList(keySig)`：给带 `[data-flip-key]` 的列表项提供 `240ms` WAAPI `transform` 重排动画，对视口外项做裁剪（`innerHeight ± 120`），并在 `onfinish`/`oncancel` 中清理已完成动画。
 - `startVisibleInterval(fn, ms, opts?)`：页面切到后台（`document.hidden`）自动暂停轮询，切回后恢复。
 - `split(value, re?)`：按逗号或空白切分白名单字符串为数组。
 - `cx(...names)`：拼接非空类名。
-- `notify(text, { tone?, duration?, action?, onCommit? })`：**不在 `ui` 对象内**，而是由 `FishSoulSection` 作为独立 prop 传给需要的子页（`ChunkTab` 不会自动注入；`PlatformPluginPane` 不接收它）。底部居中最多堆叠 3 条液态玻璃 Toast；`tone` 为 `"success"` / `"warn"` / `"error"` / `"info"`，错误带 `role="alert"`。
+- `notify(text, { tone?, duration?, action?, onCommit? })`：**不在 `ui` 对象内**，而是由 `FishSoulSection` 作为独立 prop 传给需要的子页（`ChunkTab` 不会自动注入；`PlatformPluginPane` 不接收它）。底部居中最多堆叠 3 条纯 CSS 磨砂玻璃 Toast（`blur(6px) saturate(165%)`，无 SVG 位移）；`tone` 为 `"success"` / `"warn"` / `"error"` / `"info"`，错误带 `role="alert"`。
 
 ## 6. 现有通道页结构对照
 

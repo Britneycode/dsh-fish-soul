@@ -376,6 +376,12 @@ export async function run(t) {
 		req.url = '/api/plugins/fish-soul/ui/panel.css'; req.method = 'GET'; req.headers = {};
 		await route.handler(req, { writeHead: (s, h) => { status = s; headers = h ?? {}; }, setHeader: (k, v) => { headers[k] = v; }, end: (s) => { out = String(s); } });
 		assert.equal(status, 200); assert.match(JSON.stringify(headers), /text\/css/); assert.match(out, /\.fs-shot/);
+		assert.ok(headers.etag, 'panel.css 响应应带 ETag');
+		let status304 = 0; let out304 = '';
+		const req304 = new (await import('node:stream')).Readable({ read() { this.push(null); } });
+		req304.url = '/api/plugins/fish-soul/ui/panel.css'; req304.method = 'GET'; req304.headers = { 'if-none-match': headers.etag };
+		await route.handler(req304, { writeHead: (s) => { status304 = s; }, setHeader: () => {}, end: (s) => { out304 = s ? String(s) : ''; } });
+		assert.equal(status304, 304); assert.equal(out304, '');
 	}
 	assert.equal((await call('POST', '/channels/douyin-config', { enabled: false })).json.ok, true);
 	cs = await call('GET', '/channels/state');

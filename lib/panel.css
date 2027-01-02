@@ -895,12 +895,6 @@ html[data-ds-theme-source] body:not([data-ds-dark-theme]) .fs-usage-group{
 .fs-w-full{width:100%}
 .fs-empty-thumb{width:80px;height:80px}
 
-/* 渐进连续超椭圆曲率（Tip 004：容器与矩形控件启用超椭圆，胶囊与圆点保持正圆） */
-@supports (corner-shape: superellipse(1.25)){
-  :is(.fs,.fs-side,.fs-pane .fs-group,.fs-pane>.fs-row:only-child,.fs-onboarding,.fs-life-overview,.fs-life-settings,.fs-input,.fs-native-input-wrap>.fs-native-input,.fs-number,.fs-number-steps button,.fs-select-trigger,.fs-btn,.fs-icon-btn,.fs-seg,.fs-seg-ind,.fs-seg-btn,.fs-tab,.fs-schedule,.fs-notice,.fs-fold,.fs-shot,.fs-qr-box,.fs-qr img,.fs-report,.fs-sticker,.fs-sticker img,.fs-persona-card,.fs-growth-item,.fs-prompt-card,.fs-person-hero,.fs-persona-hero,.fs-bulk-bar,.fs-task-card,.fs-diary-card,.fs-subpanel,.fs-chat,.fs-bubble,.fs-step,.fs-dock,.fs-qj-trigger,.fs-guide-btn,.fs-qj-dialog,.fs-qj-item,.fs-kbd,.fs-usage-kpis,.fs-usage-daily,.fs-usage-col,.fs-usage-bar,.fs-usage-bar-seg,.fs-diag-row,.fs-empty-card,.fs-empty-icon,.fs-tip-pop,.fs-confirm-dialog,.fs-skel-card){corner-shape:superellipse(1.25)}
-  :is(.fs-standalone,.fs-settings) :is(.fs-tab,.fs-tab-ind),.fs-toast,.fs-toast-action,.fs-toast-close,.fs-tip-trigger,.fs-switch,.fs-switch-thumb,.fs-pill,.fs-person-pill,.fs-tag,.fs-track,.fs-fill,.fs-dot,.fs-update-dot,.fs-avatar-mini,.fs-person-avatar,.fs-skel-pill,.fs-shot-ripple{corner-shape:round}
-}
-
 @media (prefers-reduced-motion:no-preference){
   @keyframes fs-reveal-in{from{opacity:0;transform:translate3d(0,-4px,0) scale(.985)}to{opacity:1;transform:none}}
   .fs-persona-body,.fs-item.edit,.fs-bulk-bar,.fs-qr,.fs-shot,.fs-subpanel,.fs-task-form,.fs-editor-panel{transform-origin:top center;animation:fs-reveal-in var(--fs-dur-base) var(--fs-ease-out);transition:opacity var(--fs-dur-base) var(--fs-ease-out),transform var(--fs-dur-base) var(--fs-ease-out)}

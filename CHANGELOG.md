@@ -1,4 +1,12 @@
 # dsh-fish-soul 变更记录
+- v0.21.4：修复模型偶发泄漏全角竖线 DSML 协议标记（如 `</｜｜DSML｜｜ parameter>` 等）被当正文发到 QQ 的问题。
+  ## 修复
+  ### 出站模型标记清理
+  - 修复 `stripModelTags()` 仅清理 ASCII 竖线特殊符导致全角竖线 DSML 协议标记（`</｜｜DSML｜｜ parameter>`、`</｜｜DSML｜｜ invoke>`、`</｜｜DSML｜｜ calls>` 等）泄漏到 QQ 并被按行拆条发送的问题：新增有界 `DSML_BLOCK_RE` 整块剥离成对 DSML 工具调用块以防内部参数泄漏，同时将 `SPECIAL_TOKEN_RE` 扩展为兼容 ASCII 与全角竖线的有界成对标记正则，覆盖落单/闭合 DSML 标记以及 `<|im_start|>`、`<｜begin▁of▁sentence｜>` 等特殊符，并确保 `cleanOut()` 与静默标记判定（如 `[不回]`）在剥除后正常工作（#575）。
+  ### 升级
+  - 在 DSH 插件管理里更新到 v0.21.4（npm：`dsh-fish-soul@0.21.4`）。
+
+  感谢 wkm709371127-blip 反馈与复现。
 - v0.21.3：全面优化设置面板渲染管线、业务分块 React 重渲染与样式路由缓存，并补齐渲染性能静态回归守卫。
   ## 优化
   ### 面板视觉渲染与交互流畅度
